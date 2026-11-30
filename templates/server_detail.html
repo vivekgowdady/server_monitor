@@ -1,0 +1,2228 @@
+{% extends "base.html" %}
+{% block title %}{{ machine.system_name }} — Reformmed INFRA Monitor{% endblock %}
+{% block page_title %}{{ machine.system_name }}{% endblock %}
+
+{% block extra_css %}
+<style>
+/* ── Layout ── */
+.server-header{position:relative;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:16px;
+  padding:20px 22px;border-radius:18px;border:1px solid var(--border);box-shadow:var(--shadow-1);overflow:hidden;
+  background:radial-gradient(600px 200px at 0% 0%,var(--accent-soft),transparent 70%),var(--bg2);}
+.server-title{display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-width:0;}
+.srv-hero-ico{width:52px;height:52px;border-radius:18px;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--g-ocean);color:#fff;box-shadow:0 10px 24px -10px rgba(0,0,0,.55);}
+.srv-hero-ico.off{background:linear-gradient(135deg,#ff8a8a,#e5484d);}
+.srv-hero-ico svg{width:26px;height:26px;}
+.srv-hero-name{font-family:var(--font-head);font-size:26px;font-weight:800;letter-spacing:-.5px;line-height:1.15;overflow-wrap:anywhere;}
+.server-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+.meta-chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:8px;background:var(--bg3);font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;}
+.meta-chip svg{width:13px;height:13px;}
+.meta-chip b{color:var(--text);font-weight:600;}
+.st-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;}
+.st-pill::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;}
+.st-pill.online{background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--green);}
+.st-pill.offline{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red);}
+.hero-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.hero-chip{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:99px;background:var(--bg3);font-size:12px;font-weight:600;color:var(--text-muted);}
+
+/* ── Metric Row Card ── */
+.metric-row{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:0;margin-bottom:14px;overflow:hidden;display:grid;grid-template-columns:220px 1fr;min-height:150px;}
+@media(max-width:700px){.metric-row{grid-template-columns:1fr;}}
+.metric-row-left{padding:16px 20px;display:flex;flex-direction:column;justify-content:center;border-right:1px solid var(--border);position:relative;overflow:hidden;}
+.metric-row-left::after{content:'';position:absolute;bottom:0;left:0;right:0;height:2px;opacity:.6;}
+.mrl-cpu::after{background:var(--g-ocean);}
+.mrl-ram::after{background:var(--g-violet);}
+.mrl-temp::after{background:var(--g-sunset);}
+.mrl-swap::after{background:var(--g-mint);}
+.mrl-net-up::after{background:var(--g-sunset);}
+.mrl-net-down::after{background:var(--g-ocean);}
+.mrl-gpu::after{background:var(--g-violet);}
+
+.metric-label{font-size:12px;font-weight:500;color:var(--text-muted);margin-bottom:8px;display:flex;align-items:center;gap:5px;}
+.metric-val{font-size:26px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;margin-bottom:5px;}
+.metric-sub{font-size:11px;color:var(--text-muted);}
+
+.progress-bar{height:6px;border-radius:99px;background:var(--chart-track);overflow:hidden;margin-top:6px;}
+.progress-fill{height:100%;border-radius:99px;transition:width .4s ease;}
+.progress-fill.green{background:var(--green);}
+.progress-fill.blue{background:var(--g-violet);}
+.progress-fill.yellow{background:var(--yellow);}
+.progress-fill.orange{background:var(--orange);}
+.progress-fill.red{background:var(--red);}
+.progress-fill.cyan{background:var(--g-ocean);}
+.progress-fill.pink{background:var(--g-mint);}
+
+.metric-row-right{padding:10px 14px;display:flex;flex-direction:column;justify-content:center;}
+.chart-label{font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:4px;}
+
+/* ── Processes ── */
+.procs-card{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:18px 20px;margin-bottom:14px;}
+.proc-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);font-size:13px;}
+.proc-row:last-child{border-bottom:none;}
+
+/* ── GPU unavailable ── */
+.gpu-unavail{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:16px 20px;margin-bottom:14px;display:flex;align-items:center;gap:12px;opacity:.6;}
+.gpu-unavail-icon{font-size:20px;}
+.gpu-unavail-text{font-size:12px;color:var(--text-muted);}
+
+/* ── GPU Load Overview (redesigned) ── */
+.gpu-overview-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;}
+.gpu-overview-title{font-family:var(--font-head);font-size:20px;font-weight:800;letter-spacing:-.3px;}
+.gpu-overview-sub{font-size:12px;color:var(--text-muted);margin-top:2px;}
+.gpu-range-select{padding:8px 12px;font-size:12px;width:auto;}
+.gpu-card{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:20px;margin-bottom:14px;display:grid;grid-template-columns:240px 1fr;gap:24px;}
+@media(max-width:900px){.gpu-card{grid-template-columns:1fr;}}
+.gpu-card-left{display:flex;flex-direction:column;align-items:center;text-align:center;}
+.gpu-card-badge-row{display:flex;align-items:center;gap:8px;align-self:flex-start;margin-bottom:6px;}
+.gpu-vendor-badge{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;flex-shrink:0;}
+.gpu-card-title-txt{font-weight:700;font-size:13px;}
+.gpu-card-name{font-size:10px;color:var(--text-muted);align-self:flex-start;margin-bottom:14px;line-height:1.3;word-break:break-word;}
+.gpu-ring-wrap{position:relative;width:170px;height:170px;margin-bottom:14px;}
+.gpu-ring-val{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;}
+.gpu-ring-val .num{font-size:32px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--text);}
+.gpu-ring-val .lbl{font-size:11px;color:var(--text-muted);margin-top:2px;}
+.gpu-card-left > .gpu-side-metric-row{width:100%;gap:8px;}
+.gpu-side-metric{width:100%;text-align:left;margin-top:6px;font-size:12px;}
+.gpu-side-metric-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;}
+.gpu-side-bar{height:6px;border-radius:99px;background:var(--chart-track);overflow:hidden;margin-bottom:10px;}
+.gpu-side-bar-fill{height:100%;border-radius:3px;transition:width .4s ease;}
+.gpu-intel-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;width:100%;text-align:left;margin-top:4px;font-size:11px;color:var(--text-muted);}
+.gpu-intel-grid b{color:var(--text);font-weight:600;}
+.gpu-stats-row{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:16px;}
+@media(max-width:900px){.gpu-stats-row{grid-template-columns:repeat(2,1fr);}}
+.gpu-stat-pill{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0;}
+.gpu-stat-pill-lbl{font-size:10px;color:var(--text-muted);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.gpu-stat-pill-val{font-size:16px;font-weight:500;font-variant-numeric:tabular-nums;}
+.gpu-unavail-text strong{color:var(--text);font-size:13px;display:block;margin-bottom:2px;}
+
+/* ── Info + Alerts ── */
+.info-card{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:18px 20px;margin-bottom:14px;}
+.card-section-title{font-family:var(--font-head);font-size:16px;font-weight:700;letter-spacing:-.2px;color:var(--text);margin-bottom:14px;}
+.info-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}
+@media(max-width:1000px){.info-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:480px){.info-grid{grid-template-columns:1fr;}}
+.info-item{min-width:0;padding:10px 14px;border-radius:12px;background:var(--bg3);}
+.info-item .lbl{font-size:11px;color:var(--text-muted);margin-bottom:4px;display:flex;align-items:center;gap:5px;text-transform:uppercase;letter-spacing:.6px;font-weight:700;}
+.info-item .val{font-family:var(--mono);font-size:13px;font-weight:500;overflow-wrap:anywhere;line-height:1.4;}
+.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+@media(max-width:700px){.bottom-grid{grid-template-columns:1fr;}}
+.pair-row{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;}
+@media(max-width:700px){.pair-row{grid-template-columns:1fr;}}
+.mini-card{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:16px 20px;}
+
+/* ── Dashboard grid (new overview widgets) ── */
+.stat-cards-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:14px;}
+/* stat cards follow the shared .kpi tile look */
+.stat-card{position:relative;background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:12px 14px;min-width:0;overflow:hidden;}
+.stat-card::after{content:'';position:absolute;right:-30px;top:-30px;width:110px;height:110px;border-radius:50%;background:var(--kpi-g,var(--g-ocean));opacity:.10;filter:blur(2px);pointer-events:none;}
+.stat-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}
+.stat-icon{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;font-size:13px;flex-shrink:0;background:var(--kpi-g,var(--g-ocean));color:#fff;box-shadow:0 6px 16px -6px rgba(0,0,0,.45);order:2;}
+.stat-icon svg{width:15px;height:15px;}
+.stat-label{font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.stat-card-val{font-family:var(--font-head);font-size:24px;font-weight:800;letter-spacing:-.6px;font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:8px;margin-bottom:6px;line-height:1.05;}
+.stat-trend{font-size:12px;font-weight:500;color:var(--text-muted);}
+.stat-trend.neg{color:var(--text-muted);}
+.stat-progress{height:6px;border-radius:99px;background:var(--chart-track);overflow:hidden;margin-bottom:8px;}
+.stat-progress-fill{height:100%;border-radius:99px;transition:width .4s ease;}
+.stat-progress-fill.cyan{background:var(--g-ocean);} .stat-progress-fill.purple{background:var(--g-violet);}
+.stat-progress-fill.green{background:var(--g-sunset);} .stat-progress-fill.pink{background:var(--g-mint);}
+.stat-sub{font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.stat-card-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.stat-status-ok{font-size:12px;font-weight:500;color:var(--green);display:inline-flex;align-items:center;gap:6px;}
+.stat-status-ok::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;}
+
+.dash-grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px;}
+.dash-grid-3-eq{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:14px;}
+.dash-grid-3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:14px;margin-bottom:14px;}
+@media(max-width:1100px){.dash-grid-4{grid-template-columns:repeat(2,1fr);} .dash-grid-3-eq{grid-template-columns:repeat(2,1fr);} .dash-grid-3{grid-template-columns:1fr;}}
+@media(max-width:600px){.dash-grid-4{grid-template-columns:1fr;} .dash-grid-3-eq{grid-template-columns:1fr;}}
+.dash-card{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:18px 20px;min-width:0;}
+.dash-card-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;}
+.dash-card-title{font-family:var(--font-head);font-size:15px;font-weight:700;letter-spacing:-.2px;color:var(--text);}
+.dash-card-sub-note{font-size:12px;color:var(--text-muted);}
+.dash-card-val{font-size:18px;font-weight:500;font-variant-numeric:tabular-nums;}
+.chart-expand-btn{
+  background:none;border:none;border-radius:50%;color:var(--text-muted);width:32px;height:32px;
+  font-size:16px;line-height:1;cursor:pointer;transition:.15s;display:inline-flex;align-items:center;justify-content:center;
+}
+.chart-expand-btn:hover{background:var(--bg-hover);color:var(--text);}
+
+.donut-row{display:flex;align-items:center;gap:16px;}
+.donut-legend{display:flex;flex-direction:column;gap:8px;font-size:13px;flex:1;min-width:0;}
+.donut-legend-item{display:flex;align-items:center;gap:6px;color:var(--text-muted);}
+.donut-legend-item b{color:var(--text);font-weight:600;margin-left:auto;font-variant-numeric:tabular-nums;font-size:13px;}
+.donut-legend-item.total{border-top:1px solid var(--border);padding-top:6px;margin-top:2px;color:var(--text);font-weight:600;}
+.donut-legend .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;}
+.donut-center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:500;font-variant-numeric:tabular-nums;pointer-events:none;}
+
+.gauge-wrap{display:flex;flex-direction:column;align-items:center;gap:2px;}
+.gauge-val{font-size:24px;font-weight:500;font-variant-numeric:tabular-nums;margin-top:6px;}
+.gauge-status{font-size:12px;font-weight:500;color:var(--green);display:inline-flex;align-items:center;gap:6px;}
+.gauge-status::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;}
+
+.rings-row{display:flex;gap:14px;flex-wrap:wrap;justify-content:space-around;}
+.ring-item{display:flex;flex-direction:column;align-items:center;gap:6px;}
+.ring-val{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;}
+.ring-lbl{font-size:12px;color:var(--text-muted);display:inline-flex;align-items:center;gap:6px;}
+
+.alerts-list{display:flex;flex-direction:column;gap:8px;max-height:180px;overflow-y:auto;}
+.alert-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;}
+.alert-row-left{display:flex;align-items:center;gap:8px;min-width:0;}
+.alert-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.alert-time{color:var(--text-muted);font-size:11px;white-space:nowrap;flex-shrink:0;}
+
+/* ── History range filter bar ── */
+.history-bar{background:var(--bg2);border:1px solid var(--border);border-radius:18px;padding:0;margin-bottom:14px;overflow:hidden;}
+.history-bar-header{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid var(--border);}
+.history-bar-header svg{color:var(--accent);flex-shrink:0;}
+.history-bar-title{font-family:var(--font-head);font-size:15px;font-weight:700;}
+.history-bar-title-sub{font-size:11px;color:var(--text-muted);margin-left:6px;font-weight:400;}
+.history-bar-body{padding:16px 18px;display:flex;flex-direction:column;gap:14px;}
+.history-presets{display:flex;gap:8px;flex-wrap:wrap;}
+.hist-preset-btn{
+  background:transparent;border:1px solid var(--border-strong);border-radius:8px;height:32px;
+  color:var(--text);font-size:13px;font-weight:500;padding:0 14px;cursor:pointer;
+  transition:.15s;font-family:inherit;
+}
+.hist-preset-btn:hover{background:var(--bg-hover);}
+.hist-preset-btn.active{background:var(--accent-soft);border-color:transparent;color:var(--text);}
+.history-bar-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+/* ── PM2 ── */
+.pm2-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;}
+.pm2-groups.single{grid-template-columns:1fr;}
+@media(max-width:1100px){.pm2-groups{grid-template-columns:1fr;}}
+.pm2-group{border:1px solid var(--border);border-radius:14px;overflow:hidden;min-width:0;}
+.pm2-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--bg3);}
+.pm2-group-user{font-family:var(--mono);font-size:13px;font-weight:700;}
+.pm2-group-count{font-size:12px;font-weight:700;white-space:nowrap;}
+.pm2-group-scroll{max-height:520px;overflow:auto;}
+.pm2-group-scroll thead th{position:sticky;top:0;background:var(--bg2);z-index:1;}
+.pm2-table th,.pm2-table td{padding:8px 10px;}
+.pm2-table tbody tr:last-child td{border-bottom:none;}
+.pm2-sno{width:1%;color:var(--text-muted);text-align:right;}
+.pm2-table td{padding:8px 10px;font-size:13px;}
+.pm2-table td.num{font-variant-numeric:tabular-nums;white-space:nowrap;}
+.pm2-name{font-weight:600;overflow-wrap:anywhere;}
+.pm2-id{font-size:11px;color:var(--text-muted);margin-left:6px;}
+.pm2-user{font-family:var(--mono);font-size:12px;color:var(--text-muted);}
+.pm2-st{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;
+  background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red);}
+.pm2-st::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;}
+.pm2-st.online{background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--green);}
+.pm2-st.launching,.pm2-st.stopping{background:color-mix(in srgb,var(--yellow) 14%,transparent);color:var(--yellow);}
+.pm2-restarts.many{color:var(--yellow);font-weight:700;}
+.pm2-sum{font-size:12px;font-weight:700;}
+.pm2-empty{font-size:13px;color:var(--text-muted);margin:0;}
+/* ── System Performance Analytics ── */
+.an-section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:6px 0 12px;}
+.an-title{font-family:var(--font-head);font-size:18px;font-weight:800;margin:0;}
+.an-subtitle{display:block;font-size:12px;color:var(--text-muted);margin-top:2px;}
+.an-global{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.an-global-lbl{font-size:12px;color:var(--text-muted);font-weight:600;}
+.an-custom{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.an-custom input{padding:5px 8px;font-size:12px;height:30px;min-width:0;width:178px;}
+.an-custom span{color:var(--text-muted);font-size:12px;}
+.an-section-head [hidden]{display:none !important;}
+.an-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px;}
+.an-grid>.an-wide{grid-column:1 / -1;}
+@media(max-width:1250px){.an-grid{grid-template-columns:minmax(0,1fr);}}
+.an-card{container-type:inline-size;margin:0;}
+.an-head{flex-wrap:wrap;gap:8px;}
+.an-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.an-range{display:inline-flex;padding:2px;border-radius:9px;background:var(--bg3);border:1px solid var(--border);}
+.an-range-btn{border:0;background:transparent;color:var(--text-muted);font-size:11.5px;font-weight:700;padding:4px 9px;border-radius:7px;cursor:pointer;font-family:inherit;}
+.an-range-btn:hover{color:var(--text);}
+.an-range-btn.active{background:var(--bg2);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12);}
+.an-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text-muted);cursor:pointer;font-size:14px;}
+.an-icon-btn:hover{color:var(--text);border-color:var(--border-strong);}
+.an-icon-btn svg{width:14px;height:14px;}
+.an-select{height:30px;padding:0 8px;font-size:12px;border-radius:8px;max-width:180px;}
+.an-body{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:stretch;}
+.an-cores .an-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+@container (max-width:640px){.an-body,.an-cores .an-body{grid-template-columns:minmax(0,1fr);}}
+.an-live{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;border-radius:14px;background:var(--bg3);min-width:0;}
+.an-gauge{position:relative;width:100%;max-width:210px;height:118px;}
+.an-gauge-center{position:absolute;left:0;right:0;bottom:2px;text-align:center;pointer-events:none;}
+.an-now{font-family:var(--font-head);font-size:30px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;}
+.an-now-sub{font-size:11px;color:var(--text-muted);margin-top:3px;}
+.an-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;
+  color:var(--text-muted);background:color-mix(in srgb,currentColor 14%,transparent);}
+.an-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;}
+.an-pill.solid{background:currentColor;}
+.an-pill.solid>span{color:#fff;}
+.an-pill.solid::before{background:#fff;}
+.an-subs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%;}
+.an-subs>div{text-align:center;min-width:0;}
+.an-subs span{display:block;font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;font-weight:700;}
+.an-subs b{display:block;font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.an-zones{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;font-size:10.5px;color:var(--text-muted);}
+.an-zones i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;}
+.an-trend{display:flex;flex-direction:column;min-width:0;}
+.an-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:10px;}
+.an-stats>div{padding:8px 12px;border-radius:12px;background:var(--bg3);min-width:0;}
+.an-stat-lbl{display:block;font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.an-stat-val{display:block;font-family:var(--font-head);font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.an-stat-at{display:block;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.an-chart{position:relative;height:190px;}
+.an-chart-sm{height:150px;}
+.an-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--text-muted);}
+.an-empty[hidden]{display:none;}
+.an-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);margin-top:8px;}
+.an-key{display:inline-flex;align-items:center;gap:6px;}
+.an-key i{display:inline-block;width:14px;height:4px;border-radius:2px;}
+.an-key i.band{height:10px;width:10px;border-radius:3px;}
+.an-net-now{display:flex;align-items:center;gap:12px;width:100%;padding:6px 4px;}
+.an-net-arrow{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;flex-shrink:0;}
+.an-net-arrow.down{background:var(--g-ocean);}
+.an-net-arrow.up{background:var(--g-sunset);}
+.an-net-now .an-now{font-size:24px;}
+.an-cores-live{display:flex;flex-direction:column;gap:10px;min-width:0;}
+.an-cores-live .an-stats{margin:0;}
+.an-cores-bars{position:relative;height:190px;}
+.an-extra{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);}
+@container (max-width:760px){.an-extra{grid-template-columns:minmax(0,1fr);}}
+.an-sub-title{font-size:13px;font-weight:700;}
+.an-io-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;}
+.an-io-now{font-size:12px;color:var(--text-muted);}
+.an-io-now b{color:var(--text);font-variant-numeric:tabular-nums;}
+.an-part-wrap{overflow-x:auto;margin-top:8px;}
+.an-part-table{width:100%;border-collapse:collapse;font-size:12.5px;}
+.an-part-table th{text-align:left;font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;font-weight:700;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap;}
+.an-part-table td{padding:7px 8px;border-bottom:1px solid var(--border);white-space:nowrap;font-variant-numeric:tabular-nums;}
+.an-part-table tbody tr{cursor:pointer;}
+.an-part-table tbody tr:hover{background:var(--bg3);}
+.an-part-table tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,transparent);}
+.an-part-table .mono{font-family:var(--mono);font-size:12px;}
+.an-part-bar{display:flex;align-items:center;gap:8px;min-width:120px;}
+.an-part-bar>div{flex:1;height:6px;border-radius:99px;background:var(--chart-track);overflow:hidden;}
+.an-part-bar>div>i{display:block;height:100%;border-radius:99px;}
+.an-part-bar b{font-size:12px;min-width:44px;text-align:right;}
+/* full-screen card */
+.an-card.an-full{position:fixed;inset:12px;z-index:1000;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.45);}
+.an-card.an-full .an-chart{height:min(52vh,520px);}
+.an-card.an-full .an-cores-bars{height:min(40vh,420px);}
+body.an-noscroll{overflow:hidden;}
+.an-backdrop{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.5);}
+.an-backdrop[hidden]{display:none;}
+/* ── Online / Offline timeline ── */
+.uptime-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px;}
+@media(max-width:700px){.uptime-stats{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.uptime-stats>div{padding:10px 14px;border-radius:12px;background:var(--bg3);min-width:0;}
+.uptime-stat-lbl{display:block;font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-bottom:4px;}
+.uptime-stat-val{font-family:var(--font-head);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;}
+.uptime-bar{position:relative;height:34px;border-radius:10px;background:var(--chart-track);overflow:hidden;}
+.uptime-seg{position:absolute;top:0;bottom:0;}
+.uptime-seg.online{background:var(--green);}
+.uptime-seg.offline{background:var(--red);min-width:3px;z-index:1;}
+.uptime-seg.nodata{background:var(--chart-track);}
+.uptime-seg:hover{filter:brightness(1.15);}
+.uptime-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);margin-top:6px;font-variant-numeric:tabular-nums;}
+.uptime-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);margin-top:10px;}
+.uptime-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;}
+.uptime-outage-list{margin-top:12px;max-height:180px;overflow-y:auto;}
+.uptime-outage-row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid var(--border);font-size:12px;}
+.uptime-outage-row .dur{color:var(--red);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.history-custom-range{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;}
+.history-field{display:flex;flex-direction:column;gap:5px;}
+.history-field label{font-size:12px;color:var(--text-muted);margin:0;}
+.history-field input{padding:8px 12px;font-size:12.5px;min-width:200px;}
+.history-divider{width:1px;align-self:stretch;background:var(--border);margin:0 2px;}
+.history-status{font-size:12px;color:var(--text-muted);}
+.history-status.warn{color:var(--yellow);}
+.history-status.err{color:var(--red);}
+.history-status.ok{color:var(--green);}
+
+/* Legend key: a colour dot beside text that stays in text colour */
+.key{display:inline-block;width:8px;height:8px;border-radius:50%;flex-shrink:0;}
+.key-line{display:inline-block;width:14px;height:3px;border-radius:2px;flex-shrink:0;}
+.net-legend{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--text-muted);text-align:right;}
+.net-legend span{display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;}
+.net-legend b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums;}
+.dash-card,.stat-card,.info-card,.history-bar,.gpu-card{box-shadow:var(--shadow-1);}
+</style>
+{% endblock %}
+
+{% block content %}
+
+{% if machine.status == 'offline' %}
+<div style="background:color-mix(in srgb,var(--red) 12%,transparent);border:1px solid color-mix(in srgb,var(--red) 35%,transparent);border-radius:12px;padding:12px 16px;margin-bottom:16px;display:flex;align-items:center;gap:10px;font-size:14px;color:var(--text);">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;color:var(--red)"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+  <span>This machine is <strong>offline</strong> — charts and metrics below show the <strong>last recorded data only</strong> and are not live.</span>
+</div>
+<style>
+  .stat-card, .dash-card, .gpu-card { opacity: 0.55; filter: grayscale(50%); }
+  .stat-card-val, .dash-card-val { color: var(--text-muted) !important; }
+</style>
+{% endif %}
+
+<!-- ── Header ── -->
+<div class="server-header">
+  <div class="server-title">
+    <a href="{{ url_for('servers.index') }}" class="btn btn-ghost btn-sm" aria-label="Back to servers">← Servers</a>
+    <span class="srv-hero-ico {{ 'off' if machine.status != 'online' else '' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg></span>
+    <div style="min-width:0;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span class="srv-hero-name">{{ machine.system_name }}</span>
+        <span id="live-status"><span class="st-pill {{ 'online' if machine.status=='online' else 'offline' }}">{{ machine.status }}</span></span>
+      </div>
+      <div class="server-meta">
+        <span class="meta-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg><b>{{ machine.location }}</b></span>
+        <span class="meta-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><b>{{ machine.os_type or 'Unknown OS' }}</b></span>
+        {% if machine.hostname %}<span class="meta-chip mono">{{ machine.hostname }}</span>{% endif %}
+        <span class="meta-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Last seen <b class="mono" id="last-seen">{{ machine.last_seen or '—' }}</b></span>
+      </div>
+    </div>
+  </div>
+  <div class="hero-actions">
+    {% if current_user.role == 'admin' %}
+    <label class="hero-chip" style="cursor:pointer;user-select:none;margin:0;">
+      <span id="alerts-toggle-label">{{ 'Alerts on' if machine.alerts_enabled else 'Alerts muted' }}</span>
+      <span id="alerts-toggle-switch" onclick="toggleAlerts()" role="switch" aria-checked="{{ 'true' if machine.alerts_enabled else 'false' }}"
+            style="position:relative;width:36px;height:20px;border-radius:10px;transition:background .2s;
+                   background:{{ 'var(--accent)' if machine.alerts_enabled else 'var(--chart-track)' }};display:inline-block;cursor:pointer;">
+        <span id="alerts-toggle-knob"
+              style="position:absolute;top:2px;left:{{ '18px' if machine.alerts_enabled else '2px' }};
+                     width:16px;height:16px;border-radius:50%;background:{{ 'var(--on-accent)' if machine.alerts_enabled else 'var(--text-muted)' }};transition:left .2s;"></span>
+      </span>
+    </label>
+    {% endif %}
+    <span class="hero-chip"><span class="pulse"></span> Live · updates every 2s</span>
+  </div>
+</div>
+
+<script>
+function toggleAlerts() {
+  fetch("{{ url_for('servers.toggle_alerts', table_name=machine.table_name) }}", { method: "POST" })
+    .then(r => r.json().catch(() => ({})).then(data => {
+      if (!r.ok || data.error) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    }))
+    .then(data => {
+      const on = data.alerts_enabled;
+      document.getElementById("alerts-toggle-label").textContent = on ? "Alerts on" : "Alerts muted";
+      document.getElementById("alerts-toggle-switch").style.background = on ? "var(--accent)" : "var(--chart-track)";
+      document.getElementById("alerts-toggle-knob").style.background = on ? "var(--on-accent)" : "var(--text-muted)";
+      document.getElementById("alerts-toggle-knob").style.left = on ? "18px" : "2px";
+    })
+    .catch(e => alert("Could not change alert setting: " + e.message));
+}
+</script>
+
+<!-- ═══ Machine Info ═══ -->
+<div class="info-card" style="margin-bottom:14px;">
+  <div class="card-section-title">Machine Info</div>
+  <div class="info-grid">
+    <div class="info-item"><div class="lbl">System Name</div><div class="val">{{ machine.system_name }}</div></div>
+    <div class="info-item"><div class="lbl">Location</div><div class="val">{{ machine.location }}</div></div>
+    <div class="info-item"><div class="lbl">Hostname</div><div class="val">{{ machine.hostname or '—' }}</div></div>
+    <div class="info-item"><div class="lbl">Public IP</div><div class="val">{{ machine.public_ip or '—' }}</div></div>
+    <div class="info-item"><div class="lbl">OS Type</div><div class="val">{{ machine.os_type or '—' }}</div></div>
+    <div class="info-item"><div class="lbl">OS Version</div><div class="val">{{ latest.os_version if latest and latest.os_version else '—' }}</div></div>
+    <div class="info-item"><div class="lbl">Table</div><div class="val" style="color:var(--text-muted);font-size:11px;">{{ machine.table_name }}</div></div>
+    <div class="info-item"><div class="lbl">Registered</div><div class="val">{{ machine.registered_at.strftime('%Y-%m-%d') if machine.registered_at else '—' }}</div></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     ROW 1 — Stat cards
+     ═══════════════════════════════════════════════════════════ -->
+<div class="stat-cards-row">
+
+  <div class="stat-card" style="--kpi-g:var(--g-ocean);">
+    <div class="stat-card-top">
+      <span class="stat-icon" style="background:var(--g-ocean);">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+      </span>
+      <span class="stat-label">CPU Usage</span>
+    </div>
+    <div class="stat-card-val">
+      <span id="stat-cpu-val">{{ '%.1f'%latest.cpu_percent if latest and latest.cpu_percent else '0.0' }}%</span>
+      <span class="stat-trend" id="stat-cpu-trend">{{ '%+.1f%%'|format(trend_cpu) if trend_cpu }}</span>
+    </div>
+    <div class="stat-progress"><div class="stat-progress-fill cyan" id="stat-cpu-bar" style="width:{{ latest.cpu_percent or 0 }}%"></div></div>
+    <div class="stat-sub" id="stat-cpu-freq">{{ '%.0f'%latest.cpu_freq_mhz if latest and latest.cpu_freq_mhz else '—' }} MHz</div>
+  </div>
+
+  <div class="stat-card" style="--kpi-g:var(--g-violet);">
+    <div class="stat-card-top">
+      <span class="stat-icon" style="background:var(--g-violet);">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="2" y="7" width="20" height="10" rx="1"/><line x1="6" y1="7" x2="6" y2="17"/><line x1="10" y1="7" x2="10" y2="17"/><line x1="14" y1="7" x2="14" y2="17"/><line x1="18" y1="7" x2="18" y2="17"/></svg>
+      </span>
+      <span class="stat-label">RAM Usage</span>
+    </div>
+    <div class="stat-card-val">
+      <span id="stat-ram-val">{{ '%.1f'%latest.ram_percent if latest and latest.ram_percent else '0.0' }}%</span>
+      <span class="stat-trend" id="stat-ram-trend">{{ '%+.1f%%'|format(trend_ram) if trend_ram }}</span>
+    </div>
+    <div class="stat-progress"><div class="stat-progress-fill purple" id="stat-ram-bar" style="width:{{ latest.ram_percent or 0 }}%"></div></div>
+    <div class="stat-sub" id="stat-ram-detail">{{ '%.1f'%latest.ram_used_gb if latest and latest.ram_used_gb else '0' }} / {{ '%.1f'%latest.ram_total_gb if latest and latest.ram_total_gb else '0' }} GB</div>
+  </div>
+
+  {% if latest and latest.swap_total_gb %}
+  <div class="stat-card" style="--kpi-g:var(--g-mint);">
+    <div class="stat-card-top">
+      <span class="stat-icon" style="background:var(--g-mint);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></span>
+      <span class="stat-label">Swap Usage</span>
+    </div>
+    <div class="stat-card-val">
+      <span id="stat-swap-val">{{ '%.1f'%latest.swap_percent if latest.swap_percent else '0.0' }}%</span>
+    </div>
+    <div class="stat-progress"><div class="stat-progress-fill" id="stat-swap-bar" style="width:{{ latest.swap_percent or 0 }}%;background:var(--g-mint);"></div></div>
+    <div class="stat-sub" id="stat-swap-detail">{{ '%.1f'%(latest.swap_used_gb or 0) }} / {{ '%.1f'%(latest.swap_total_gb or 0) }} GB</div>
+  </div>
+  {% endif %}
+
+  <div class="stat-card" style="--kpi-g:var(--g-sunset);">
+    <div class="stat-card-top">
+      <span class="stat-icon" style="background:var(--g-sunset);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z"/></svg></span>
+      <span class="stat-label">CPU Temperature</span>
+    </div>
+    <div class="stat-card-val">
+      <span id="stat-temp-val">{% if latest and latest.cpu_temp %}{{ '%.0f'%latest.cpu_temp }}°C{% else %}—{% endif %}</span>
+    </div>
+    <div class="stat-card-row">
+      <span class="stat-status-ok" id="stat-temp-status">Normal</span>
+      <div style="width:70px;height:24px;"><canvas id="stat-temp-spark"></canvas></div>
+    </div>
+  </div>
+
+  <div class="stat-card" style="--kpi-g:var(--g-mint);">
+    <div class="stat-card-top">
+      <span class="stat-icon" style="background:var(--g-mint);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span>
+      <span class="stat-label">Uptime</span>
+    </div>
+    <div class="stat-card-val">
+      <span id="val-uptime" style="font-size:19px;">
+        {% if latest and latest.uptime_seconds %}
+          {% set u=latest.uptime_seconds|int %}{{ u//86400 }}d {{ (u%86400)//3600 }}h {{ (u%3600)//60 }}m
+        {% else %}—{% endif %}
+      </span>
+    </div>
+    <div class="stat-status-ok">{{ machine.status|upper if machine.status == 'online' else machine.status }}</div>
+  </div>
+
+</div>
+
+<!-- ═══ Online / Offline timeline ═══ -->
+<div class="dash-card" id="uptime-card" style="margin-bottom:14px;">
+  <div class="dash-card-header">
+    <span class="dash-card-title">Online / Offline History</span>
+    <div class="history-presets" id="uptime-presets">
+      <button type="button" class="hist-preset-btn active" data-hours="24">24h</button>
+      <button type="button" class="hist-preset-btn" data-hours="168">7d</button>
+      <button type="button" class="hist-preset-btn" data-hours="720">30d</button>
+    </div>
+  </div>
+  <div class="uptime-stats">
+    <div><span class="uptime-stat-lbl">Uptime</span><span class="uptime-stat-val" id="uptime-pct">—</span></div>
+    <div><span class="uptime-stat-lbl">Outages</span><span class="uptime-stat-val" id="uptime-outages">—</span></div>
+    <div><span class="uptime-stat-lbl">Total downtime</span><span class="uptime-stat-val" id="uptime-down">—</span></div>
+    <div><span class="uptime-stat-lbl">Longest outage</span><span class="uptime-stat-val" id="uptime-longest">—</span></div>
+  </div>
+  <div class="uptime-bar" id="uptime-bar" role="img" aria-label="Online and offline timeline"></div>
+  <div class="uptime-axis"><span id="uptime-axis-start"></span><span id="uptime-axis-mid"></span><span>Now</span></div>
+  <div class="uptime-legend">
+    <span><i style="background:var(--green)"></i>Online</span>
+    <span><i style="background:var(--red)"></i>Offline</span>
+    <span><i style="background:var(--chart-track)"></i>No data</span>
+    <span class="history-status" id="uptime-status"></span>
+  </div>
+  <div class="uptime-outage-list" id="uptime-outage-list"></div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     SYSTEM PERFORMANCE ANALYTICS — one card per metric: live gauge +
+     status, trend (1H–30D or a custom range), avg / peak / lowest, CSV.
+     Rendered by the anCard() code in extra_js.
+     ═══════════════════════════════════════════════════════════ -->
+{% macro an_tools(key, select_label=None) %}
+  <div class="an-tools">
+    {% if select_label %}<select class="an-select" data-f="select" aria-label="{{ select_label }}"></select>{% endif %}
+    <div class="an-range" role="group" aria-label="Time range">
+      {%- for h, l in [(1,'1H'),(6,'6H'),(24,'24H'),(168,'7D'),(720,'30D')] -%}
+      <button type="button" class="an-range-btn{% if h == 1 %} active{% endif %}" data-hours="{{ h }}">{{ l }}</button>
+      {%- endfor -%}
+    </div>
+    <button type="button" class="an-icon-btn" data-act="csv" title="Download CSV for this range" aria-label="Download CSV">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+    </button>
+    <button type="button" class="an-icon-btn" data-act="expand" title="Full screen (Esc to close)" aria-label="Full screen">⤢</button>
+  </div>
+{% endmacro %}
+
+{% macro an_trend(empty='No data in this range.') %}
+    <div class="an-trend">
+      <div class="an-stats" data-f="stats"></div>
+      <div class="an-chart"><canvas data-f="chart"></canvas><div class="an-empty" data-f="empty" hidden>{{ empty }}</div></div>
+      <div class="an-foot"><span data-f="legend" style="display:contents;"></span><span class="history-status" data-f="status"></span></div>
+    </div>
+{% endmacro %}
+
+{% macro gauge_card(key, title, subs, select_label=None, wide=False, empty='No data in this range.') %}
+<div class="dash-card an-card{% if wide %} an-wide{% endif %}" id="an-{{ key }}">
+  <div class="dash-card-header an-head">
+    <span class="dash-card-title">{{ title }}</span>
+    {{ an_tools(key, select_label) }}
+  </div>
+  <div class="an-body">
+    <div class="an-live">
+      <div class="an-gauge"><canvas data-f="gauge"></canvas>
+        <div class="an-gauge-center"><div class="an-now" data-f="now">—</div><div class="an-now-sub" data-f="nowsub"></div></div>
+      </div>
+      <div class="an-pill" data-f="pill"><span>—</span></div>
+      <div class="an-subs">{% for label, f in subs %}<div><span>{{ label }}</span><b data-f="{{ f }}">—</b></div>{% endfor %}</div>
+      <div class="an-zones" data-f="zones"></div>
+    </div>
+    {{ an_trend(empty) }}
+  </div>
+  {% if caller %}{{ caller() }}{% endif %}
+</div>
+{% endmacro %}
+
+<div class="an-section-head">
+  <div>
+    <h2 class="an-title">System Performance Analytics</h2>
+    <span class="an-subtitle" id="an-mode">Gauges update live · trends refresh automatically</span>
+  </div>
+  <div class="an-global">
+    <span class="an-global-lbl">All charts</span>
+    <div class="an-range" id="an-global-range" role="group" aria-label="Time range for all charts">
+      {%- for h, l in [(1,'1H'),(6,'6H'),(24,'24H'),(168,'7D'),(720,'30D')] -%}
+      <button type="button" class="an-range-btn{% if h == 1 %} active{% endif %}" data-hours="{{ h }}">{{ l }}</button>
+      {%- endfor -%}
+    </div>
+    <div class="an-custom">
+      <input type="datetime-local" id="an-from" aria-label="From">
+      <span>→</span>
+      <input type="datetime-local" id="an-to" aria-label="To">
+      <button type="button" class="btn btn-primary btn-sm" id="an-apply">View range</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="an-live-btn" hidden>← Back to live</button>
+    </div>
+  </div>
+</div>
+
+<div class="an-grid">
+
+  {{ gauge_card('cpu',  'CPU Usage',     [('Frequency', 'freq'), ('Logical CPUs', 'cores'), ('Busiest core', 'busiest')]) }}
+  {{ gauge_card('ram',  'RAM Usage',     [('Used', 'used'), ('Free', 'free'), ('Total', 'total')]) }}
+  {{ gauge_card('swap', 'Swap Usage',    [('Used', 'used'), ('Free', 'free'), ('Total', 'total')]) }}
+  {{ gauge_card('temp', 'CPU Temperature', [('Warning at', 'warn'), ('Critical at', 'crit'), ('Headroom', 'head')], empty='No temperature readings in this range.') }}
+
+  {% call gauge_card('disk', 'Disk Usage', [('Used', 'used'), ('Free', 'free'), ('Total', 'total')], select_label='Partition', wide=True) %}
+  <div class="an-extra">
+    <div>
+      <div class="an-io-head">
+        <span class="an-sub-title">Read / Write speed</span>
+        <span class="an-io-now">Now: read <b data-f="io-read">—</b> · write <b data-f="io-write">—</b></span>
+      </div>
+      <div class="an-stats" data-f="iostats"></div>
+      <div class="an-chart an-chart-sm"><canvas data-f="iochart"></canvas><div class="an-empty" data-f="ioempty" hidden>No disk I/O data in this range.</div></div>
+      <div class="an-foot">
+        <span class="an-key"><i style="background:var(--g-mint)"></i>Read</span>
+        <span class="an-key"><i style="background:var(--g-sunset)"></i>Write</span>
+        <span class="history-status" data-f="iostatus"></span>
+      </div>
+    </div>
+    <div>
+      <span class="an-sub-title">Partitions</span>
+      <div class="an-part-wrap">
+        <table class="an-part-table">
+          <thead><tr><th>Mount</th><th>Type</th><th>Total</th><th>Used</th><th>Free</th><th>Usage</th></tr></thead>
+          <tbody data-f="parts"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% endcall %}
+
+  <div class="dash-card an-card an-wide" id="an-net">
+    <div class="dash-card-header an-head">
+      <span class="dash-card-title">Net Traffic</span>
+      {{ an_tools('net') }}
+    </div>
+    <div class="an-body">
+      <div class="an-live">
+        <div class="an-pill" data-f="pill"><span>—</span></div>
+        <div class="an-net-now"><span class="an-net-arrow down">↓</span><div><div class="an-now" data-f="down">—</div><div class="an-now-sub">Download</div></div></div>
+        <div class="an-net-now"><span class="an-net-arrow up">↑</span><div><div class="an-now" data-f="up">—</div><div class="an-now-sub">Upload</div></div></div>
+        <div class="an-subs" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          <div><span>Packets ↓/s</span><b data-f="pk-down">—</b></div>
+          <div><span>Packets ↑/s</span><b data-f="pk-up">—</b></div>
+        </div>
+      </div>
+      {{ an_trend('No network data in this range.') }}
+    </div>
+  </div>
+
+  <div class="dash-card an-card an-wide an-cores" id="an-core">
+    <div class="dash-card-header an-head">
+      <span class="dash-card-title">CPU Cores</span>
+      {{ an_tools('core', 'Core') }}
+    </div>
+    {% if chart_cores %}
+    <div class="an-body">
+      <div class="an-cores-live">
+        <div class="an-stats" data-f="livestats"></div>
+        <div class="an-cores-bars"><canvas data-f="bars"></canvas></div>
+        <div class="an-zones" data-f="zones"></div>
+      </div>
+      {{ an_trend() }}
+    </div>
+    {% else %}
+    <p style="font-size:13px;color:var(--text-muted);margin:0;">Per-core data not reported by this agent yet.</p>
+    {% endif %}
+  </div>
+
+</div>
+<div class="an-backdrop" id="an-backdrop" hidden></div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     ROW 4 — System overview rings / Recent alerts / Process status
+     ═══════════════════════════════════════════════════════════ -->
+<div class="dash-grid-3">
+
+  <div class="dash-card">
+    <div class="dash-card-header"><span class="dash-card-title">System Overview</span></div>
+    <div class="rings-row">
+      <div class="ring-item"><div style="height:84px;width:84px;position:relative;"><canvas id="ring-cpu"></canvas><div class="ring-val" id="ring-cpu-val">0%</div></div><div class="ring-lbl"><i class="key" style="background:var(--g-ocean)"></i>CPU</div></div>
+      <div class="ring-item"><div style="height:84px;width:84px;position:relative;"><canvas id="ring-ram"></canvas><div class="ring-val" id="ring-ram-val">0%</div></div><div class="ring-lbl"><i class="key" style="background:var(--g-violet)"></i>RAM</div></div>
+      <div class="ring-item"><div style="height:84px;width:84px;position:relative;"><canvas id="ring-swap"></canvas><div class="ring-val" id="ring-swap-val">0%</div></div><div class="ring-lbl"><i class="key" style="background:var(--g-mint)"></i>Swap</div></div>
+      {% if disk_primary %}
+      <div class="ring-item"><div style="height:84px;width:84px;position:relative;"><canvas id="ring-disk"></canvas><div class="ring-val" id="ring-disk-val">0%</div></div><div class="ring-lbl"><i class="key" style="background:var(--g-sunset)"></i>Disk</div></div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="dash-card">
+    <div class="dash-card-header"><span class="dash-card-title">Recent Alerts</span></div>
+    <div class="alerts-list">
+      {% for a in alert_history %}
+      <div class="alert-row">
+        <div class="alert-row-left">
+          <span class="{{ 'alert-ok' if a.success else 'alert-warn' }}">{{ '✅' if a.success else '⚠️' }}</span>
+          <span class="alert-text">{{ a.subject }}</span>
+        </div>
+        <span class="alert-time">{{ a.sent_at.strftime('%m-%d %H:%M') if a.sent_at else '—' }}</span>
+      </div>
+      {% else %}
+      <p style="font-size:13px;color:var(--text-muted);">No alerts for this machine.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="dash-card">
+    <div class="dash-card-header">
+      <span class="dash-card-title">Process Status</span>
+      <span class="dash-card-sub-note">(sampled top processes only)</span>
+    </div>
+    <div class="donut-row">
+      <div style="height:120px;width:120px;position:relative;flex-shrink:0;"><canvas id="chart-proc-donut"></canvas><div class="donut-center" id="proc-donut-center">{{ procs|length }}</div></div>
+      <div class="donut-legend">
+        {% for status, count in proc_status_counts.items() %}
+        <div class="donut-legend-item">
+          <span class="dot" style="background:{{ {'running':'var(--g-ocean)','sleeping':'var(--g-sunset)','idle':'var(--g-violet)','disk-sleep':'var(--g-mint)','stopped':'var(--g-pink)'}.get(status, 'var(--text-muted)') }};"></span>
+          {{ status|capitalize }} <b>{{ count }}</b>
+        </div>
+        {% else %}
+        <span class="text-muted" style="font-size:12px;">No process data.</span>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- ═══ PM2 apps ═══ -->
+<div class="dash-card" id="pm2-card" style="margin-bottom:14px;">
+  <div class="dash-card-header">
+    <span class="dash-card-title">PM2 Processes</span>
+    <span class="pm2-sum" id="pm2-sum"></span>
+  </div>
+  <!-- One grid per PM2 daemon (user), side by side; filled by renderPm2() -->
+  <div class="pm2-groups" id="pm2-groups" {% if not pm2 %}style="display:none;"{% endif %}></div>
+  <p class="pm2-empty" id="pm2-empty" {% if pm2 %}style="display:none;"{% endif %}>
+    No PM2 data from this server. The agent needs to send <span class="mono">pm2_processes</span> (e.g. the output of <span class="mono">pm2 jlist</span>) with each metrics report.
+  </p>
+</div>
+
+<!-- ═══ GPU LOAD OVERVIEW — supports Intel, Nvidia, multiple GPUs ═══ -->
+{% if gpus %}
+<div class="gpu-overview-header">
+  <div>
+    <div class="gpu-overview-title">GPU Load Overview</div>
+    <div class="gpu-overview-sub">Real-time GPU utilization and performance metrics</div>
+  </div>
+  <select class="gpu-range-select" id="gpu-range-select" onchange="loadGpuHistory(this.value)">
+    <option value="15">Last 15 minutes</option>
+    <option value="60" selected>Last 60 minutes</option>
+    <option value="360">Last 6 hours</option>
+    <option value="1440">Last 24 hours</option>
+  </select>
+</div>
+
+{% for gpu in gpus %}
+{% set gi = loop.index0 %}
+{% set idx = loop.index %}
+{% set gtype = gpu.type | default('unknown') | lower %}
+{% set gh = gpu_history.gpus[gi] if gpu_history and gpu_history.gpus|length > gi else None %}
+{% set accent = 'var(--g-ocean-b)' if gtype == 'intel' else 'var(--g-violet-b)' %}
+{% set accent_grad = 'var(--g-ocean)' if gtype == 'intel' else 'var(--g-violet)' %}
+
+{% if gtype == 'intel' %}
+  {% set g_load    = gpu.gpu_percent       | default(0) | float %}
+  {% set g_compute = gpu.compute_percent   | default(0) | float %}
+  {% set g_render  = gpu.render_3d_percent | default(0) | float %}
+  {% set g_video   = gpu.video_percent     | default(0) | float %}
+  {% set g_freq    = gpu.freq_actual_mhz   | default(0) | float %}
+  {% set g_pwrgpu  = gpu.power_gpu_w       | default(0) | float %}
+  {% set g_pwrpkg  = gpu.power_package_w   | default(0) | float %}
+  {% set g_rc6     = gpu.rc6_idle_percent  | default(0) | float %}
+  {% set g_temp    = gpu.temp_c            | default(0) | float %}
+  {% set g_vmem_total = 0 %}
+{% else %}
+  {% set g_load       = gpu.load_percent     | default(gpu.gpu_percent     | default(0)) | float %}
+  {% set g_temp       = gpu.temperature      | default(gpu.temp_c          | default(0)) | float %}
+  {% set g_vmem_used  = gpu.memory_used_mb   | default(gpu.mem_used_mb     | default(0)) | float %}
+  {% set g_vmem_total = gpu.memory_total_mb  | default(gpu.mem_total_mb    | default(0)) | float %}
+{% endif %}
+{% set g_name_short = gpu.name.split('\n')[0] if gpu.name else 'GPU ' ~ idx %}
+{% if g_vmem_total > 0 %}
+  {% set vram_pct = (g_vmem_used / g_vmem_total * 100) | round(1) %}
+{% else %}
+  {% set vram_pct = 0 %}
+{% endif %}
+
+<div class="gpu-card" id="gpu-card-{{ gi }}">
+  <div class="gpu-card-left">
+    <div class="gpu-card-badge-row">
+      <span class="gpu-vendor-badge" style="background:color-mix(in srgb,{{ accent }} 16%,transparent);color:{{ accent }};">{{ gtype[:1]|upper }}</span>
+      <span class="gpu-card-title-txt">{{ gtype|upper }} GPU {{ idx }}</span>
+    </div>
+    <div class="gpu-card-name">{{ g_name_short }}</div>
+
+    <div class="gpu-ring-wrap">
+      <canvas id="gpu-ring-{{ gi }}"></canvas>
+      <div class="gpu-ring-val">
+        <span class="num" id="gpu-ring-val-{{ gi }}">{{ '%.0f'%g_load }}%</span>
+        <span class="lbl">GPU Load</span>
+      </div>
+    </div>
+
+    {% if gtype == 'intel' %}
+    <div class="gpu-intel-grid">
+      <div>Compute <b id="val-gpu-compute-{{ idx }}">{{ '%.0f'%g_compute }}%</b></div>
+      <div>Render <b id="val-gpu-render-{{ idx }}">{{ '%.0f'%g_render }}%</b></div>
+      <div>Video <b id="val-gpu-video-{{ idx }}">{{ '%.0f'%g_video }}%</b></div>
+      <div>RC6 Idle <b id="val-gpu-rc6-{{ idx }}">{{ '%.0f'%g_rc6 }}%</b></div>
+      <div>GPU Pwr <b id="val-gpu-pwrgpu-{{ idx }}">{{ '%.1f'%g_pwrgpu }}W</b></div>
+      <div>Pkg Pwr <b id="val-gpu-pwrpkg-{{ idx }}">{{ '%.1f'%g_pwrpkg }}W</b></div>
+      <div style="grid-column:1/-1;">Freq <b id="val-gpu-freq-{{ idx }}">{{ '%.0f'%g_freq }} MHz</b></div>
+    </div>
+    {% else %}
+    {% if g_vmem_total > 0 %}
+    {% set vram_used_s = ('%.1f GB'%(g_vmem_used/1024)) if g_vmem_used >= 1024 else ('%.0f MB'%g_vmem_used) %}
+    {% set vram_tot_s  = ('%.1f GB'%(g_vmem_total/1024)) if g_vmem_total >= 1024 else ('%.0f MB'%g_vmem_total) %}
+    <div class="gpu-side-metric">
+      <div class="gpu-side-metric-row"><span>VRAM Usage</span><b id="val-gpu-vrampct-{{ idx }}">{{ '%.0f'%vram_pct }}%</b></div>
+      <div class="gpu-side-bar"><div class="gpu-side-bar-fill" id="bar-gpu-vram-{{ idx }}" style="width:{{ [vram_pct,100]|min }}%;background:{{ accent_grad }};"></div></div>
+      <div style="font-size:11px;color:var(--text-muted);margin-top:-4px;margin-bottom:8px;" id="val-gpu-vram-{{ idx }}">{{ vram_used_s }} / {{ vram_tot_s }}</div>
+    </div>
+    {% endif %}
+    <div class="gpu-side-metric-row"><span>Temperature</span><b id="val-gpu-temp-{{ idx }}">{{ '%.0f'%g_temp }}°C</b></div>
+    {% endif %}
+  </div>
+
+  <div style="min-width:0;">
+    <div class="gpu-stats-row">
+      <div class="gpu-stat-pill"><div class="gpu-stat-pill-lbl">Average Load</div><div class="gpu-stat-pill-val" id="gpu-stat-avg-{{ gi }}">{{ gh.stats.avg if gh else 0 }}%</div></div>
+      <div class="gpu-stat-pill"><div class="gpu-stat-pill-lbl">Min Load</div><div class="gpu-stat-pill-val" id="gpu-stat-min-{{ gi }}">{{ gh.stats.min if gh else 0 }}%</div></div>
+      <div class="gpu-stat-pill"><div class="gpu-stat-pill-lbl">Max Load</div><div class="gpu-stat-pill-val" id="gpu-stat-max-{{ gi }}">{{ gh.stats.max if gh else 0 }}%</div></div>
+      <div class="gpu-stat-pill"><div class="gpu-stat-pill-lbl">Time &gt; 50%</div><div class="gpu-stat-pill-val" id="gpu-stat-t50-{{ gi }}">{{ gh.stats.time_above_50 if gh else '0m 0s' }}</div></div>
+      <div class="gpu-stat-pill"><div class="gpu-stat-pill-lbl">Time &gt; 80%</div><div class="gpu-stat-pill-val" id="gpu-stat-t80-{{ gi }}">{{ gh.stats.time_above_80 if gh else '0m 0s' }}</div></div>
+    </div>
+    <div class="dash-card-title" style="margin-bottom:8px;">GPU load (%)</div>
+    <div style="height:220px;position:relative;"><canvas id="gpu-chart-{{ gi }}"></canvas></div>
+  </div>
+</div>
+{% endfor %}
+
+{% else %}
+<div class="gpu-unavail">
+  <div class="gpu-unavail-icon">🎮</div>
+  <div class="gpu-unavail-text">
+    <strong>GPU — Not Monitored</strong>
+    No GPU metrics collected. Install <span class="mono">gputil</span> or <span class="mono">pynvml</span> on the agent and restart it.
+  </div>
+</div>
+{% endif %}
+
+<!-- ═══ ALERT HISTORY (paginated, 10 per page) ═══ -->
+<div class="info-card">
+  <div class="card-section-title" style="display:flex;align-items:center;justify-content:space-between;">
+    <span>Alert History</span>
+    <span style="font-size:11px;color:var(--text-muted);font-weight:400;" id="alert-hist-range"></span>
+  </div>
+  <div id="alert-hist-list">
+    {% for a in alert_history %}
+    <div class="proc-row">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge badge-warning">{{ a.alert_type }}</span>
+        <span style="font-size:12px;">{{ a.subject }}</span>
+      </div>
+      <span style="font-size:11px;color:var(--text-muted);">{{ a.sent_at.strftime('%m-%d %H:%M') if a.sent_at else '—' }}</span>
+    </div>
+    {% else %}<p style="font-size:13px;color:var(--text-muted)">No alerts for this machine.</p>{% endfor %}
+  </div>
+  {% if alert_total and alert_total > 10 %}
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+    <button type="button" class="btn btn-ghost btn-sm" id="alert-hist-prev" onclick="alertHistPage(-1)" disabled>← Prev</button>
+    <span style="font-size:11px;color:var(--text-muted);" id="alert-hist-status"></span>
+    <button type="button" class="btn btn-ghost btn-sm" id="alert-hist-next" onclick="alertHistPage(1)">Next →</button>
+  </div>
+  {% endif %}
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// ─────────────────────────────────────────────
+//  REFORMMED · Server Detail · Live Charts
+// ─────────────────────────────────────────────
+const TABLE      = {{ machine.table_name|tojson }};
+
+// Fixed identity colour per metric (CSS tokens from base.html — they switch
+// with the light/dark theme). Same slot = same metric on every chart.
+var M = {
+  cpu: 'g:ocean', ram: 'g:violet', swap: 'g:mint', disk: 'g:sunset',
+  up: 'g:sunset', down: 'g:ocean', temp: 'g:sunset',
+  gpuIntel: 'g:ocean', gpuOther: 'g:violet', track: '--chart-track'
+};
+var PROC_COLORS = { running: 'g:ocean', sleeping: 'g:sunset', idle: 'g:violet', 'disk-sleep': 'g:mint', stopped: 'g:pink' };
+function procColor(st) { return PROC_COLORS[st] || '--text-muted'; }
+function pct(v) { return (Math.round(v * 10) / 10).toFixed(1) + '%'; }
+const MAX_POINTS = 60;
+
+// ── Base metric history (seeded from Flask context) ──
+let labels   = {{ chart_labels   | tojson }};
+let cpuData  = {{ chart_cpu      | tojson }};
+let ramData  = {{ chart_ram      | tojson }};
+let swapData = {{ chart_swap     | tojson }};
+let tempData = {{ chart_temp     | tojson }};
+let sentData = {{ chart_net_sent | tojson }};
+let recvData = {{ chart_net_recv | tojson }};
+
+// Pad to MAX_POINTS
+function padArr(arr, val) {
+  while (arr.length < MAX_POINTS) arr.unshift(val !== undefined ? val : 0);
+  return arr;
+}
+labels   = padArr(labels, '');
+cpuData  = padArr(cpuData);  ramData  = padArr(ramData);
+swapData = padArr(swapData); tempData = padArr(tempData);
+sentData = padArr(sentData); recvData = padArr(recvData);
+
+// ── GPU Load Overview — real historical data (no fake flat-seeded arrays) ──
+// GPU_HISTORY_INITIAL.gpus[i] = { index, name, type, load: [...], vram_pct: [...]|null, stats: {avg,min,max,time_above_50,time_above_80} }
+const GPU_HISTORY_INITIAL = {{ gpu_history | tojson }};
+var gpuCharts = {};  // { [gpuIndex]: { ring, area, accent } }
+
+// ── New dashboard widget helpers: donut, ring, gauge-needle, bar, multi-line ──
+
+function makeRing(canvasId, pct, colorVar) {
+  return RM.chart(canvasId, {
+    type: 'doughnut',
+    data: { datasets: [{ data: [pct || 0, Math.max(0, 100 - (pct || 0))], rm: { bg: [colorVar, M.track] }, borderWidth: 0, borderRadius: 99, spacing: 2 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, cutout: '78%', animation: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: false } }
+    }
+  });
+}
+
+function updateRing(chart, pct, labelId) {
+  if (chart) {
+    chart.data.datasets[0].data = [pct || 0, Math.max(0, 100 - (pct || 0))];
+    chart.update('none');
+  }
+  if (labelId) setText(labelId, (pct || 0).toFixed(0) + '%');
+}
+
+function makeSparkline(canvasId, dataArr, colorVar) {
+  return RM.chart(canvasId, {
+    type: 'line',
+    data: { labels: labels.slice(), datasets: [{ data: dataArr.slice(), rm: { line: colorVar }, borderWidth: 1.5, cubicInterpolationMode: 'monotone', fill: false }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: { x: { display: false }, y: { display: false } }
+    }
+  });
+}
+
+// Status zones per metric come from ANALYTICS_THRESHOLDS in blueprints/servers.py.
+var AN_THR = {{ analytics_thresholds | tojson }};
+var AN_LEVELS = [
+  { text: 'Normal',    color: '--green' },
+  { text: 'Warning',   color: '--yellow' },
+  { text: 'Critical',  color: '--red' },
+  { text: 'Very High', color: '--red', solid: true }
+];
+function anLevel(metric, v) {
+  var thr = AN_THR[metric] || [], i = 0;
+  while (i < thr.length && v >= thr[i]) i++;
+  var L = AN_LEVELS[i];
+  return { text: (metric === 'core' && i === 3) ? 'Overloaded' : L.text, color: L.color, solid: !!L.solid, idx: i };
+}
+function tempStatusLabel(t) {
+  var L = anLevel('temp', t);
+  return { text: L.text, color: 'var(' + L.color + ')' };
+}
+
+function pickPrimaryDisk(disks) {
+  var real = (disks || []).filter(function(d) { return (d.fstype || '') !== 'squashfs'; });
+  if (!real.length) return null;
+  return real.find(function(d) { return d.mountpoint === '/'; }) || real[0];
+}
+
+
+// ── Init new dashboard widgets ──
+var charts = {};
+
+// Tiny temperature sparkline in the stat card
+charts.tempSpark = makeSparkline('stat-temp-spark', tempData, M.temp);
+
+// System Overview rings
+charts.ringCpu  = makeRing('ring-cpu',  {{ (latest.cpu_percent or 0) if latest else 0 }},  M.cpu);
+charts.ringRam  = makeRing('ring-ram',  {{ (latest.ram_percent or 0) if latest else 0 }},  M.ram);
+charts.ringSwap = makeRing('ring-swap', {{ (latest.swap_percent or 0) if latest else 0 }}, M.swap);
+{% if disk_primary %}charts.ringDisk = makeRing('ring-disk', {{ '%.1f'%(disk_primary.percent|float) }}, M.disk);{% endif %}
+setText('ring-cpu-val', '{{ '%.0f'%(latest.cpu_percent or 0) if latest else 0 }}%');
+setText('ring-ram-val', '{{ '%.0f'%(latest.ram_percent or 0) if latest else 0 }}%');
+setText('ring-swap-val', '{{ '%.0f'%(latest.swap_percent or 0) if latest else 0 }}%');
+{% if disk_primary %}setText('ring-disk-val', '{{ '%.0f'%(disk_primary.percent|float) }}%');{% endif %}
+
+// Process status donut — counts within the sampled top_processes list only
+{% if proc_status_counts %}
+(function() {
+  var procLabels = {{ proc_status_counts.keys() | list | tojson }};
+  var procValues = {{ proc_status_counts.values() | list | tojson }};
+  charts.procDonut = RM.chart('chart-proc-donut', {
+    type: 'doughnut',
+    data: { labels: procLabels, datasets: [{ data: procValues, rm: { bg: procLabels.map(procColor) }, borderWidth: 0, spacing: 2, borderRadius: 3 }] },
+    options: { responsive: true, maintainAspectRatio: false, cutout: '72%', animation: false,
+      plugins: { legend: { display: false } } }
+  });
+})();
+{% endif %}
+
+// ── GPU Load Overview — ring + big area chart per GPU, driven by real
+// historical data from /gpu-history (not the old flat-seeded fake arrays) ──
+function buildGpuTimeLabels(rawLabels) {
+  if (!rawLabels.length) return [];
+  var lastTs = new Date(rawLabels[rawLabels.length - 1]);
+  return rawLabels.map(function(l, i) {
+    if (i === rawLabels.length - 1) return 'Now';
+    var minsAgo = Math.round((lastTs - new Date(l)) / 60000);
+    return minsAgo > 0 ? minsAgo + 'm ago' : '';
+  });
+}
+
+function makeGpuAreaChart(canvasId, dataArr, lbls, colorVar) {
+  return RM.chart(canvasId, {
+    type: 'line',
+    data: { labels: lbls, datasets: [{
+      label: 'GPU load', data: dataArr, rm: { line: colorVar, fill: 'gradient' },
+      cubicInterpolationMode: 'monotone', fill: true,
+      borderWidth: 2, borderCapStyle: 'round', borderJoinStyle: 'round', pointRadius: 0,
+    }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { intersect: false, mode: 'index' },
+      plugins: {
+        legend: { display: false },
+        tooltip: { displayColors: false, callbacks: { label: function(c) { return ' Load: ' + pct(+c.raw || 0); } } },
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 7, autoSkip: true, maxRotation: 0 } },
+        y: { min: 0, max: 100, border: { display: false },
+             ticks: { maxTicksLimit: 5, callback: function(v) { return v + '%'; } } }
+      }
+    }
+  });
+}
+
+function initGpuCharts() {
+  var lbls = buildGpuTimeLabels(GPU_HISTORY_INITIAL.labels || []);
+  (GPU_HISTORY_INITIAL.gpus || []).forEach(function(g) {
+    var accent = g.type === 'intel' ? M.gpuIntel : M.gpuOther;
+    var lastLoad = g.load.length ? (g.load[g.load.length - 1] || 0) : 0;
+    var ring = makeRing('gpu-ring-' + g.index, lastLoad, accent);
+    var area = makeGpuAreaChart('gpu-chart-' + g.index, g.load, lbls, accent);
+    gpuCharts[g.index] = { ring: ring, area: area, accent: accent };
+  });
+}
+initGpuCharts();
+
+// Live GPU points are only appended while the default range (the one the
+// page was rendered with) is selected; other ranges stay a fixed history view.
+var GPU_DEFAULT_RANGE = '60';
+var gpuRange = GPU_DEFAULT_RANGE;
+async function loadGpuHistory(minutes) {
+  gpuRange = String(minutes);
+  try {
+    var r = await fetch('/servers/' + TABLE + '/gpu-history?minutes=' + minutes);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    var d = await r.json();
+    if (d.error || !d.gpus) return;
+    var lbls = buildGpuTimeLabels(d.labels || []);
+    d.gpus.forEach(function(g) {
+      var c = gpuCharts[g.index];
+      if (!c) return;
+      c.area.data.labels = lbls;
+      c.area.data.datasets[0].data = g.load;
+      c.area.update('none');
+      var lastLoad = g.load.length ? (g.load[g.load.length - 1] || 0) : 0;
+      updateRing(c.ring, lastLoad);
+      setText('gpu-ring-val-' + g.index, lastLoad.toFixed(0) + '%');
+      setText('gpu-stat-avg-' + g.index, g.stats.avg + '%');
+      setText('gpu-stat-min-' + g.index, g.stats.min + '%');
+      setText('gpu-stat-max-' + g.index, g.stats.max + '%');
+      setText('gpu-stat-t50-' + g.index, g.stats.time_above_50);
+      setText('gpu-stat-t80-' + g.index, g.stats.time_above_80);
+    });
+  } catch (e) {
+    console.error('gpu history fetch failed', e);
+  }
+}
+
+// ── Helpers ──
+function pushPoint(chart, val, label) {
+  if (!chart) return;
+  chart.data.labels.push(label || '');
+  chart.data.labels.shift();
+  chart.data.datasets[0].data.push(val);
+  chart.data.datasets[0].data.shift();
+  chart.update('none');
+}
+
+function colorByPct(pct) {
+  return pct > 85 ? 'var(--red)' : pct > 60 ? 'var(--yellow)' : 'var(--green)';
+}
+
+function setBar(id, pct) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.style.width = Math.min(pct, 100) + '%';
+  el.className = 'progress-fill ' + (pct > 85 ? 'red' : pct > 60 ? 'yellow' : 'green');
+}
+
+function setText(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+function setWidth(id, pct) {
+  var el = document.getElementById(id);
+  if (el) el.style.width = Math.min(pct, 100).toFixed(1) + '%';
+}
+
+function fmtBytes(bytes) {
+  if (bytes >= 1e12) return (bytes / 1e12).toFixed(2) + ' TB';
+  if (bytes >= 1e9)  return (bytes / 1e9).toFixed(2)  + ' GB';
+  if (bytes >= 1e6)  return (bytes / 1e6).toFixed(1)  + ' MB';
+  return (bytes / 1e3).toFixed(0) + ' KB';
+}
+
+// MB → "X.X GB" or "X MB"
+function fmtVram(mb) {
+  if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+  return Math.round(mb) + ' MB';
+}
+
+function escapeHtml(s) {
+  var d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s);
+  return d.innerHTML;
+}
+
+// ── Main poll ──
+async function pollLive() {
+  try {
+    var r = await fetch('/servers/' + TABLE + '/live');
+    if (!r.ok) return;
+    var d = await r.json();
+    updateLiveRate(d.status);
+
+    // Only append to the time-series charts when the agent sent a new row —
+    // polling faster than the agent reports would otherwise duplicate points.
+    var fresh = !!d.ts && d.ts !== lastLiveTs;
+    if (d.ts) lastLiveTs = d.ts;
+
+    var cpu  = d.cpu_percent  || 0;
+    var ram  = d.ram_percent  || 0;
+    var swap = d.swap_percent || 0;
+    var temp = d.cpu_temp     || 0;
+    var sent = d.net_sent_kbs || 0;
+    var recv = d.net_recv_kbs || 0;
+    var now  = new Date().toLocaleTimeString();
+
+    setText('last-seen', d.last_seen || '—');
+    var liveStatusEl = document.getElementById('live-status');
+    if (liveStatusEl) {
+      var st = d.status === 'online' ? 'online' : 'offline';
+      liveStatusEl.innerHTML = '<span class="st-pill ' + st + '">' + escapeHtml(d.status) + '</span>';
+    }
+
+    if (d.uptime_seconds) {
+      var u = Math.round(d.uptime_seconds);
+      setText('val-uptime',
+        Math.floor(u / 86400) + 'd ' +
+        Math.floor((u % 86400) / 3600) + 'h ' +
+        Math.floor((u % 3600) / 60) + 'm');
+    }
+
+    // ── Stat cards (row 1) ──
+    setText('stat-cpu-val', cpu.toFixed(1) + '%');
+    setWidth('stat-cpu-bar', cpu);
+    if (d.cpu_freq_mhz) setText('stat-cpu-freq', Math.round(d.cpu_freq_mhz) + ' MHz');
+
+    setText('stat-ram-val', ram.toFixed(1) + '%');
+    setWidth('stat-ram-bar', ram);
+    if (d.ram_used_gb != null && d.ram_total_gb != null)
+      setText('stat-ram-detail', Number(d.ram_used_gb).toFixed(1) + ' / ' + Number(d.ram_total_gb).toFixed(1) + ' GB');
+
+    setText('stat-swap-val', swap.toFixed(1) + '%');
+    setWidth('stat-swap-bar', swap);
+    if (d.swap_used_gb != null && d.swap_total_gb != null)
+      setText('stat-swap-detail', Number(d.swap_used_gb).toFixed(1) + ' / ' + Number(d.swap_total_gb).toFixed(1) + ' GB');
+
+    setText('stat-temp-val', temp ? temp.toFixed(0) + '°C' : '—');
+    var ts = tempStatusLabel(temp);
+    var tsEl = document.getElementById('stat-temp-status');
+    if (tsEl) { tsEl.textContent = ts.text; tsEl.style.color = ts.color; }
+
+    // ── Temperature sparkline (stat card) ──
+    if (fresh) pushPoint(charts.tempSpark, temp, now);
+
+    // ── Disk ring in System Overview (primary partition) ──
+    if (d.disk_partitions) {
+      var primary = pickPrimaryDisk(d.disk_partitions);
+      if (primary) updateRing(charts.ringDisk, parseFloat(primary.percent || 0), 'ring-disk-val');
+    }
+
+    // ── Analytics cards (live gauges / current values) ──
+    anLive(d);
+
+    // ── System Overview rings (CPU / RAM / Swap) ──
+    updateRing(charts.ringCpu,  cpu,  'ring-cpu-val');
+    updateRing(charts.ringRam,  ram,  'ring-ram-val');
+    updateRing(charts.ringSwap, swap, 'ring-swap-val');
+
+    // ── PM2 apps ──
+    if (Array.isArray(d.pm2)) renderPm2(d.pm2);
+
+    // ── Process status donut — sampled top_processes only ──
+    if (d.top_processes && Array.isArray(d.top_processes) && charts.procDonut) {
+      var counts = {};
+      d.top_processes.forEach(function(p) {
+        var st = (p.status || 'unknown').toLowerCase();
+        counts[st] = (counts[st] || 0) + 1;
+      });
+      var labelsInOrder = Object.keys(counts);
+      charts.procDonut.data.datasets[0].data = labelsInOrder.map(function(k) { return counts[k]; });
+      charts.procDonut.data.labels = labelsInOrder;
+      charts.procDonut.data.datasets[0].rm = { bg: labelsInOrder.map(procColor) };
+      RM.recolor(charts.procDonut);
+      charts.procDonut.update('none');
+      setText('proc-donut-center', String(d.top_processes.length));
+    }
+
+    // ── GPU live update — feeds both the ring/area chart (GPU Load
+    // Overview) and the per-type detail metrics (compute/render/VRAM/etc) ──
+    // /live must return: d.gpus = list from gpu_info jsonb column
+    if (d.gpus && Array.isArray(d.gpus)) {
+      d.gpus.forEach(function(gpu, i) {
+        var idx   = i + 1;                            // 1-based, matches Jinja idx for sub-metrics
+        var gtype = (gpu.type || '').toLowerCase();
+        var gc = gpuCharts[i];                         // 0-based, matches gpu_history's index
+
+        if (gtype === 'intel') {
+          // ── Intel ──
+          var load    = parseFloat(gpu.gpu_percent       || 0);
+          var compute = parseFloat(gpu.compute_percent   || 0);
+          var render  = parseFloat(gpu.render_3d_percent || 0);
+          var video   = parseFloat(gpu.video_percent     || 0);
+          var rc6     = parseFloat(gpu.rc6_idle_percent  || 0);
+          var freq    = parseFloat(gpu.freq_actual_mhz   || 0);
+          var pwrGpu  = parseFloat(gpu.power_gpu_w       || 0);
+          var pwrPkg  = parseFloat(gpu.power_package_w   || 0);
+
+          setText('val-gpu-compute-' + idx, compute.toFixed(0) + '%');
+          setText('val-gpu-render-'  + idx, render.toFixed(0)  + '%');
+          setText('val-gpu-video-'   + idx, video.toFixed(0)   + '%');
+          setText('val-gpu-rc6-'     + idx, rc6.toFixed(0)     + '%');
+          setText('val-gpu-freq-'    + idx, freq.toFixed(0)    + ' MHz');
+          setText('val-gpu-pwrgpu-'  + idx, pwrGpu.toFixed(1)  + 'W');
+          setText('val-gpu-pwrpkg-'  + idx, pwrPkg.toFixed(1)  + 'W');
+
+          if (gc) {
+            if (fresh && gpuRange === GPU_DEFAULT_RANGE) pushPoint(gc.area, load, now);
+            updateRing(gc.ring, load);
+            setText('gpu-ring-val-' + i, load.toFixed(0) + '%');
+          }
+
+        } else {
+          // ── Nvidia (handles both old & new field names) ──
+          var load   = parseFloat(gpu.load_percent    || gpu.gpu_percent  || 0);
+          var vUsed  = parseFloat(gpu.memory_used_mb  || gpu.mem_used_mb  || 0);
+          var vTotal = parseFloat(gpu.memory_total_mb || gpu.mem_total_mb || 0);
+          var temp_g = parseFloat(gpu.temperature     || gpu.temp_c       || 0);
+
+          if (vTotal > 0) {
+            var vPct = (vUsed / vTotal) * 100;
+            setWidth('bar-gpu-vram-'    + idx, vPct);
+            setText('val-gpu-vrampct-'  + idx, vPct.toFixed(0) + '%');
+            setText('val-gpu-vram-'     + idx, fmtVram(vUsed) + ' / ' + fmtVram(vTotal));
+          }
+
+          if (temp_g > 0)
+            setText('val-gpu-temp-' + idx, temp_g.toFixed(0) + '°C');
+
+          if (gc) {
+            if (fresh && gpuRange === GPU_DEFAULT_RANGE) pushPoint(gc.area, load, now);
+            updateRing(gc.ring, load);
+            setText('gpu-ring-val-' + i, load.toFixed(0) + '%');
+          }
+        }
+      });
+    }
+
+  } catch(e) {
+    console.error('pollLive error:', e);
+  }
+}
+
+// Live polling via RM.poll (no overlapping requests, paused in hidden tabs).
+// A machine that's offline is still polled, just slower, so the page
+// recovers on its own when the machine comes back.
+var LIVE_MS_ONLINE = 2000, LIVE_MS_OFFLINE = 10000;
+var lastLiveTs = labels.length ? (labels[labels.length - 1] || null) : null;
+var liveMs = {{ 'LIVE_MS_OFFLINE' if machine.status == 'offline' else 'LIVE_MS_ONLINE' }};
+var liveInterval = RM.poll(pollLive, liveMs);
+liveInterval.start(false);
+
+function updateLiveRate(status) {
+  var want = status === 'online' ? LIVE_MS_ONLINE : LIVE_MS_OFFLINE;
+  if (want === liveMs) return;
+  liveMs = want;
+  liveInterval.stop();
+  liveInterval = RM.poll(pollLive, liveMs);
+  liveInterval.start(false);
+}
+
+// ── Alert History pagination — 10 per page ───────────────────────────────
+var alertHistState = { offset: 0, limit: 10, total: {{ alert_total or 0 }} };
+
+function renderAlertRows(alerts) {
+  var list = document.getElementById('alert-hist-list');
+  if (!list) return;
+  if (!alerts.length) {
+    list.innerHTML = '<p style="font-size:13px;color:var(--text-muted)">No alerts for this machine.</p>';
+    return;
+  }
+  list.innerHTML = alerts.map(function(a) {
+    return '<div class="proc-row">' +
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<span class="badge badge-warning">' + escapeHtml(a.alert_type) + '</span>' +
+        '<span style="font-size:12px;">' + escapeHtml(a.subject) + '</span>' +
+      '</div>' +
+      '<span style="font-size:11px;color:var(--text-muted);">' + escapeHtml(a.sent_at) + '</span>' +
+    '</div>';
+  }).join('');
+}
+
+function updateAlertHistControls() {
+  var prevBtn = document.getElementById('alert-hist-prev');
+  var nextBtn = document.getElementById('alert-hist-next');
+  var status  = document.getElementById('alert-hist-status');
+  if (!prevBtn || !nextBtn) return;
+  var start = alertHistState.total ? alertHistState.offset + 1 : 0;
+  var end   = Math.min(alertHistState.offset + alertHistState.limit, alertHistState.total);
+  if (status) status.textContent = alertHistState.total ? (start + '–' + end + ' of ' + alertHistState.total) : '';
+  prevBtn.disabled = alertHistState.offset <= 0;
+  nextBtn.disabled = alertHistState.offset + alertHistState.limit >= alertHistState.total;
+}
+
+async function alertHistPage(direction) {
+  var newOffset = alertHistState.offset + direction * alertHistState.limit;
+  if (newOffset < 0 || newOffset >= alertHistState.total) return;
+  try {
+    var r = await fetch('/servers/' + TABLE + '/alert-history?offset=' + newOffset + '&limit=' + alertHistState.limit);
+    var d = await r.json();
+    if (d.error) return;
+    alertHistState.offset = d.offset;
+    alertHistState.total  = d.total;
+    renderAlertRows(d.alerts);
+    updateAlertHistControls();
+  } catch (e) {
+    console.error('alert history fetch failed', e);
+  }
+}
+updateAlertHistControls();
+
+// ─────────────────────────────────────────────
+//  PM2 processes (seeded from the page, refreshed by pollLive)
+// ─────────────────────────────────────────────
+function fmtMem(mb) {
+  if (mb == null) return '—';
+  return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB';
+}
+function pm2Row(p, i) {
+  var st = String(p.status || 'unknown').replace(/[^a-z_-]/gi, '');
+  var mode = p.mode ? p.mode + (p.instances && p.instances > 1 ? ' ×' + p.instances : '') : '';
+  return '<tr>' +
+    '<td class="num pm2-sno">' + (i + 1) + '</td>' +
+    '<td><span class="pm2-name"' + (mode ? ' title="Mode: ' + escHtml(mode) + '"' : '') + '>' + escHtml(p.name) + '</span>' +
+      (p.id != null ? '<span class="pm2-id">#' + escHtml(p.id) + '</span>' : '') + '</td>' +
+    '<td><span class="pm2-st ' + st + '">' + escHtml(st) + '</span></td>' +
+    '<td class="num">' + (p.cpu == null ? '—' : p.cpu.toFixed(1) + '%') + '</td>' +
+    '<td class="num">' + fmtMem(p.memory_mb) + '</td>' +
+    '<td class="num"><span class="pm2-restarts' + (p.restarts >= 10 ? ' many' : '') + '">' + (p.restarts || 0) + '</span></td>' +
+    '<td class="num">' + (p.uptime_secs == null ? '—' : fmtDur(p.uptime_secs)) + '</td>' +
+  '</tr>';
+}
+
+function renderPm2(list) {
+  if (!Array.isArray(list)) return;
+  var has = list.length > 0;
+  var wrap = document.getElementById('pm2-groups');
+  wrap.style.display = has ? '' : 'none';
+  document.getElementById('pm2-empty').style.display = has ? 'none' : '';
+  var sum = document.getElementById('pm2-sum');
+  if (!has) { sum.textContent = ''; wrap.innerHTML = ''; return; }
+  var online = list.filter(function(p) { return p.status === 'online'; }).length;
+  sum.textContent = online + ' / ' + list.length + ' online';
+  sum.style.color = online === list.length ? 'var(--green)' : 'var(--red)';
+
+  // One grid per PM2 daemon (user). The group boxes are kept between polls and
+  // only their rows are replaced, so a scrolled list doesn't jump back up every 2s.
+  var groups = {}, order = [];
+  list.forEach(function(p) {
+    var u = p.user || 'pm2';
+    if (!groups[u]) { groups[u] = []; order.push(u); }
+    groups[u].push(p);
+  });
+  order.sort();
+  var existing = {};
+  Array.prototype.forEach.call(wrap.children, function(el) { existing[el.dataset.user] = el; });
+  Object.keys(existing).forEach(function(u) {
+    if (!groups[u]) { existing[u].remove(); delete existing[u]; }
+  });
+  order.forEach(function(u, idx) {
+    var el = existing[u];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'pm2-group';
+      el.dataset.user = u;
+      el.innerHTML =
+        '<div class="pm2-group-head"><span class="pm2-group-user"></span><span class="pm2-group-count"></span></div>' +
+        '<div class="pm2-group-scroll"><table class="pm2-table"><thead><tr>' +
+          '<th class="pm2-sno">S.No</th><th>App</th><th>Status</th><th>CPU</th><th>Memory</th><th>Restarts</th><th>Uptime</th>' +
+        '</tr></thead><tbody></tbody></table></div>';
+      el.querySelector('.pm2-group-user').textContent = u;
+    }
+    // Only move a box when it's out of place: re-inserting an element resets
+    // its scroll position, which made the list jump to the top every poll.
+    if (wrap.children[idx] !== el) wrap.insertBefore(el, wrap.children[idx] || null);
+    var g = groups[u];
+    var up = g.filter(function(p) { return p.status === 'online'; }).length;
+    var cnt = el.querySelector('.pm2-group-count');
+    cnt.textContent = up + ' / ' + g.length + ' online';
+    cnt.style.color = up === g.length ? 'var(--green)' : 'var(--red)';
+    var sc = el.querySelector('.pm2-group-scroll');
+    var top = sc.scrollTop;
+    el.querySelector('tbody').innerHTML = g.map(pm2Row).join('');
+    if (sc.scrollTop !== top) sc.scrollTop = top;
+  });
+  wrap.classList.toggle('single', order.length === 1);
+}
+
+// ─────────────────────────────────────────────
+//  Online / Offline timeline
+// ─────────────────────────────────────────────
+var uptimeState = { hours: 24, timer: null };
+
+function fmtDur(secs) {
+  secs = Math.max(0, Math.round(secs));
+  if (secs < 60) return secs + 's';
+  var d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60);
+  if (d) return d + 'd ' + h + 'h';
+  if (h) return h + 'h ' + m + 'm';
+  return m + 'm';
+}
+function fmtTs(epoch, withDate) {
+  var dt = new Date(epoch * 1000);
+  var opts = withDate ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+                      : { hour: '2-digit', minute: '2-digit' };
+  return dt.toLocaleString([], opts);
+}
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, function(c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function renderUptime(d) {
+  var span = d.window_end - d.window_start;
+  var multiDay = uptimeState.hours > 24;
+  var bar = document.getElementById('uptime-bar');
+  var labelFor = { online: 'Online', offline: 'Offline', nodata: 'No data' };
+  bar.innerHTML = d.segments.map(function(s) {
+    var left = (s.start - d.window_start) / span * 100;
+    var width = (s.end - s.start) / span * 100;
+    var tip = labelFor[s.state] + ' · ' + fmtTs(s.start, true) + ' → ' + fmtTs(s.end, true) +
+              ' (' + fmtDur(s.end - s.start) + ')';
+    return '<div class="uptime-seg ' + s.state + '" style="left:' + left.toFixed(4) + '%;width:' +
+           width.toFixed(4) + '%" title="' + escHtml(tip) + '"></div>';
+  }).join('');
+
+  document.getElementById('uptime-pct').textContent = d.uptime_pct == null ? '—' : d.uptime_pct.toFixed(2) + '%';
+  document.getElementById('uptime-pct').style.color =
+    d.uptime_pct == null ? '' : (d.uptime_pct >= 99 ? 'var(--green)' : d.uptime_pct >= 95 ? 'var(--yellow)' : 'var(--red)');
+  document.getElementById('uptime-outages').textContent = d.outages + (d.truncated ? '+' : '');
+  document.getElementById('uptime-down').textContent = fmtDur(d.offline_secs);
+  document.getElementById('uptime-longest').textContent = d.outages ? fmtDur(d.longest_outage_secs) : '—';
+  document.getElementById('uptime-axis-start').textContent = fmtTs(d.window_start, multiDay);
+  document.getElementById('uptime-axis-mid').textContent = fmtTs(d.window_start + span / 2, multiDay);
+
+  var status = [];
+  if (d.nodata_secs > 0) status.push(fmtDur(d.nodata_secs) + ' before retained data');
+  if (d.truncated) status.push('showing first ' + d.outages + ' outages only');
+  document.getElementById('uptime-status').textContent = status.join(' · ');
+
+  var outages = d.segments.filter(function(s) { return s.state === 'offline'; }).reverse();
+  document.getElementById('uptime-outage-list').innerHTML = outages.length
+    ? outages.map(function(s) {
+        var ongoing = d.window_end - s.end < 1;
+        return '<div class="uptime-outage-row"><span>' + fmtTs(s.start, true) + ' → ' +
+               (ongoing ? '<strong>still offline</strong>' : fmtTs(s.end, true)) +
+               '</span><span class="dur">' + fmtDur(s.end - s.start) + '</span></div>';
+      }).join('')
+    : '<p style="font-size:13px;color:var(--text-muted);margin-top:4px;">No outages in this period (gaps over ' +
+      d.threshold_secs + 's between reports count as offline).</p>';
+}
+
+async function loadUptime() {
+  var st = document.getElementById('uptime-status');
+  try {
+    var r = await fetch('/servers/' + TABLE + '/uptime?hours=' + uptimeState.hours);
+    var d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
+    st.classList.remove('err');
+    renderUptime(d);
+  } catch (e) {
+    st.classList.add('err');
+    st.textContent = 'Could not load uptime history.';
+    console.error('uptime fetch failed', e);
+  }
+}
+
+document.querySelectorAll('#uptime-presets .hist-preset-btn').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    document.querySelectorAll('#uptime-presets .hist-preset-btn').forEach(function(b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+    uptimeState.hours = parseInt(btn.dataset.hours, 10);
+    loadUptime();
+  });
+});
+// ─────────────────────────────────────────────
+//  System Performance Analytics
+//  One card per metric: live gauge + status (fed by pollLive → anLive),
+//  trend + avg/peak/lowest from /metric-history (1H–30D or a custom range).
+// ─────────────────────────────────────────────
+var AN = {};            // key → card state
+var AN_FULL = null;     // card currently shown full screen
+
+function anFmt(v, unit, dp) {
+  if (v == null || isNaN(v)) return '—';
+  return (+v).toFixed(dp == null ? 1 : dp) + unit;
+}
+function fmtKBs(kb) {
+  if (kb == null || isNaN(kb)) return '—';
+  kb = +kb;
+  if (kb >= 1048576) return (kb / 1048576).toFixed(2) + ' GB/s';
+  if (kb >= 1024) return (kb / 1024).toFixed(kb >= 10240 ? 1 : 2) + ' MB/s';
+  return kb.toFixed(kb >= 100 ? 0 : 1) + ' KB/s';
+}
+function fmtMBs(mb) {
+  if (mb == null || isNaN(mb)) return '—';
+  mb = +mb;
+  if (mb >= 1024) return (mb / 1024).toFixed(2) + ' GB/s';
+  if (mb >= 1) return mb.toFixed(mb >= 100 ? 0 : 1) + ' MB/s';
+  return (mb * 1024).toFixed(0) + ' KB/s';
+}
+function fmtSize(bytes) {
+  if (bytes == null || isNaN(bytes)) return '—';
+  var u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'], i = 0;
+  bytes = +bytes;
+  while (bytes >= 1024 && i < u.length - 1) { bytes /= 1024; i++; }
+  return bytes.toFixed(i < 2 ? 0 : bytes >= 100 ? 0 : 1) + ' ' + u[i];
+}
+function fmtGB(gb) {
+  if (gb == null || isNaN(gb)) return '—';
+  return +gb >= 1024 ? (gb / 1024).toFixed(2) + ' TB' : (+gb).toFixed(1) + ' GB';
+}
+function localInputToIso(v) {
+  var t = new Date(v);
+  return isNaN(t) ? v : t.toISOString();
+}
+function toLocalInputValue(d) {
+  var pad = function(n) { return String(n).padStart(2, '0'); };
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// ── Status zones ──
+function anZonesHtml(metric, unit) {
+  var thr = AN_THR[metric] || [], out = [];
+  for (var i = 0; i <= thr.length; i++) {
+    var L = AN_LEVELS[i];
+    var txt = (metric === 'core' && i === 3) ? 'Overloaded' : L.text;
+    var range = i === 0 ? '< ' + thr[0] : i === thr.length ? '≥ ' + thr[i - 1] : thr[i - 1] + '–' + thr[i];
+    out.push('<span title="' + txt + '"><i style="background:var(' + L.color + ')' +
+      (L.solid ? ';outline:2px solid color-mix(in srgb,var(--red) 35%,transparent)' : '') + '"></i>' +
+      txt + ' ' + range + unit + '</span>');
+  }
+  return out.join('');
+}
+function anPill(el, L, text) {
+  if (!el) return;
+  el.className = 'an-pill' + (L && L.solid ? ' solid' : '');
+  el.style.color = L ? 'var(' + L.color + ')' : 'var(--text-muted)';
+  el.innerHTML = '<span>' + escHtml(text || (L ? L.text : '—')) + '</span>';
+}
+function anSet(c, name, text) { var el = c.f(name); if (el) el.textContent = text; }
+function anNow(c, text, L, sub) {
+  var el = c.f('now');
+  if (el) el.textContent = text;
+  if (sub !== undefined) anSet(c, 'nowsub', sub);
+}
+
+// ── Gauge: half ring in the metric's own colour (same look as the old
+// donuts); the status shows in the pill below it, not in the ring. ──
+function anMakeGauge(canvas, color, max, mode) {
+  var g = RM.chart(canvas, {
+    type: 'doughnut',
+    data: { datasets: [{ data: [0, max], rm: { bg: [color, M.track], mode: mode || 'arc' },
+                         borderWidth: 0, borderRadius: 99, spacing: 2 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      rotation: -90, circumference: 180, cutout: '76%',
+      plugins: { legend: { display: false }, tooltip: { enabled: false } }
+    }
+  });
+  if (g) g.$max = max;
+  return g;
+}
+function anSetGauge(g, v) {
+  if (!g) return;
+  var f = Math.min(Math.max(+v || 0, 0), g.$max);
+  g.data.datasets[0].data = [f, g.$max - f];
+  g.update('none');
+}
+
+// Faint dashed lines at the warning / critical levels, for reference.
+var anThresholdPlugin = {
+  id: 'anThresholds',
+  beforeDatasetsDraw: function(ch) {
+    var metric = ch.$metric;
+    if (!metric) return;
+    var a = ch.chartArea, y = ch.scales.y, cx = ch.ctx, unit = ch.$tick || '';
+    var col = RM.css('--text-muted');
+    (AN_THR[metric] || []).forEach(function(t) {
+      if (t < y.min || t > y.max) return;
+      var py = y.getPixelForValue(t);
+      cx.save();
+      cx.strokeStyle = RM.alpha(col, .45); cx.lineWidth = 1; cx.setLineDash([4, 4]);
+      cx.beginPath(); cx.moveTo(a.left, py); cx.lineTo(a.right, py); cx.stroke();
+      cx.setLineDash([]); cx.fillStyle = col; cx.font = '600 10px Inter, system-ui, sans-serif';
+      cx.textAlign = 'right'; cx.textBaseline = 'bottom';
+      cx.fillText(t + unit, a.right - 2, py - 2);
+      cx.restore();
+    });
+  }
+};
+
+// ── Level trend: area chart in the metric's colour (like the old CPU
+// chart), with a dot on the peak. Min/max per point show in the tooltip. ──
+function anMakeLevelTrend(canvas, metric, unit, yOpts, color) {
+  var tick = unit === '°C' ? '°' : unit;
+  var peakR = function(ctx) { return ctx.dataIndex === ctx.chart.$peakIdx ? 4 : 0; };
+  var ch = RM.chart(canvas, {
+    type: 'line',
+    data: { labels: [], datasets: [
+      { label: 'Max', data: [], rm: { line: color }, borderWidth: 0, fill: false, order: 2,
+        pointRadius: peakR, pointHoverRadius: peakR, pointBorderWidth: 2 },
+      { label: 'Min', data: [], borderWidth: 0, pointRadius: 0, pointHoverRadius: 0, fill: false, order: 3 },
+      { label: 'Average', data: [], rm: { line: color, fill: 'gradient' }, fill: 'origin',
+        borderWidth: 2.5, cubicInterpolationMode: 'monotone', order: 1 }
+    ] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, spanGaps: false,
+      interaction: { intersect: false, mode: 'index' },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: function(i) { return i.raw != null; },
+          itemSort: function(a, b) { return b.raw - a.raw; },
+          callbacks: { label: function(c) { return ' ' + c.dataset.label + ': ' + (+c.raw).toFixed(1) + unit; } }
+        }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 6, autoSkip: true, maxRotation: 0 } },
+        y: Object.assign({ border: { display: false },
+             ticks: { maxTicksLimit: 5, callback: function(v) { return v + tick; } } }, yOpts || {})
+      }
+    },
+    plugins: [anThresholdPlugin]
+  });
+  if (ch) { ch.$metric = metric; ch.$tick = tick; }
+  return ch;
+}
+function anLevelLegend(color) {
+  var bg = RM.cssBg(color);
+  return '<span class="an-key"><i style="background:' + bg + '"></i>Average</span>' +
+    '<span class="an-key"><i class="band" style="background:' + bg + ';border-radius:50%;width:8px;height:8px"></i>Peak</span>' +
+    '<span class="an-key"><i style="background:none;border-top:1px dashed var(--text-muted);height:0"></i>Warning / critical level</span>';
+}
+
+// ── Rate trend (net / disk I/O): two series on one axis ──
+function anMakeRateTrend(canvas, lines, fmt) {
+  return RM.chart(canvas, {
+    type: 'line',
+    data: { labels: [], datasets: lines.map(function(l) {
+      return { label: l.label, data: [], rm: { line: l.color, fill: 'gradient' }, fill: 'origin',
+               cubicInterpolationMode: 'monotone', borderWidth: 2.2 };
+    }) },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, spanGaps: false,
+      interaction: { intersect: false, mode: 'index' },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: function(i) { return i.raw != null; },
+          callbacks: { label: function(c) { return ' ' + c.dataset.label + ': ' + fmt(c.raw); } }
+        }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 6, autoSkip: true, maxRotation: 0 } },
+        y: { min: 0, grace: '10%', border: { display: false },
+             ticks: { maxTicksLimit: 5, callback: function(v) { return fmt(v); } } }
+      }
+    }
+  });
+}
+
+function anStatsHtml(items) {
+  return items.map(function(s) {
+    return '<div><span class="an-stat-lbl">' + escHtml(s.label) + '</span>' +
+      '<span class="an-stat-val"' + (s.color ? ' style="color:' + s.color + '"' : '') + '>' + escHtml(s.value) + '</span>' +
+      '<span class="an-stat-at">' + escHtml(s.sub || '') + '</span></div>';
+  }).join('');
+}
+function anWithDate(d) { return (d.window_end - d.window_start) > 86400 * 1.01; }
+function anLabels(d) {
+  var wd = anWithDate(d);
+  return (d.points || []).map(function(p) { return fmtTs(p.t, wd); });
+}
+
+// ── Card factory ──
+function anCard(key, cfg) {
+  var el = document.getElementById('an-' + key);
+  if (!el) return null;
+  var c = { key: key, el: el, cfg: cfg, metric: cfg.metric || key, zone: cfg.zone || cfg.metric || key,
+            hours: 1, range: null, seq: 0, loadedAt: 0, data: null };
+  c.f = function(n) { return el.querySelector('[data-f="' + n + '"]'); };
+  if (!c.f('chart')) {   // card without data (e.g. no per-core reporting)
+    var tools = el.querySelector('.an-tools');
+    if (tools) tools.style.display = 'none';
+    return null;
+  }
+  el.querySelectorAll('.an-tools .an-range-btn').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      anSetHours(c, parseInt(btn.dataset.hours, 10));
+      anLoad(c);
+      anSyncMode();
+    });
+  });
+  el.querySelector('[data-act="csv"]').addEventListener('click', function() {
+    window.location.href = anUrl(c) + '&format=csv';
+  });
+  el.querySelector('[data-act="expand"]').addEventListener('click', function() { anToggleFull(c); });
+  var zones = c.f('zones');
+  if (zones) zones.innerHTML = anZonesHtml(c.zone, cfg.unit === '°C' ? '°' : '%');
+  var legend = cfg.legend !== undefined ? cfg.legend : (cfg.color ? anLevelLegend(cfg.color) : '');
+  if (legend) c.f('legend').innerHTML = legend;
+  if (cfg.gaugeMax) c.gauge = anMakeGauge(c.f('gauge'), cfg.gaugeColor || cfg.color, cfg.gaugeMax, cfg.gaugeMode);
+  if (cfg.init) cfg.init(c);
+  AN[key] = c;
+  return c;
+}
+function anAll(fn) { Object.keys(AN).forEach(function(k) { fn(AN[k]); }); }
+function anSetHours(c, h) {
+  c.hours = h; c.range = null;
+  c.el.querySelectorAll('.an-tools .an-range-btn').forEach(function(b) {
+    b.classList.toggle('active', parseInt(b.dataset.hours, 10) === h);
+  });
+}
+function anSetRange(c, range) {
+  c.range = range;
+  c.el.querySelectorAll('.an-tools .an-range-btn').forEach(function(b) { b.classList.remove('active'); });
+}
+function anUrl(c, metric) {
+  var u = '/servers/' + TABLE + '/metric-history?metric=' + (metric || c.metric);
+  u += c.range ? '&start=' + encodeURIComponent(c.range.start) + '&end=' + encodeURIComponent(c.range.end)
+               : '&hours=' + c.hours;
+  if (c.cfg.params) u += c.cfg.params(c);
+  return u;
+}
+async function anFetchJson(url) {
+  var r = await fetch(url);
+  var d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+async function anLoad(c, quiet) {
+  var seq = ++c.seq, st = c.f('status');
+  if (st && !quiet) { st.classList.remove('err'); st.textContent = 'Loading…'; }
+  try {
+    var d = await anFetchJson(anUrl(c));
+    if (seq !== c.seq) return;
+    c.data = d; c.loadedAt = Date.now();
+    if (st) { st.classList.remove('err'); st.textContent = ''; }
+    c.cfg.render(c, d);
+  } catch (e) {
+    if (seq !== c.seq) return;
+    c.loadedAt = Date.now();   // don't hammer a failing endpoint
+    if (st) { st.classList.add('err'); st.textContent = /^HTTP/.test(e.message) ? 'Could not load history.' : e.message; }
+    console.error(c.key + ' history fetch failed', e);
+  }
+  if (c.cfg.afterLoad) c.cfg.afterLoad(c, quiet);
+}
+
+function anRenderLevel(c, d) {
+  var unit = c.cfg.unit || '%', pts = d.points || [];
+  if (!c.chart) c.chart = anMakeLevelTrend(c.f('chart'), c.zone, unit, c.cfg.y, c.cfg.color);
+  var ch = c.chart;
+  if (ch) {
+    ch.data.labels = anLabels(d);
+    ch.data.datasets[0].data = pts.map(function(p) { return p.max; });
+    ch.data.datasets[1].data = pts.map(function(p) { return p.min; });
+    ch.data.datasets[2].data = pts.map(function(p) { return p.avg; });
+    ch.$peakIdx = d.max ? pts.findIndex(function(p) { return p.t === d.max.t; }) : -1;
+    ch.update('none');
+  }
+  c.f('empty').hidden = !!d.samples;
+  var wd = anWithDate(d);
+  function col() { return null; }
+  var mx = d.max && d.max.value, mn = d.min && d.min.value;
+  var items = [
+    { label: 'Average', value: anFmt(d.avg, unit), color: col(d.avg), sub: d.samples ? d.samples.toLocaleString() + ' readings' : '' },
+    { label: 'Peak',    value: anFmt(mx, unit), color: col(mx), sub: d.max ? 'at ' + fmtTs(d.max.t, wd) : '' },
+    { label: 'Lowest',  value: anFmt(mn, unit), color: col(mn), sub: d.min ? 'at ' + fmtTs(d.min.t, wd) : '' }
+  ];
+  if (c.cfg.extraStats) items = items.concat(c.cfg.extraStats(c, d));
+  c.f('stats').innerHTML = anStatsHtml(items);
+}
+
+// o: {key, canvas, stats, empty, lines, fmt, total, labels[6]}
+function anRenderRate(c, d, o) {
+  var pts = d.points || [];
+  if (!c[o.key]) c[o.key] = anMakeRateTrend(o.canvas, o.lines, o.fmt);
+  var ch = c[o.key];
+  if (ch) {
+    ch.data.labels = anLabels(d);
+    ch.data.datasets[0].data = pts.map(function(p) { return p.a; });
+    ch.data.datasets[1].data = pts.map(function(p) { return p.b; });
+    ch.update('none');
+  }
+  o.empty.hidden = !!d.samples;
+  var wd = anWithDate(d), L = o.labels;
+  function at(p) { return p ? 'at ' + fmtTs(p.t, wd) : ''; }
+  o.stats.innerHTML = anStatsHtml([
+    { label: L[0], value: o.fmt(d.a_peak && d.a_peak.value), sub: at(d.a_peak) },
+    { label: L[1], value: o.fmt(d.a_avg) },
+    { label: L[2], value: d.samples ? o.total(d.a_total) : '—', sub: 'in this range' },
+    { label: L[3], value: o.fmt(d.b_peak && d.b_peak.value), sub: at(d.b_peak) },
+    { label: L[4], value: o.fmt(d.b_avg) },
+    { label: L[5], value: d.samples ? o.total(d.b_total) : '—', sub: 'in this range' }
+  ]);
+}
+
+// ── Full screen ──
+function anToggleFull(c) {
+  if (AN_FULL && AN_FULL !== c) anToggleFull(AN_FULL);
+  var on = !c.el.classList.contains('an-full');
+  c.el.classList.toggle('an-full', on);
+  document.getElementById('an-backdrop').hidden = !on;
+  document.body.classList.toggle('an-noscroll', on);
+  var btn = c.el.querySelector('[data-act="expand"]');
+  btn.textContent = on ? '✕' : '⤢';
+  btn.title = on ? 'Close full screen (Esc)' : 'Full screen (Esc to close)';
+  AN_FULL = on ? c : null;
+}
+document.getElementById('an-backdrop').addEventListener('click', function() { if (AN_FULL) anToggleFull(AN_FULL); });
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && AN_FULL) anToggleFull(AN_FULL); });
+
+// ── "All charts" range bar ──
+function anSyncMode() {
+  var mode = document.getElementById('an-mode');
+  var hours = null, same = true, custom = null;
+  anAll(function(c) {
+    if (c.range) custom = c.range;
+    var k = c.range ? 'r' : c.hours;
+    if (hours === null) hours = k; else if (hours !== k) same = false;
+  });
+  document.querySelectorAll('#an-global-range .an-range-btn').forEach(function(b) {
+    b.classList.toggle('active', same && parseInt(b.dataset.hours, 10) === hours);
+  });
+  document.getElementById('an-live-btn').hidden = !custom;
+  if (custom) {
+    mode.textContent = 'Custom range: ' + new Date(custom.start).toLocaleString() + ' → ' + new Date(custom.end).toLocaleString();
+    mode.className = 'an-subtitle';
+  } else {
+    mode.textContent = 'Gauges update live · trends refresh automatically';
+    mode.className = 'an-subtitle';
+  }
+}
+document.querySelectorAll('#an-global-range .an-range-btn').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    var h = parseInt(btn.dataset.hours, 10);
+    anAll(function(c) { anSetHours(c, h); anLoad(c); });
+    anSyncMode();
+  });
+});
+document.getElementById('an-apply').addEventListener('click', function() {
+  var from = document.getElementById('an-from').value, to = document.getElementById('an-to').value;
+  var mode = document.getElementById('an-mode');
+  if (!from || !to) { mode.textContent = 'Pick both a From and To date/time.'; mode.className = 'an-subtitle history-status warn'; return; }
+  var range = { start: localInputToIso(from), end: localInputToIso(to) };
+  if (new Date(range.end) <= new Date(range.start)) { mode.textContent = '"To" must be after "From".'; mode.className = 'an-subtitle history-status warn'; return; }
+  anAll(function(c) { anSetRange(c, range); anLoad(c); });
+  anSyncMode();
+});
+document.getElementById('an-live-btn').addEventListener('click', function() {
+  anAll(function(c) { anSetHours(c, 1); anLoad(c); });
+  anSyncMode();
+});
+(function() {   // sensible defaults for the custom range inputs: the last 24h
+  var now = new Date();
+  document.getElementById('an-from').value = toLocalInputValue(new Date(now.getTime() - 86400000));
+  document.getElementById('an-to').value = toLocalInputValue(now);
+})();
+
+// ── Live values from pollLive ──
+function anLive(d) {
+  anAll(function(c) {
+    if (!c.cfg.live) return;
+    try { c.cfg.live(c, d); } catch (e) { console.error(c.key + ' live update failed', e); }
+  });
+}
+function anRealParts(parts) {
+  return (Array.isArray(parts) ? parts : []).filter(function(p) { return p && (p.fstype || '') !== 'squashfs'; });
+}
+
+// ── The cards ──
+var AN_PCT_Y = { min: 0, max: 100 };
+
+anCard('cpu', {
+  unit: '%', gaugeMax: 100, y: AN_PCT_Y, color: M.cpu, render: anRenderLevel,
+  live: function(c, d) {
+    var v = +d.cpu_percent || 0, L = anLevel('cpu', v);
+    anSetGauge(c.gauge, v, L);
+    anNow(c, v.toFixed(1) + '%', L, 'overall');
+    anPill(c.f('pill'), L);
+    anSet(c, 'freq', d.cpu_freq_mhz ? (d.cpu_freq_mhz / 1000).toFixed(2) + ' GHz' : '—');
+    var cores = Array.isArray(d.cpu_per_core) ? d.cpu_per_core.map(function(x) { return +x || 0; }) : [];
+    anSet(c, 'cores', cores.length || '—');
+    if (cores.length) {
+      var hi = cores.indexOf(Math.max.apply(null, cores));
+      anSet(c, 'busiest', 'C' + hi + ' · ' + cores[hi].toFixed(0) + '%');
+    }
+  }
+});
+
+anCard('ram', {
+  unit: '%', gaugeMax: 100, y: AN_PCT_Y, color: M.ram, render: anRenderLevel,
+  live: function(c, d) {
+    var v = +d.ram_percent || 0, L = anLevel('ram', v);
+    var used = +d.ram_used_gb || 0, total = +d.ram_total_gb || 0;
+    anSetGauge(c.gauge, v, L);
+    anNow(c, v.toFixed(1) + '%', L, fmtGB(used) + ' / ' + fmtGB(total));
+    anPill(c.f('pill'), L);
+    anSet(c, 'used', fmtGB(used));
+    anSet(c, 'free', fmtGB(Math.max(0, total - used)));
+    anSet(c, 'total', fmtGB(total));
+  }
+});
+
+anCard('swap', {
+  unit: '%', gaugeMax: 100, y: AN_PCT_Y, color: M.swap, render: anRenderLevel,
+  live: function(c, d) {
+    var total = +d.swap_total_gb || 0, used = +d.swap_used_gb || 0;
+    if (!total) {
+      anSetGauge(c.gauge, 0, null);
+      anNow(c, '—', null, 'no swap configured');
+      anPill(c.f('pill'), null, 'No swap');
+      anSet(c, 'used', '—'); anSet(c, 'free', '—'); anSet(c, 'total', '0 GB');
+      return;
+    }
+    var v = +d.swap_percent || 0, L = anLevel('swap', v);
+    anSetGauge(c.gauge, v, L);
+    anNow(c, v.toFixed(1) + '%', L, fmtGB(used) + ' / ' + fmtGB(total));
+    anPill(c.f('pill'), L);
+    anSet(c, 'used', fmtGB(used));
+    anSet(c, 'free', fmtGB(Math.max(0, total - used)));
+    anSet(c, 'total', fmtGB(total));
+  }
+});
+
+anCard('temp', {
+  unit: '°C', gaugeMax: 100, y: { suggestedMin: 30, suggestedMax: 70, grace: '5%' },
+  color: M.temp, gaugeColor: 'g:heat', gaugeMode: 'h', render: anRenderLevel,
+  init: function(c) {
+    var thr = AN_THR.temp || [];
+    anSet(c, 'warn', thr[0] != null ? thr[0] + '°C' : '—');
+    anSet(c, 'crit', thr[1] != null ? thr[1] + '°C' : '—');
+  },
+  live: function(c, d) {
+    var v = +d.cpu_temp || 0;
+    if (!v) {
+      anSetGauge(c.gauge, 0, null);
+      anNow(c, '—', null, 'no sensor reported');
+      anPill(c.f('pill'), null, 'No sensor');
+      anSet(c, 'head', '—');
+      return;
+    }
+    var L = anLevel('temp', v), crit = (AN_THR.temp || [])[1];
+    anSetGauge(c.gauge, v, L);
+    anNow(c, v.toFixed(0) + '°C', L, 'CPU package');
+    anPill(c.f('pill'), L);
+    anSet(c, 'head', crit != null ? (crit - v > 0 ? (crit - v).toFixed(0) + '°C' : 'none') : '—');
+  }
+});
+
+// Disk: gauge + trend for the selected partition, read/write speed, partition table.
+var AN_DISKIO = {
+  lines: [{ label: 'Read', color: 'g:mint' }, { label: 'Write', color: 'g:sunset' }],
+  labels: ['Peak read', 'Avg read', 'Read total', 'Peak write', 'Avg write', 'Written']
+};
+anCard('disk', {
+  unit: '%', gaugeMax: 100, y: AN_PCT_Y, color: M.disk, render: anRenderLevel,
+  params: function(c) { return '&mount=' + encodeURIComponent(c.mount || '/'); },
+  init: function(c) {
+    c.mount = {{ (disk_primary.mountpoint if disk_primary else '/') | tojson }};
+    c.parts = [];
+    c.f('select').addEventListener('change', function() { anDiskSelect(c, this.value); });
+    c.f('parts').addEventListener('click', function(e) {
+      var tr = e.target.closest('tr[data-mount]');
+      if (tr) anDiskSelect(c, tr.dataset.mount);
+    });
+  },
+  extraStats: function(c, d) {
+    if (d.first == null || d.last == null) return [];
+    var ch = d.last - d.first;
+    return [{ label: 'Change', value: (ch >= 0 ? '+' : '') + ch.toFixed(1) + ' pts',
+              sub: 'over this range' }];
+  },
+  afterLoad: function(c, quiet) { anLoadDiskIo(c, quiet); },
+  live: function(c, d) {
+    if (d.disk_read_mbs !== undefined) {
+      anSet(c, 'io-read', fmtMBs(d.disk_read_mbs));
+      anSet(c, 'io-write', fmtMBs(d.disk_write_mbs));
+    }
+    if (!d.disk_partitions) return;
+    c.parts = anRealParts(d.disk_partitions);
+    var mounts = c.parts.map(function(p) { return p.mountpoint; });
+    if (mounts.length && mounts.indexOf(c.mount) < 0) c.mount = mounts[0];
+    var sel = c.f('select'), key = mounts.join('\n');
+    if (sel.dataset.key !== key) {
+      sel.innerHTML = mounts.map(function(m) { return '<option>' + escHtml(m) + '</option>'; }).join('');
+      sel.dataset.key = key;
+    }
+    sel.value = c.mount;
+    anDiskLive(c);
+  }
+});
+function anDiskSelect(c, mount) {
+  if (mount === c.mount) return;
+  c.mount = mount;
+  c.f('select').value = mount;
+  anDiskLive(c);
+  anLoad(c);
+}
+function anDiskLive(c) {
+  var p = c.parts.find(function(x) { return x.mountpoint === c.mount; });
+  if (p) {
+    var v = parseFloat(p.percent || 0), L = anLevel('disk', v);
+    var used = parseFloat(p.used_gb || 0), total = parseFloat(p.total_gb || 0);
+    var free = p.free_gb != null ? parseFloat(p.free_gb) : Math.max(0, total - used);
+    anSetGauge(c.gauge, v, L);
+    anNow(c, v.toFixed(1) + '%', L, c.mount);
+    anPill(c.f('pill'), L);
+    anSet(c, 'used', fmtGB(used)); anSet(c, 'free', fmtGB(free)); anSet(c, 'total', fmtGB(total));
+  }
+  c.f('parts').innerHTML = c.parts.map(function(x) {
+    var v = parseFloat(x.percent || 0), col = 'var(--g-sunset)';
+    var total = parseFloat(x.total_gb || 0), used = parseFloat(x.used_gb || 0);
+    var free = x.free_gb != null ? parseFloat(x.free_gb) : Math.max(0, total - used);
+    return '<tr data-mount="' + escHtml(x.mountpoint) + '"' + (x.mountpoint === c.mount ? ' class="sel"' : '') + ' title="Show this partition">' +
+      '<td class="mono">' + escHtml(x.mountpoint) + '</td>' +
+      '<td>' + escHtml(x.fstype || '—') + '</td>' +
+      '<td>' + fmtGB(total) + '</td><td>' + fmtGB(used) + '</td><td>' + fmtGB(free) + '</td>' +
+      '<td><div class="an-part-bar"><div><i style="width:' + Math.min(v, 100).toFixed(1) + '%;background:' + col + '"></i></div>' +
+      '<b>' + v.toFixed(1) + '%</b></div></td></tr>';
+  }).join('') || '<tr><td colspan="6" style="color:var(--text-muted)">No partitions reported.</td></tr>';
+}
+async function anLoadDiskIo(c, quiet) {
+  var seq = c.ioSeq = (c.ioSeq || 0) + 1, st = c.f('iostatus');
+  if (!quiet) { st.classList.remove('err'); st.textContent = 'Loading…'; }
+  try {
+    var d = await anFetchJson(anUrl(c, 'diskio'));
+    if (seq !== c.ioSeq) return;
+    st.textContent = '';
+    anRenderRate(c, d, { key: 'ioChart', canvas: c.f('iochart'), stats: c.f('iostats'), empty: c.f('ioempty'),
+      lines: AN_DISKIO.lines, labels: AN_DISKIO.labels, fmt: fmtMBs,
+      total: function(mb) { return fmtSize(mb * 1048576); } });
+  } catch (e) {
+    if (seq !== c.ioSeq) return;
+    st.classList.add('err'); st.textContent = 'Could not load disk I/O history.';
+    console.error('disk io history fetch failed', e);
+  }
+}
+
+// Network: live download/upload + dual-line trend.
+var AN_NET = {
+  lines: [{ label: 'Download', color: 'g:ocean' }, { label: 'Upload', color: M.up }],
+  labels: ['Peak ↓', 'Avg ↓', 'Received', 'Peak ↑', 'Avg ↑', 'Sent']
+};
+anCard('net', {
+  legend: '<span class="an-key"><i style="background:var(--g-ocean)"></i>Download</span>' +
+          '<span class="an-key"><i style="background:var(--g-sunset)"></i>Upload</span>',
+  render: function(c, d) {
+    anRenderRate(c, d, { key: 'chart', canvas: c.f('chart'), stats: c.f('stats'), empty: c.f('empty'),
+      lines: AN_NET.lines, labels: AN_NET.labels, fmt: fmtKBs, total: fmtSize });
+  },
+  live: function(c, d) {
+    var online = d.status === 'online';
+    anPill(c.f('pill'), { color: online ? '--green' : '--red' }, online ? 'Connected' : 'Offline');
+    anSet(c, 'down', fmtKBs(d.net_recv_kbs));
+    anSet(c, 'up', fmtKBs(d.net_sent_kbs));
+    if (d.net_recv_pps != null) anSet(c, 'pk-down', Math.round(d.net_recv_pps).toLocaleString());
+    if (d.net_sent_pps != null) anSet(c, 'pk-up', Math.round(d.net_sent_pps).toLocaleString());
+  }
+});
+
+// CPU cores: live bars (click one to chart it) + history of the selected core.
+var AN_CORES_SEED = (function(series) {
+  return (series || []).map(function(a) { return a && a.length ? (+a[a.length - 1] || 0) : 0; });
+})({{ chart_cores | tojson }});
+anCard('core', {
+  unit: '%', y: AN_PCT_Y, color: M.cpu, render: anRenderLevel,
+  params: function(c) { return '&core=' + c.core; },
+  init: function(c) {
+    var seed = AN_CORES_SEED;
+    c.core = seed.length ? seed.indexOf(Math.max.apply(null, seed)) : 0;
+    c.ncores = 0;
+    c.f('select').addEventListener('change', function() { anCoreSelect(c, parseInt(this.value, 10)); });
+    c.bars = RM.chart(c.f('bars'), {
+      type: 'bar',
+      data: { labels: [], datasets: [
+        { label: 'Usage', data: [], borderRadius: 99, borderSkipped: false, maxBarThickness: 22,
+          categoryPercentage: 0.8, barPercentage: 0.9, grouped: false, order: 1,
+          rm: { bg: M.cpu } },
+        { label: 'track', data: [], borderRadius: 99, borderSkipped: false, maxBarThickness: 22,
+          categoryPercentage: 0.8, barPercentage: 0.9, grouped: false, order: 2,
+          rm: { bg: M.track } }
+      ] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { intersect: false, mode: 'index' },
+        onClick: function(e, els) { if (els.length) anCoreSelect(c, els[0].index); },
+        onHover: function(e, els) { if (e.native) e.native.target.style.cursor = els.length ? 'pointer' : ''; },
+        plugins: {
+          legend: { display: false },
+          tooltip: { filter: function(i) { return i.datasetIndex === 0; },
+                     callbacks: { title: function(items) { return 'Core ' + items[0].dataIndex + ' — click for history'; },
+                                  label: function(x) { return ' ' + (+x.raw).toFixed(1) + '%'; } } }
+        },
+        scales: {
+          x: { grid: { display: false }, border: { display: false }, ticks: { autoSkip: true, maxRotation: 0 } },
+          y: { min: 0, max: 100, border: { display: false }, grid: { display: false },
+               ticks: { maxTicksLimit: 3, callback: function(v) { return v + '%'; } } }
+        }
+      }
+    });
+    anCoreBars(c, seed, null);
+  },
+  live: function(c, d) {
+    if (Array.isArray(d.cpu_per_core)) anCoreBars(c, d.cpu_per_core.map(function(v) { return +v || 0; }), d.cpu_freq_mhz);
+  }
+});
+function anCoreBars(c, vals, freqMhz) {
+  if (!vals.length) return;
+  if (vals.length !== c.ncores) {
+    c.ncores = vals.length;
+    if (c.core >= vals.length) c.core = 0;
+    var sel = c.f('select');
+    sel.innerHTML = vals.map(function(_, i) { return '<option value="' + i + '">Core ' + i + '</option>'; }).join('');
+    sel.value = String(c.core);
+  }
+  if (c.bars) {
+    c.bars.$sel = c.core;
+    c.bars.data.labels = vals.map(function(_, i) { return 'C' + i; });
+    c.bars.data.datasets[0].data = vals.slice();
+    c.bars.data.datasets[1].data = vals.map(function() { return 100; });
+    c.bars.update('none');
+  }
+  var avg = vals.reduce(function(a, b) { return a + b; }, 0) / vals.length;
+  var hi = vals.indexOf(Math.max.apply(null, vals)), lo = vals.indexOf(Math.min.apply(null, vals));
+  function col() { return null; }
+  if (freqMhz) c.freq = freqMhz;
+  c.f('livestats').innerHTML = anStatsHtml([
+    { label: 'Logical CPUs', value: String(vals.length) },
+    { label: 'Average', value: avg.toFixed(1) + '%', color: col(avg) },
+    { label: 'Highest', value: vals[hi].toFixed(1) + '%', color: col(vals[hi]), sub: 'Core ' + hi },
+    { label: 'Lowest', value: vals[lo].toFixed(1) + '%', color: col(vals[lo]), sub: 'Core ' + lo },
+    { label: 'Frequency', value: c.freq ? (c.freq / 1000).toFixed(2) + ' GHz' : '—' }
+  ]);
+}
+function anCoreSelect(c, i) {
+  if (isNaN(i) || i === c.core) return;
+  c.core = i;
+  c.f('select').value = String(i);
+  if (c.bars) { c.bars.$sel = i; c.bars.update('none'); }
+  anLoad(c);
+}
+
+// Trends refresh on their own: every 30s on 1H, 1 min up to 24H, 5 min beyond.
+// A custom range is a fixed window, so it isn't refreshed.
+function anRefreshMs(c) { return c.hours <= 1 ? 30000 : c.hours <= 24 ? 60000 : 300000; }
+setInterval(function() {
+  if (document.hidden) return;
+  anAll(function(c) { if (!c.range && Date.now() - c.loadedAt >= anRefreshMs(c)) anLoad(c, true); });
+}, 15000);
+
+function anInit() {
+  anAll(function(c) { anLoad(c); });
+  anSyncMode();
+  pollLive();   // fill the gauges right away instead of waiting for the first 2s tick
+}
+
+renderPm2({{ pm2 | tojson }});
+loadUptime();
+anInit();
+// The live poll runs every 2s; the timeline only needs a minute-level refresh.
+uptimeState.timer = setInterval(function() { if (!document.hidden) loadUptime(); }, 60000);
+</script>
+{% endblock %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}DVR Monitor — Reformmed INFRA Monitor{% endblock %}
+{% block page_title %}DVR Monitor{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1>DVR Monitor</h1><p>Hospital-wise DVR online/offline status</p></div>
+  <div style="display:flex;gap:8px;">
+    {% if current_user.is_admin %}
+    <a href="{{ url_for('dvr.settings') }}" class="btn btn-ghost btn-sm">⚙ Settings</a>
+    <button class="btn btn-primary btn-sm" onclick="document.getElementById('m-hosp').classList.add('open')">+ Add Hospital</button>
+    {% endif %}
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card total"><div class="stat-value" style="color:var(--accent)">{{ summary.total or 0 }}</div><div class="stat-label">Total DVRs</div></div>
+  <div class="stat-card online"><div class="stat-value" style="color:var(--green)">{{ summary.online or 0 }}</div><div class="stat-label">Online</div></div>
+  <div class="stat-card offline"><div class="stat-value" style="color:var(--red)">{{ summary.offline or 0 }}</div><div class="stat-label">Offline</div></div>
+  <div class="stat-card warning"><div class="stat-value" style="color:var(--yellow)">{{ hospitals|length }}</div><div class="stat-label">Hospitals</div></div>
+</div>
+
+{% if not hospitals %}
+<div class="card" style="text-align:center;padding:48px;">
+  <div style="font-size:40px;margin-bottom:12px;">📹</div>
+  <div style="font-weight:600;font-size:16px;margin-bottom:6px;">No hospitals yet</div>
+  <p class="text-muted" style="font-size:13px;margin-bottom:20px;">Create a hospital to start monitoring DVRs</p>
+  {% if current_user.is_admin %}
+  <button class="btn btn-primary" onclick="document.getElementById('m-hosp').classList.add('open')">+ Add Hospital</button>
+  {% endif %}
+</div>
+{% else %}
+<div class="grid-3">
+  {% for h in hospitals %}
+  <a href="{{ url_for('dvr.hospital', hid=h.id) }}" style="text-decoration:none;">
+    <div class="card" style="cursor:pointer;transition:border-color .15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+      <div style="font-size:16px;font-weight:700;margin-bottom:6px;color:var(--text);">{{ h.name }}</div>
+      <div class="text-muted" style="font-size:12px;margin-bottom:10px;">{{ h.loc_count }} location{{ 's' if h.loc_count!=1 else '' }} &bull; {{ h.dvr_total or 0 }} DVRs</div>
+      <div style="display:flex;gap:12px;margin-bottom:8px;">
+        <span style="font-size:13px;color:var(--green);">● {{ h.dvr_online or 0 }} online</span>
+        <span style="font-size:13px;color:var(--red);">● {{ h.dvr_offline or 0 }} offline</span>
+      </div>
+      {% if h.dvr_total %}
+      <div class="progress-bar">
+        <div class="progress-fill green" style="width:{{ ((h.dvr_online or 0)/(h.dvr_total)*100)|int }}%"></div>
+      </div>
+      {% endif %}
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="modal-backdrop" id="m-hosp">
+  <div class="modal">
+    <div class="modal-title">Add Hospital</div>
+    <form method="POST" action="{{ url_for('dvr.add_hospital') }}">
+      <div class="form-group">
+        <label>Hospital Name</label>
+        <input type="text" name="name" placeholder="Kangaroo Care Bangalore" required autofocus>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('m-hosp').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+document.getElementById('m-hosp').addEventListener('click',function(e){if(e.target===this)this.classList.remove('open');});
+</script>
+{% endblock %}

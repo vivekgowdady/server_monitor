@@ -1,0 +1,1014 @@
+{% extends "base.html" %}
+{% import "_macros.html" as macros %}
+{% block title %}DB Monitor — Reformmed INFRA Monitor{% endblock %}
+{% block page_title %}DB Monitor{% endblock %}
+
+{% block extra_css %}
+<style>
+/* ── Overview panels ── */
+.dbm-grid{display:grid;grid-template-columns:1fr 1.4fr 1.4fr;gap:16px;margin-bottom:22px;}
+@media(max-width:1200px){.dbm-grid{grid-template-columns:1fr 1fr;}.dbm-grid .panel:first-child{grid-column:1/-1;}}
+@media(max-width:720px){.dbm-grid{grid-template-columns:1fr;}}
+.health-legend{display:flex;flex-direction:column;gap:10px;flex:1;min-width:0;}
+.hl-row{display:flex;align-items:center;gap:8px;font-size:13px;}
+.hl-row i{width:10px;height:10px;border-radius:4px;flex-shrink:0;}
+.hl-row span{flex:1;color:var(--text-muted);font-weight:500;}
+.hl-row b{font-variant-numeric:tabular-nums;}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:6px 0 12px;flex-wrap:wrap;}
+.section-head h2{font-size:18px;font-weight:700;letter-spacing:-.2px;}
+.filter-chips{display:flex;gap:6px;flex-wrap:wrap;}
+.fchip{height:32px;padding:0 14px;border-radius:99px;border:1px solid var(--border);background:var(--bg2);color:var(--text-muted);font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.fchip:hover{color:var(--text);border-color:var(--border-strong);}
+.fchip.active{background:var(--accent-soft);color:var(--accent);border-color:transparent;}
+.wcard.hidden-by-filter,.wgroup-card.hidden-by-filter{display:none;}
+
+/* ── Watch cards ── */
+.wcard{position:relative;background:var(--bg2);border:1px solid var(--border);border-radius:16px;margin-bottom:12px;overflow:hidden;transition:border-color .2s,box-shadow .2s;box-shadow:var(--shadow-1);}
+.wcard::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--border-strong);}
+.wcard.live::before{background:linear-gradient(180deg,#43f2c2,#0fa58f);}
+.wcard.dead::before{background:linear-gradient(180deg,#ff8a8a,#e5484d);}
+.wcard.dead{border-color:color-mix(in srgb,var(--red) 40%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--red) 10%,transparent);}
+.wcard-main{display:flex;align-items:center;gap:20px;padding:16px 20px 16px 24px;flex-wrap:wrap;}
+.wspark{width:150px;height:42px;flex-shrink:0;}
+@media(max-width:900px){.wspark{display:none;}}
+.status-pill.paused{background:color-mix(in srgb,var(--yellow) 14%,transparent);color:var(--yellow);}
+.status-pill{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.6px;flex-shrink:0;min-width:72px;justify-content:center;}
+.status-pill.loading{background:color-mix(in srgb,var(--text-muted) 12%,transparent);color:var(--text-muted);}
+.status-pill.live{background:color-mix(in srgb,var(--green) 12%,transparent);color:var(--green);}
+.status-pill.dead{background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red);}
+.status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;}
+.wcard-info{flex:1;min-width:180px;}
+.wcard-name-click{font-family:var(--font-head);font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none;}
+.wcard-name-click:hover{color:var(--accent);}
+.wcard-name-click .chev{transition:transform .15s;display:inline-block;font-size:11px;color:var(--text-muted);}
+.wcard-name-click.open .chev{transform:rotate(90deg);}
+.name-sub-lbl{font-size:11px;font-weight:500;color:var(--text-muted);margin-left:4px;}
+.wcard-sub{font-size:12px;color:var(--text-muted);margin-top:3px;font-family:var(--mono);}
+.wcard-stats{display:flex;gap:10px;flex-wrap:wrap;}
+.wstat{text-align:left;min-width:84px;padding:8px 12px;border-radius:12px;background:var(--bg3);}
+.wstat-val{font-family:var(--font-head);font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;}
+.wstat-lbl{font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.6px;margin-top:2px;font-weight:700;}
+.dead-since{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--red);}
+.toggles{display:flex;align-items:center;gap:14px;}
+.toggle-wrap{display:flex;flex-direction:column;align-items:center;gap:4px;}
+.toggle-lbl{font-size:9px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.6px;}
+.toggle-form{margin:0;}
+.tog{background:none;border:1px solid var(--border);border-radius:99px;height:30px;padding:0 12px;font-size:12px;font-weight:700;font-family:inherit;color:var(--text-muted);cursor:pointer;}
+.tog:hover{border-color:var(--border-strong);color:var(--text);}
+.tog.on-monitor{color:var(--accent);border-color:transparent;background:var(--accent-soft);}
+.tog.on-alert{color:var(--yellow);border-color:transparent;background:color-mix(in srgb,var(--yellow) 14%,transparent);}
+.btn-remove{background:none;border:1px solid var(--border);border-radius:50%;width:32px;height:32px;color:var(--text-muted);font-size:13px;cursor:pointer;}
+.btn-remove:hover{background:color-mix(in srgb,var(--red) 10%,transparent);color:var(--red);border-color:var(--red);}
+
+/* ── History range filter bar ── */
+.history-bar{background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:0;margin-bottom:14px;overflow:hidden;}
+.history-bar-header{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid var(--border);}
+.history-bar-header svg{color:var(--accent);flex-shrink:0;}
+.history-bar-title{font-size:13px;font-weight:600;}
+.history-bar-title-sub{font-size:11px;color:var(--text-muted);margin-left:6px;font-weight:400;}
+.history-bar-body{padding:16px 18px;display:flex;flex-direction:column;gap:14px;}
+.history-presets{display:flex;gap:8px;flex-wrap:wrap;}
+.hist-preset-btn{background:var(--bg3);border:1px solid var(--border);border-radius:99px;color:var(--text-muted);font-size:12px;padding:6px 14px;cursor:pointer;transition:.15s;font-family:inherit;}
+.hist-preset-btn:hover{border-color:var(--accent);color:var(--text);}
+.hist-preset-btn.active{background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:var(--accent);color:var(--accent);font-weight:600;}
+.history-bar-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.history-custom-range{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;}
+.history-field{display:flex;flex-direction:column;gap:5px;}
+.history-field label{font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;}
+.history-field input{padding:8px 12px;font-size:12.5px;min-width:200px;}
+.history-divider{width:1px;align-self:stretch;background:var(--border);margin:0 2px;}
+.history-status{font-size:12px;color:var(--text-muted);}
+.history-status.warn{color:var(--yellow);}
+.history-status.err{color:var(--red);}
+.history-status.ok{color:var(--green);}
+
+/* ── Location expand panel ── */
+.wcard-expand-btn{background:none;border:1px solid var(--border);border-radius:8px;color:var(--text-muted);font-size:11px;padding:6px 10px;cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap;}
+.wcard-expand-btn:hover{color:var(--text);border-color:var(--accent);}
+.wloc-panel{display:none;border-top:1px solid var(--border);padding:14px 20px 14px 24px;background:var(--bg3);}
+.wloc-panel.open{display:block;}
+.wloc-panel-title{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.6px;margin-bottom:10px;}
+.wloc-row{display:flex;flex-direction:column;align-items:stretch;padding:10px 14px;border-radius:12px;background:var(--bg2);border:1px solid var(--border);margin-bottom:6px;}
+.wloc-row.dead{border-color:color-mix(in srgb,var(--red) 35%,transparent);}
+.wloc-row.live{border-color:color-mix(in srgb,var(--green) 25%,transparent);}
+.wloc-row-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.wloc-info{flex:1;min-width:140px;}
+.wloc-name-click{font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px;}
+.wloc-name-click.clickable{cursor:pointer;user-select:none;}
+.wloc-name-click.clickable:hover{color:var(--accent);}
+.wloc-name-click .chev{transition:transform .15s;display:inline-block;font-size:10px;color:var(--text-muted);flex-shrink:0;}
+.wloc-name-click.open .chev{transform:rotate(90deg);}
+.wloc-sub{font-size:10px;color:var(--text-muted);font-family:var(--mono);}
+.wloc-pill{font-family:var(--mono);font-size:10px;font-weight:700;padding:3px 9px;border-radius:99px;letter-spacing:.4px;}
+.wloc-pill.live{background:color-mix(in srgb,var(--green) 12%,transparent);color:var(--green);}
+.wloc-pill.dead{background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red);}
+.wloc-pill.paused{background:color-mix(in srgb,var(--yellow) 10%,transparent);color:var(--yellow);}
+.wloc-toggles{display:flex;gap:6px;}
+.wloc-tog{border:1px solid var(--border);background:none;border-radius:6px;font-size:10px;padding:4px 8px;cursor:pointer;color:var(--text-muted);font-family:var(--mono);}
+.wloc-tog.on-monitor{color:var(--accent);border-color:var(--accent);}
+.wloc-tog.on-alert{color:var(--yellow);border-color:var(--yellow);}
+.warea-panel{display:none;margin-top:8px;padding-left:18px;border-left:2px solid var(--border);}
+.warea-panel.open{display:block;}
+.warea-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:6px 10px;border-radius:8px;background:var(--bg3);margin-bottom:4px;font-size:12px;}
+.warea-row.dead{outline:1px solid color-mix(in srgb,var(--red) 30%,transparent);}
+.warea-name{flex:1;min-width:120px;font-weight:500;}
+.warea-sub{font-size:10px;color:var(--text-muted);font-family:var(--mono);}
+.warea-pill{font-family:var(--mono);font-size:9px;font-weight:700;padding:2px 7px;border-radius:99px;}
+.warea-pill.live{background:color-mix(in srgb,var(--green) 12%,transparent);color:var(--green);}
+.warea-pill.dead{background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red);}
+.warea-pill.paused{background:color-mix(in srgb,var(--yellow) 10%,transparent);color:var(--yellow);}
+.warea-tog{border:1px solid var(--border);background:none;border-radius:5px;font-size:9px;padding:3px 7px;cursor:pointer;color:var(--text-muted);font-family:var(--mono);}
+.warea-tog.on-monitor{color:var(--accent);border-color:var(--accent);}
+.warea-tog.on-alert{color:var(--yellow);border-color:var(--yellow);}
+
+/* ── Hospital group card ── */
+.wgroup-card{border:1px solid var(--border);border-radius:18px;margin-bottom:16px;background:var(--bg2);overflow:hidden;box-shadow:var(--shadow-1);}
+.wgroup-header{display:flex;align-items:center;gap:12px;padding:16px 20px;cursor:pointer;user-select:none;background:linear-gradient(90deg,var(--accent-soft),transparent 70%);border-bottom:1px solid var(--border);}
+.wgroup-header:hover{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 22%,transparent),transparent 70%);}
+.wgroup-header .chev{transition:transform .15s;display:inline-block;font-size:12px;color:var(--text-muted);}
+.wgroup-header.open .chev{transform:rotate(90deg);}
+.wgroup-name{font-family:var(--font-head);font-weight:800;font-size:16px;flex:1;letter-spacing:-.2px;}
+.wgroup-sub{font-size:12px;color:var(--text-muted);}
+.wgroup-pill{display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-family:var(--mono);font-size:10px;font-weight:700;background:color-mix(in srgb,var(--text-muted) 12%,transparent);color:var(--text-muted);}
+.wgroup-pill .status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;}
+.wgroup-pill.live{background:color-mix(in srgb,var(--green) 12%,transparent);color:var(--green);}
+.wgroup-pill.dead{background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red);}
+.wgroup-body{display:none;padding:14px;}
+.wgroup-body.open{display:block;}
+.wgroup-body .wcard{margin-bottom:10px;box-shadow:none;}
+.wgroup-body .wcard:last-child{margin-bottom:0;}
+
+/* conn table */
+.conn-row td{font-size:12px;}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div><h1>DB Monitor</h1><p>Live data-flow health for external PostgreSQL feeds — updates every 10s · last check <span id="dbm-last-check">—</span></p></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    {% if current_user.is_admin %}
+    <button class="btn btn-ghost btn-sm" onclick="document.getElementById('modal-add-conn').classList.add('open')">+ Connection</button>
+    <button class="btn btn-ghost btn-sm" onclick="openGroupModal()">+ Hospital Group</button>
+    <button class="btn btn-primary btn-sm" onclick="document.getElementById('modal-add-watch').classList.add('open')">+ Watch Table</button>
+    {% endif %}
+  </div>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi k-ocean">
+    <div class="kpi-top"><span class="kpi-label">Tables watched</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span></div>
+    <div class="kpi-value">{{ watches|length }}</div>
+    <div class="kpi-sub">{{ connections|length }} connection{{ '' if connections|length == 1 else 's' }}</div>
+  </div>
+  <div class="kpi k-mint">
+    <div class="kpi-top"><span class="kpi-label">Live</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span></div>
+    <div class="kpi-value" id="stat-live">–</div>
+    <div class="kpi-bar"><i id="kpi-live-bar" style="width:0%"></i></div>
+  </div>
+  <div class="kpi k-red">
+    <div class="kpi-top"><span class="kpi-label">Stopped</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span></div>
+    <div class="kpi-value" id="stat-dead">–</div>
+    <div class="kpi-sub" id="kpi-dead-sub">no new rows in 5+ min</div>
+  </div>
+  <div class="kpi k-sunset">
+    <div class="kpi-top"><span class="kpi-label">Paused</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg></span></div>
+    <div class="kpi-value" id="stat-off">–</div>
+    <div class="kpi-sub">monitoring turned off</div>
+  </div>
+  <div class="kpi k-violet">
+    <div class="kpi-top"><span class="kpi-label">Ingest rate</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v14"/><polyline points="7 11 12 16 17 11"/><line x1="4" y1="21" x2="20" y2="21"/></svg></span></div>
+    <div class="kpi-value" id="kpi-rpm">–</div>
+    <div class="kpi-sub">rows per minute, all tables</div>
+  </div>
+  <div class="kpi k-pink">
+    <div class="kpi-top"><span class="kpi-label">Total rows</span>
+      <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span></div>
+    <div class="kpi-value" id="kpi-rows">–</div>
+    <div class="kpi-sub">estimated, across watched tables</div>
+  </div>
+</div>
+
+{% if watches %}
+<div class="dbm-grid">
+  <div class="panel">
+    <div class="panel-head"><div><div class="panel-title">Feed health</div><div class="panel-sub">Status of every watched table</div></div></div>
+    <div class="donut-wrap" style="display:flex;align-items:center;gap:18px;">
+      <div class="donut-box" style="width:150px;height:150px;"><canvas id="ch-health"></canvas>
+        <div class="donut-mid"><b id="health-pct">–</b><span>live</span></div></div>
+      <div class="health-legend">
+        <div class="hl-row"><i style="background:var(--g-mint)"></i><span>Live</span><b id="hl-live">–</b></div>
+        <div class="hl-row"><i style="background:linear-gradient(90deg,#ff8a8a,#e5484d)"></i><span>Stopped</span><b id="hl-dead">–</b></div>
+        <div class="hl-row"><i style="background:var(--g-sunset)"></i><span>Paused</span><b id="hl-off">–</b></div>
+      </div>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div><div class="panel-title">Ingest rate by table</div><div class="panel-sub">Rows in the last minute · top 8</div></div></div>
+    <div style="height:200px;position:relative;"><canvas id="ch-rpm"></canvas></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <div><div class="panel-title">Ingest trend</div><div class="panel-sub">Total rows/min since this page opened</div></div>
+      <div class="big-num" id="trend-now" style="font-family:var(--font-head);font-size:22px;font-weight:800;">–</div>
+    </div>
+    <div style="height:200px;position:relative;"><canvas id="ch-trend"></canvas></div>
+  </div>
+</div>
+
+<div class="section-head">
+  <h2>Watched tables</h2>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+  <input type="search" id="feed-search" placeholder="Search tables, groups…" aria-label="Search watched tables"
+         style="width:240px;height:34px;border-radius:99px;padding:0 14px;">
+  <div class="filter-chips" id="filter-chips">
+    <button type="button" class="fchip active" data-filter="all">All</button>
+    <button type="button" class="fchip" data-filter="dead">Stopped</button>
+    <button type="button" class="fchip" data-filter="live">Live</button>
+    <button type="button" class="fchip" data-filter="paused">Paused</button>
+  </div>
+  </div>
+</div>
+{% endif %}
+
+{% if not watches %}
+<div class="card" style="text-align:center;padding:48px;">
+  <div style="font-weight:600;font-size:16px;margin-bottom:6px;">No tables watched yet</div>
+  <div class="text-muted" style="font-size:13px;">Add a connection and watch a table to see live status here.</div>
+</div>
+{% else %}
+
+{% macro render_watch_card(w) %}
+<div class="wcard" id="wcard-{{ w.id }}">
+  <div class="wcard-main">
+
+    <!-- Status pill -->
+    <div id="pill-{{ w.id }}" class="status-pill loading">
+      <span class="status-dot"></span>
+      <span id="pill-txt-{{ w.id }}">…</span>
+    </div>
+
+    <!-- Name + sub — click name to expand/collapse locations -->
+    <div class="wcard-info">
+      <div class="wcard-name wcard-name-click" id="wcard-name-{{ w.id }}" onclick="toggleLocPanel({{ w.id }})">
+        <span class="chev" id="wcard-chev-{{ w.id }}">▸</span>
+        {{ w.display_name or (w.schema_name ~ "." ~ w.table_name) }}
+        <span class="name-sub-lbl" id="expand-lbl-{{ w.id }}"></span>
+      </div>
+      <div class="wcard-sub">{{ w.schema_name }}.{{ w.table_name }} &bull; {{ w.conn_name }}</div>
+    </div>
+
+    <!-- Rows/min sparkline (history kept in the browser while the page is open) -->
+    <div class="wspark" title="Rows per minute, recent checks"><canvas id="spark-{{ w.id }}"></canvas></div>
+
+    <!-- Stats -->
+    <div class="wcard-stats">
+      <div class="wstat">
+        <div class="wstat-val" id="stat-rows-{{ w.id }}">—</div>
+        <div class="wstat-lbl">Total Rows</div>
+      </div>
+      <div class="wstat">
+        <div class="wstat-val" id="stat-rpm-{{ w.id }}">—</div>
+        <div class="wstat-lbl">Rows / min</div>
+      </div>
+      <div class="wstat">
+        <div class="wstat-val" id="stat-last-{{ w.id }}" style="font-size:11px;max-width:150px;line-height:1.4;">—</div>
+        <div class="wstat-lbl">Last Row</div>
+      </div>
+      <div class="wstat" id="stat-dead-wrap-{{ w.id }}" style="display:none;">
+        <div class="dead-since" id="stat-dead-{{ w.id }}">—</div>
+        <div class="wstat-lbl">Stopped</div>
+      </div>
+    </div>
+
+    <!-- Toggles + remove -->
+    <div class="toggles">
+      {% if current_user.is_admin %}
+
+      <!-- Monitor toggle -->
+      <div class="toggle-wrap">
+        <span class="toggle-lbl">Monitor</span>
+        <form class="toggle-form" method="POST" action="{{ url_for('dbmonitor.toggle_monitoring', watch_id=w.id) }}">
+          <button type="submit" class="tog {% if w.monitoring %}on-monitor{% endif %}">
+            {% if w.monitoring %}● ON{% else %}○ OFF{% endif %}
+          </button>
+        </form>
+      </div>
+
+      <!-- Alert toggle -->
+      <div class="toggle-wrap">
+        <span class="toggle-lbl">Alert</span>
+        <form class="toggle-form" method="POST" action="{{ url_for('dbmonitor.toggle_alerts', watch_id=w.id) }}">
+          <button type="submit" class="tog {% if w.alerts_enabled %}on-alert{% endif %}">
+            {% if w.alerts_enabled %}🔔 ON{% else %}🔕 OFF{% endif %}
+          </button>
+        </form>
+      </div>
+
+      <!-- Remove -->
+      <form method="POST" action="{{ url_for('dbmonitor.delete_watch', watch_id=w.id) }}"
+            onsubmit="return confirm('Remove this watch?')">
+        <button type="submit" class="btn-remove">✕</button>
+      </form>
+
+      {% endif %}
+    </div>
+
+  </div>
+
+  <!-- Per-location breakdown panel (populated by JS from /status) -->
+  <div class="wloc-panel" id="wloc-panel-{{ w.id }}">
+    <div class="wloc-panel-title">Locations in this table</div>
+    <div id="wloc-list-{{ w.id }}">
+      <div class="text-muted" style="font-size:12px;">Loading…</div>
+    </div>
+  </div>
+
+  <!-- Hospital group + recipient/alert-email selection now live in
+       + Hospital Group and Alerts → DB Monitor Alerts, not here. -->
+  {% if current_user.is_admin and not w.alerts_enabled %}
+  <div style="padding:0 20px 14px;">
+    <span style="font-size:11px;color:var(--yellow);">⚠ Alerts disabled for this table — recipients are managed in <a href="{{ url_for('alerts.index') }}#dbmon" style="color:var(--accent);">Alerts → DB Monitor Alerts</a>.</span>
+  </div>
+  {% endif %}
+
+</div>
+{% endmacro %}
+
+{% for grp in groups %}
+  {% if grp.name %}
+  <div class="wgroup-card">
+    <div class="wgroup-header open" id="wgroup-header-{{ grp.idx }}"
+         onclick="toggleGroupPanel({{ grp.idx }})">
+      <span class="wgroup-pill loading" id="wgroup-pill-{{ grp.idx }}">
+        <span class="status-dot"></span>
+      </span>
+      <span class="chev" id="wgroup-chev-{{ grp.idx }}">▸</span>
+      <span class="wgroup-name">{{ grp.name }}</span>
+      <span class="wgroup-sub" id="wgroup-sub-{{ grp.idx }}">
+        {{ grp.watches|length }} table{{ 's' if grp.watches|length != 1 else '' }}
+      </span>
+    </div>
+    <div class="wgroup-body open" id="wgroup-body-{{ grp.idx }}">
+      {% for w in grp.watches %}
+        {{ render_watch_card(w) }}
+      {% endfor %}
+    </div>
+  </div>
+  {% else %}
+    {% for w in grp.watches %}
+      {{ render_watch_card(w) }}
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+
+{% endif %}
+
+<!-- Connections list (admin) -->
+{% if current_user.is_admin and connections %}
+<div class="card mt-3">
+  <div class="card-title">DB Connections</div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Host</th><th>Database</th><th>User</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for c in connections %}
+        <tr class="conn-row">
+          <td class="mono" style="font-weight:600;">{{ c.name }}</td>
+          <td class="mono text-muted">{{ c.host }}:{{ c.port }}</td>
+          <td class="mono text-muted">{{ c.dbname }}</td>
+          <td class="mono text-muted">{{ c.username }}</td>
+          <td><span class="badge badge-online">Active</span></td>
+          <td>
+            <form method="POST" action="{{ url_for('dbmonitor.delete_connection', conn_id=c.id) }}"
+                  onsubmit="return confirm('Delete this connection? Any watches using it will stop working.')">
+              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<!-- Modal: Add Connection -->
+<div class="modal-backdrop" id="modal-add-conn">
+  <div class="modal">
+    <div class="modal-title">Add DB Connection</div>
+    <form method="POST" action="{{ url_for('dbmonitor.add_connection') }}">
+      <div class="form-group"><label>Name</label><input type="text" name="name" placeholder="AWS RDS Prod" required></div>
+      <div class="form-group"><label>Host</label><input type="text" name="host" placeholder="db.example.com" required></div>
+      <div class="form-group"><label>Port</label><input type="number" name="port" value="5432" required></div>
+      <div class="form-group"><label>Database</label><input type="text" name="dbname" required></div>
+      <div class="form-group"><label>Username</label><input type="text" name="username" required></div>
+      <div class="form-group"><label>Password</label><input type="password" name="password" required></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('modal-add-conn').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add Connection</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Add Watch Table -->
+<div class="modal-backdrop" id="modal-add-watch">
+  <div class="modal">
+    <div class="modal-title">Watch a Table</div>
+    <form method="POST" action="{{ url_for('dbmonitor.add_watch') }}">
+      <div class="form-group">
+        <label>Connection</label>
+        <select name="conn_id" required>
+          {% for c in connections %}
+          <option value="{{ c.id }}">{{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group"><label>Schema</label><input type="text" name="schema_name" placeholder="public" required></div>
+      <div class="form-group"><label>Table</label><input type="text" name="table_name" placeholder="sensor_readings" required></div>
+      <div class="form-group"><label>Display Name (optional)</label><input type="text" name="display_name" placeholder="Sensor Readings"></div>
+      <div style="font-size:11px;color:var(--text-muted);margin-top:-6px;margin-bottom:14px;">
+        Hospital group can be set afterward with <strong>+ Hospital Group</strong>, and alert recipients in <a href="{{ url_for('alerts.index') }}#dbmon" style="color:var(--accent);">Alerts → DB Monitor Alerts</a>.
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('modal-add-watch').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Watch Table</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Add / Manage Hospital Group -->
+<div class="modal-backdrop" id="modal-add-group">
+  <div class="modal" style="width:560px;">
+    <div class="modal-title">Hospital Group</div>
+    <form method="POST" action="{{ url_for('dbmonitor.save_group') }}" id="group-form">
+      <div class="form-group">
+        <label>Group</label>
+        <select name="group_name" id="group-select" onchange="onGroupSelectChange(this.value)">
+          <option value="__new__">+ Create new group…</option>
+          {% for gname in existing_group_names %}
+          <option value="{{ gname }}">{{ gname }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group" id="group-new-name-wrap">
+        <label>Group Name</label>
+        <input type="text" name="new_group_name" id="group-new-name-input" placeholder="e.g. Bharath Oncology">
+      </div>
+      <div class="form-group">
+        <label>Tables in this group</label>
+        <div style="max-height:260px;overflow-y:auto;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px;" id="group-watch-list">
+          {% for w in watches %}
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:7px;text-transform:none;letter-spacing:0;font-size:13px;color:var(--text);cursor:pointer;">
+            <input type="checkbox" name="watch_ids" value="{{ w.id }}" class="group-watch-cb" data-watch-id="{{ w.id }}" style="width:auto;margin:0;">
+            <span>{{ w.display_name or (w.schema_name ~ "." ~ w.table_name) }}</span>
+            <span class="text-muted" style="font-size:11px;">— {{ w.schema_name }}.{{ w.table_name }}</span>
+          </label>
+          {% else %}
+          <span class="text-muted" style="font-size:13px;">No watched tables yet.</span>
+          {% endfor %}
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('modal-add-group').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Group</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const WATCH_IDS = {{ watches | map(attribute='id') | list | tojson }};
+const IS_ADMIN  = {{ current_user.is_admin | tojson }};
+const OPEN_PANELS = new Set();       // watch ids whose location panel is expanded
+const OPEN_AREA_PANELS = new Set();  // "watchId-locId" keys whose area panel is expanded
+
+// { groupIdx: [watchId, ...] } for hospital groups with 2+ tables
+const GROUP_WATCH_IDS = {{ group_watch_ids | tojson }};
+const WATCH_TO_GROUP = {};
+Object.keys(GROUP_WATCH_IDS).forEach(gi => {
+  GROUP_WATCH_IDS[gi].forEach(wid => { WATCH_TO_GROUP[wid] = gi; });
+});
+const WATCH_STATE = {};  // watchId -> {monitoring, is_dead}
+const OPEN_GROUP_PANELS = new Set(Object.keys(GROUP_WATCH_IDS).map(Number)); // groups start open
+
+function fmtTime(iso) {
+  if (!iso) return '—';
+  var d = new Date(iso);
+  if (isNaN(d)) return iso;
+  var now = new Date();
+  var diffMs = now - d;
+  var diffSec = Math.floor(diffMs / 1000);
+  if (diffSec < 5) return 'just now';
+  if (diffSec < 60) return diffSec + 's ago';
+  if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+  var hh = String(d.getHours()).padStart(2, '0');
+  var mm = String(d.getMinutes()).padStart(2, '0');
+  var ss = String(d.getSeconds()).padStart(2, '0');
+  return hh + ':' + mm + ':' + ss + ' (' + Math.floor(diffSec / 3600) + 'h ago)';
+}
+
+function fmtNum(n) {
+  if (n === null || n === undefined) return '—';
+  return Number(n).toLocaleString();
+}
+
+// GROUP_MEMBERS: { groupName: [watchId, watchId, ...] } — lets the
+// "+ Hospital Group" modal pre-check the right tables the moment you pick
+// an existing group, with no extra network round-trip.
+const GROUP_MEMBERS = {{ group_members | tojson }};
+
+function openGroupModal() {
+  const sel = document.getElementById('group-select');
+  sel.value = '__new__';
+  onGroupSelectChange('__new__');
+  document.getElementById('modal-add-group').classList.add('open');
+}
+
+function onGroupSelectChange(value) {
+  const nameWrap = document.getElementById('group-new-name-wrap');
+  const nameInput = document.getElementById('group-new-name-input');
+  const isNew = value === '__new__';
+
+  nameWrap.style.display = isNew ? '' : 'none';
+  if (isNew) {
+    nameInput.value = '';
+    nameInput.focus();
+  }
+
+  // Pre-check whichever tables already belong to the selected existing
+  // group; a fresh "new group" starts with nothing checked.
+  const members = isNew ? [] : (GROUP_MEMBERS[value] || []);
+  document.querySelectorAll('.group-watch-cb').forEach(cb => {
+    cb.checked = members.includes(parseInt(cb.dataset.watchId, 10));
+  });
+}
+
+async function loadStatus(id) {
+  try {
+    var r = await fetch('/dbmonitor/watch/' + id + '/status');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    var d = await r.json();
+    var pill = document.getElementById('pill-' + id);
+    var ptxt = document.getElementById('pill-txt-' + id);
+    var card = document.getElementById('wcard-' + id);
+    if (!pill) return;
+
+    LAST_STATUS[id] = d;
+    if (d.error) {
+      pill.className = 'status-pill dead';
+      ptxt.textContent = 'ERROR';
+      if (card) card.className = 'wcard dead';
+      document.getElementById('stat-last-' + id).textContent = d.error.slice(0, 40);
+      WATCH_STATE[id] = { monitoring: true, is_dead: true };
+      updateGroupPillFor(id);
+      return;
+    }
+
+    if (d.pending) {
+      // Background checker hasn't evaluated this watch yet (just added / just resumed).
+      pill.className = 'status-pill paused';
+      ptxt.textContent = 'CHECKING';
+      if (card) card.className = 'wcard';
+      document.getElementById('stat-last-' + id).textContent = 'Waiting for first check…';
+      document.getElementById('stat-dead-wrap-' + id).style.display = 'none';
+      WATCH_STATE[id] = { monitoring: true, is_dead: false };
+      updateGroupPillFor(id);
+      return;
+    }
+
+    if (!d.monitoring) {
+      pill.className = 'status-pill paused';
+      ptxt.textContent = 'OFF';
+      if (card) card.className = 'wcard';
+      document.getElementById('stat-rows-' + id).textContent = '—';
+      document.getElementById('stat-last-' + id).textContent = 'Monitoring disabled';
+      const rpmEl2 = document.getElementById('stat-rpm-' + id);
+      if (rpmEl2) rpmEl2.textContent = '—';
+      document.getElementById('stat-dead-wrap-' + id).style.display = 'none';
+      WATCH_STATE[id] = { monitoring: false, is_dead: false };
+      updateGroupPillFor(id);
+      return;
+    }
+
+    if (d.is_dead) {
+      pill.className = 'status-pill dead';
+      ptxt.textContent = 'DEAD';
+      if (card) card.className = 'wcard dead';
+      document.getElementById('stat-dead-wrap-' + id).style.display = '';
+      document.getElementById('stat-dead-' + id).textContent = fmtTime(d.last_row_time);
+    } else {
+      pill.className = 'status-pill live';
+      ptxt.textContent = 'LIVE';
+      if (card) card.className = 'wcard live';
+      document.getElementById('stat-dead-wrap-' + id).style.display = 'none';
+    }
+    WATCH_STATE[id] = { monitoring: true, is_dead: !!d.is_dead };
+    updateGroupPillFor(id);
+
+    document.getElementById('stat-rows-' + id).textContent = fmtNum(d.total_rows);
+    document.getElementById('stat-last-' + id).textContent = fmtTime(d.last_row_time);
+
+    const rpmEl = document.getElementById('stat-rpm-' + id);
+    if (rpmEl) {
+      rpmEl.textContent = d.rows_last_1min !== undefined ? fmtNum(d.rows_last_1min) : '—';
+      rpmEl.style.color = d.rows_last_1min > 0 ? 'var(--text)' : 'var(--text-muted)';
+    }
+    pushSpark(id, +d.rows_last_1min || 0, !!d.is_dead);
+
+    renderLocations(id, d.location_col, d.locations || []);
+
+  } catch(e) {
+    console.error('status fetch failed for watch', id, e);
+  }
+}
+
+// ── Per-location breakdown panel ──────────────────────────────────────────
+
+function toggleLocPanel(watchId) {
+  const panel = document.getElementById('wloc-panel-' + watchId);
+  const nameEl = document.getElementById('wcard-name-' + watchId);
+  if (!panel) return;
+  const nowOpen = !panel.classList.contains('open');
+  panel.classList.toggle('open', nowOpen);
+  if (nameEl) nameEl.classList.toggle('open', nowOpen);
+  if (nowOpen) OPEN_PANELS.add(watchId); else OPEN_PANELS.delete(watchId);
+}
+
+var LOC_RENDERED = {};  // watchId -> JSON of the last rendered locations
+function renderLocations(watchId, locationCol, locations) {
+  const lbl    = document.getElementById('expand-lbl-' + watchId);
+  const listEl = document.getElementById('wloc-list-' + watchId);
+  if (!listEl) return;
+  // Skip the (large) re-render when nothing changed since the last poll.
+  const key = JSON.stringify([locationCol, locations]);
+  if (LOC_RENDERED[watchId] === key) return;
+  LOC_RENDERED[watchId] = key;
+
+  if (!locationCol) {
+    if (lbl) { lbl.textContent = ''; }
+    listEl.innerHTML = '<div class="text-muted" style="font-size:12px;">' +
+      'No "Location" column was found on this table, so it can\'t be broken down.</div>';
+    return;
+  }
+
+  const deadCount = locations.filter(l => l.monitoring && l.is_dead).length;
+  if (lbl) {
+    lbl.textContent = '(' + locations.length + (deadCount ? ', ' + deadCount + ' dead' : '') + ')';
+    lbl.style.color = deadCount ? 'var(--red)' : '';
+  }
+
+  if (!locations.length) {
+    listEl.innerHTML = '<div class="text-muted" style="font-size:12px;">No locations discovered yet.</div>';
+    return;
+  }
+
+  listEl.innerHTML = locations.map(loc => {
+    let pillClass = 'paused', pillText = 'OFF';
+    if (loc.monitoring) {
+      pillClass = loc.is_dead ? 'dead' : 'live';
+      pillText  = loc.is_dead ? 'DEAD' : 'LIVE';
+    }
+    const rowClass = loc.monitoring ? (loc.is_dead ? 'dead' : 'live') : '';
+    const areas = loc.areas || [];
+    const areaDeadCount = areas.filter(a => a.monitoring && a.is_dead).length;
+    const areaTxt = areas.length
+      ? areas.length + ' area' + (areas.length === 1 ? '' : 's') +
+        (areaDeadCount ? ' (' + areaDeadCount + ' dead)' : '') + ' &bull; '
+      : '';
+
+    let toggles = '';
+    if (IS_ADMIN) {
+      toggles = `
+        <div class="wloc-toggles">
+          <button class="wloc-tog ${loc.monitoring ? 'on-monitor' : ''}"
+                  onclick="event.stopPropagation(); toggleLocMonitor(${watchId}, ${loc.id}, this)">
+            ${loc.monitoring ? '● MONITOR' : '○ MONITOR'}
+          </button>
+          <button class="wloc-tog ${loc.alerts_enabled ? 'on-alert' : ''}"
+                  onclick="event.stopPropagation(); toggleLocAlert(${watchId}, ${loc.id}, this)">
+            ${loc.alerts_enabled ? '🔔 ALERT' : '🔕 ALERT'}
+          </button>
+        </div>`;
+    }
+
+    const nameId  = `wloc-name-${watchId}-${loc.id}`;
+    const clickAttr = areas.length ? ` onclick="toggleAreaPanel(${watchId}, ${loc.id})"` : '';
+    const chev = areas.length ? '<span class="chev">▸</span>' : '';
+
+    const isOpen = OPEN_AREA_PANELS.has(watchId + '-' + loc.id);
+    const nameOpenClass  = isOpen ? 'open' : '';
+    const panelOpenClass = isOpen ? 'open' : '';
+
+    const areaPanel = areas.length
+      ? `<div class="warea-panel ${panelOpenClass}" id="warea-panel-${watchId}-${loc.id}">
+           ${renderAreas(watchId, areas)}
+         </div>`
+      : '';
+
+    return `
+      <div class="wloc-row ${rowClass}">
+        <div class="wloc-row-top">
+          <div class="wloc-info">
+            <div class="wloc-name-click ${areas.length ? 'clickable' : ''} ${nameOpenClass}" id="${nameId}"${clickAttr}>
+              ${chev}${escapeHtml(loc.location)}
+            </div>
+            <div class="wloc-sub">${areaTxt}last seen: ${escapeHtml(fmtTime(loc.last_seen))}</div>
+          </div>
+          <span class="wloc-pill ${pillClass}">${pillText}</span>
+          ${toggles}
+        </div>
+        ${areaPanel}
+      </div>`;
+  }).join('');
+}
+
+function renderAreas(watchId, areas) {
+  return areas.map(a => {
+    let pillClass = 'paused', pillText = 'OFF';
+    if (a.monitoring) {
+      pillClass = a.is_dead ? 'dead' : 'live';
+      pillText  = a.is_dead ? 'DEAD' : 'LIVE';
+    }
+    const rowClass = (a.monitoring && a.is_dead) ? 'dead' : '';
+
+    let toggles = '';
+    if (IS_ADMIN) {
+      toggles = `
+        <button class="warea-tog ${a.monitoring ? 'on-monitor' : ''}"
+                onclick="toggleAreaMonitor(${watchId}, ${a.id}, this)">
+          ${a.monitoring ? '● MONITOR' : '○ MONITOR'}
+        </button>
+        <button class="warea-tog ${a.alerts_enabled ? 'on-alert' : ''}"
+                onclick="toggleAreaAlert(${watchId}, ${a.id}, this)">
+          ${a.alerts_enabled ? '🔔 ALERT' : '🔕 ALERT'}
+        </button>`;
+    }
+
+    return `
+      <div class="warea-row ${rowClass}">
+        <div class="warea-name">${escapeHtml(a.area)}
+          <div class="warea-sub">last seen: ${escapeHtml(fmtTime(a.last_seen))}</div>
+        </div>
+        <span class="warea-pill ${pillClass}">${pillText}</span>
+        ${toggles}
+      </div>`;
+  }).join('');
+}
+
+function toggleAreaPanel(watchId, locId) {
+  const panel  = document.getElementById('warea-panel-' + watchId + '-' + locId);
+  const nameEl = document.getElementById('wloc-name-' + watchId + '-' + locId);
+  if (!panel) return;
+  const nowOpen = !panel.classList.contains('open');
+  panel.classList.toggle('open', nowOpen);
+  if (nameEl) nameEl.classList.toggle('open', nowOpen);
+  const key = watchId + '-' + locId;
+  if (nowOpen) OPEN_AREA_PANELS.add(key); else OPEN_AREA_PANELS.delete(key);
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s);
+  return d.innerHTML;
+}
+
+// POST a location/area toggle; the button stays disabled while it's in flight.
+async function postToggle(watchId, path, btn) {
+  if (btn) { if (btn.disabled) return; btn.disabled = true; }
+  try {
+    const r = await fetch('/dbmonitor/watch/' + watchId + path, { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  } catch (e) {
+    console.error('toggle failed', e);
+    alert('Could not save the change (' + e.message + '). Please try again.');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+  await loadStatus(watchId);
+}
+
+function toggleLocMonitor(watchId, locId, btn) {
+  return postToggle(watchId, '/location/' + locId + '/toggle-monitoring', btn);
+}
+
+function toggleLocAlert(watchId, locId, btn) {
+  return postToggle(watchId, '/location/' + locId + '/toggle-alerts', btn);
+}
+
+function toggleAreaMonitor(watchId, areaId, btn) {
+  return postToggle(watchId, '/area/' + areaId + '/toggle-monitoring', btn);
+}
+
+function toggleAreaAlert(watchId, areaId, btn) {
+  return postToggle(watchId, '/area/' + areaId + '/toggle-alerts', btn);
+}
+
+// ── Hospital group rollup ───────────────────────────────────────────────
+
+function toggleGroupPanel(groupIdx) {
+  const header = document.getElementById('wgroup-header-' + groupIdx);
+  const body   = document.getElementById('wgroup-body-' + groupIdx);
+  if (!body) return;
+  const nowOpen = !body.classList.contains('open');
+  body.classList.toggle('open', nowOpen);
+  if (header) header.classList.toggle('open', nowOpen);
+  if (nowOpen) OPEN_GROUP_PANELS.add(groupIdx); else OPEN_GROUP_PANELS.delete(groupIdx);
+}
+
+function updateGroupPillFor(watchId) {
+  const gi = WATCH_TO_GROUP[watchId];
+  if (gi === undefined) return;
+  const ids = GROUP_WATCH_IDS[gi] || [];
+  const pill = document.getElementById('wgroup-pill-' + gi);
+  const sub  = document.getElementById('wgroup-sub-' + gi);
+  if (!pill) return;
+
+  let anyDead = false, deadCount = 0, monitoredCount = 0;
+  for (const id of ids) {
+    const s = WATCH_STATE[id];
+    if (!s) continue;
+    if (!s.monitoring) continue;
+    monitoredCount++;
+    if (s.is_dead) { anyDead = true; deadCount++; }
+  }
+
+  let cls = 'wgroup-pill', label;
+  if (monitoredCount === 0) {
+    label = 'OFF';
+  } else if (anyDead) {
+    cls += ' dead';
+    label = deadCount + '/' + monitoredCount + ' DEAD';
+  } else {
+    cls += ' live';
+    label = 'LIVE';
+  }
+  pill.className = cls;
+  pill.innerHTML = '<span class="status-dot"></span>' + label;
+
+  if (sub) {
+    sub.textContent = ids.length + ' table' + (ids.length === 1 ? '' : 's') +
+      (deadCount ? ' — ' + deadCount + ' dead' : '');
+  }
+}
+
+// ── Overview: KPIs, health donut, ingest charts, per-card sparklines ──
+var LAST_STATUS = {};
+var SPARKS = {};
+var TREND = { labels: [], data: [] };
+var NAMES = {};
+document.querySelectorAll('[id^="wcard-name-"]').forEach(function(el) {
+  NAMES[el.id.replace('wcard-name-', '')] = el.textContent.replace('▸', '').trim();
+});
+
+function pushSpark(id, rpm, dead) {
+  var c = SPARKS[id];
+  if (!c) {
+    c = SPARKS[id] = RM.chart('spark-' + id, {
+      type: 'line',
+      data: { labels: [], datasets: [{ data: [], rm: { line: 'g:mint', fill: 'gradient' }, fill: 'origin', borderWidth: 2, cubicInterpolationMode: 'monotone',
+                                        pointRadius: function(c) { return c.dataset.data.length < 2 ? 3 : 0; } }] },
+      options: { animation: false, plugins: { legend: { display: false }, tooltip: { enabled: false } },
+                 scales: { x: { display: false }, y: { display: false, beginAtZero: true } } }
+    });
+    if (!c) return;
+  }
+  var ds = c.data.datasets[0];
+  var want = dead ? 'g:sunset' : 'g:mint';
+  if (ds.rm.line !== want) { ds.rm.line = want; RM.recolor(c); }
+  c.data.labels.push(''); ds.data.push(rpm);
+  if (ds.data.length > 30) { c.data.labels.shift(); ds.data.shift(); }
+  c.update('none');
+}
+
+var healthChart = RM.chart('ch-health', {
+  type: 'doughnut',
+  data: { labels: ['Live', 'Stopped', 'Paused'],
+          datasets: [{ data: [0, 0, 0], rm: { bg: ['g:mint', '--red', 'g:sunset'] }, borderRadius: 8, spacing: 3 }] },
+  options: { cutout: '74%', animation: false, plugins: { legend: { display: false } } }
+});
+var rpmChart = RM.chart('ch-rpm', {
+  type: 'bar',
+  data: { labels: [], datasets: [{ label: 'Rows / min', data: [], rm: { bg: 'g:violet', mode: 'h' }, maxBarThickness: 14 }] },
+  options: { indexAxis: 'y', animation: false,
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: function(c) { return ' ' + fmtNum(c.raw) + ' rows/min'; } } } },
+    scales: { x: { beginAtZero: true, border: { display: false }, ticks: { maxTicksLimit: 5 } },
+              y: { grid: { display: false }, border: { display: false },
+                   ticks: { callback: function(v) { var l = this.getLabelForValue(v); return l.length > 18 ? l.slice(0, 17) + '…' : l; } } } }
+  }
+});
+var trendChart = RM.chart('ch-trend', {
+  type: 'line',
+  data: { labels: [], datasets: [{ label: 'Rows / min', data: [], rm: { line: 'g:ocean', fill: 'gradient' }, fill: 'origin', cubicInterpolationMode: 'monotone',
+                                    pointRadius: function(c) { return c.dataset.data.length < 2 ? 4 : 0; } }] },
+  options: { animation: false, interaction: { intersect: false, mode: 'index' },
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: function(c) { return ' ' + fmtNum(c.raw) + ' rows/min'; } } } },
+    scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } },
+              y: { beginAtZero: true, border: { display: false }, ticks: { maxTicksLimit: 4 } } }
+  }
+});
+
+function setTxt(id, v) { var el = document.getElementById(id); if (el) el.textContent = v; }
+
+function updateOverview() {
+  var live = 0, dead = 0, off = 0, rpm = 0, rows = 0, perTable = [];
+  WATCH_IDS.forEach(function(id) {
+    var s = WATCH_STATE[id], d = LAST_STATUS[id] || {};
+    if (!s) return;
+    if (!s.monitoring) off++;
+    else if (s.is_dead) dead++;
+    else live++;
+    if (s.monitoring && !d.error) {
+      rpm += +d.rows_last_1min || 0;
+      rows += +d.total_rows || 0;
+      perTable.push({ name: NAMES[id] || ('#' + id), rpm: +d.rows_last_1min || 0 });
+    }
+    var card = document.getElementById('wcard-' + id);
+    if (card) card.dataset.state = !s.monitoring ? 'paused' : (s.is_dead ? 'dead' : 'live');
+  });
+  var monitored = live + dead;
+  setTxt('stat-live', live); setTxt('stat-dead', dead); setTxt('stat-off', off);
+  setTxt('hl-live', live); setTxt('hl-dead', dead); setTxt('hl-off', off);
+  setTxt('kpi-rpm', fmtNum(rpm)); setTxt('kpi-rows', fmtNum(rows));
+  setTxt('health-pct', monitored ? Math.round(live / monitored * 100) + '%' : '–');
+  var bar = document.getElementById('kpi-live-bar');
+  if (bar) bar.style.width = (monitored ? live / monitored * 100 : 0) + '%';
+  setTxt('dbm-last-check', new Date().toLocaleTimeString());
+
+  if (healthChart) { healthChart.data.datasets[0].data = [live, dead, off]; healthChart.update('none'); }
+  if (rpmChart) {
+    perTable.sort(function(a, b) { return b.rpm - a.rpm; });
+    var topT = perTable.slice(0, 8);
+    rpmChart.data.labels = topT.map(function(t) { return t.name; });
+    rpmChart.data.datasets[0].data = topT.map(function(t) { return t.rpm; });
+    rpmChart.update('none');
+  }
+  if (trendChart) {
+    TREND.labels.push(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    TREND.data.push(rpm);
+    if (TREND.data.length > 60) { TREND.labels.shift(); TREND.data.shift(); }
+    trendChart.data.labels = TREND.labels.slice();
+    trendChart.data.datasets[0].data = TREND.data.slice();
+    trendChart.update('none');
+    setTxt('trend-now', fmtNum(rpm));
+  }
+  applyFilter();
+}
+
+// ── Status filter chips ──
+var CURRENT_FILTER = 'all';
+function applyFilter() {
+  var fs = document.getElementById('feed-search');
+  var q = fs ? fs.value.trim().toLowerCase() : '';
+  document.querySelectorAll('.wcard').forEach(function(card) {
+    var st = card.dataset.state || 'live';
+    var g = card.closest('.wgroup-card');
+    var text = (card.textContent + ' ' + (g ? g.querySelector('.wgroup-name').textContent : '')).toLowerCase();
+    card.classList.toggle('hidden-by-filter',
+      (CURRENT_FILTER !== 'all' && st !== CURRENT_FILTER) || (q && text.indexOf(q) === -1));
+  });
+  // hide a hospital group when none of its tables match
+  document.querySelectorAll('.wgroup-card').forEach(function(g) {
+    var any = g.querySelector('.wcard:not(.hidden-by-filter)');
+    g.classList.toggle('hidden-by-filter', !any);
+  });
+}
+var _fs = document.getElementById('feed-search');
+if (_fs) _fs.addEventListener('input', applyFilter);
+document.querySelectorAll('#filter-chips .fchip').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    document.querySelectorAll('#filter-chips .fchip').forEach(function(b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+    CURRENT_FILTER = btn.dataset.filter;
+    applyFilter();
+  });
+});
+
+// ── Main refresh loop — waits for every status call before summarising
+// (the old fixed 600ms timeout counted tables that hadn't answered yet).
+// At most 2 status requests are in flight at once so a page with many
+// watches can't tie up every server worker. ──
+var STATUS_CONCURRENCY = 2;
+async function refreshAll() {
+  var queue = WATCH_IDS.slice();
+  async function worker() {
+    while (queue.length) await loadStatus(queue.shift());
+  }
+  var workers = [];
+  for (var i = 0; i < Math.min(STATUS_CONCURRENCY, queue.length); i++) workers.push(worker());
+  await Promise.all(workers);
+  updateOverview();
+}
+RM.poll(refreshAll, 30000).start();  // poll every 30s (paused while the tab is hidden)
+</script>
+{% endblock %}

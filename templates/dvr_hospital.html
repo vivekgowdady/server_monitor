@@ -1,0 +1,222 @@
+{% extends "base.html" %}
+{% block title %}{{ hosp.name }} — DVR Monitor{% endblock %}
+{% block page_title %}{{ hosp.name }}{% endblock %}
+{% block extra_css %}
+<style>
+.dvr-row{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap;}
+.dvr-row:last-child{border-bottom:none;}
+.dvr-row.is-offline{background:color-mix(in srgb,var(--red) 3%,transparent);}
+.loc-section{background:var(--bg2);border:1px solid var(--border);border-radius:12px;margin-bottom:14px;overflow:hidden;}
+.loc-header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--bg3);border-bottom:1px solid var(--border);flex-wrap:wrap;gap:8px;}
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+    <a href="{{ url_for('dvr.index') }}" class="btn btn-ghost btn-sm">← Back</a>
+    <div>
+      <h1>{{ hosp.name }}</h1>
+      <p>{{ locations|length }} location(s) &bull; {{ devices|length }} DVR(s)</p>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <div class="live-badge"><span class="pulse"></span><span id="ping-status" style="font-size:11px;color:var(--text-muted);">Checking...</span></div>
+    {% if current_user.is_admin %}
+    <button class="btn btn-ghost btn-sm" onclick="document.getElementById('m-loc').classList.add('open')">+ Add Location</button>
+    <form method="POST" action="{{ url_for('dvr.delete_hospital', hid=hosp.id) }}" onsubmit="return confirm('Delete hospital and all DVRs?')" style="display:inline;">
+      <button type="submit" class="btn btn-danger btn-sm">Delete Hospital</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card total"><div class="stat-value" style="color:var(--accent)">{{ devices|length }}</div><div class="stat-label">Total DVRs</div></div>
+  <div class="stat-card online"><div class="stat-value" style="color:var(--green)" id="h-online">{{ devices|selectattr("status","equalto","online")|list|length }}</div><div class="stat-label">Online</div></div>
+  <div class="stat-card offline"><div class="stat-value" style="color:var(--red)" id="h-offline">{{ devices|selectattr("status","equalto","offline")|list|length }}</div><div class="stat-label">Offline</div></div>
+  <div class="stat-card warning"><div class="stat-value" style="color:var(--yellow)">{{ locations|length }}</div><div class="stat-label">Locations</div></div>
+</div>
+
+{% for loc in locations %}
+<div class="loc-section">
+  <div class="loc-header">
+    <div>
+      <div style="font-weight:600;font-size:14px;">{{ loc.name }}</div>
+      <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+        <span id="loc-on-{{ loc.id }}" style="color:var(--green);">{{ loc.dvr_online or 0 }}</span> online &bull;
+        <span id="loc-off-{{ loc.id }}" style="color:var(--red);">{{ loc.dvr_offline or 0 }}</span> offline
+      </div>
+    </div>
+    {% if current_user.is_admin %}
+    <div style="display:flex;gap:6px;">
+      <button class="btn btn-ghost btn-sm" onclick="showAddDvr({{ loc.id }})">+ Add DVR</button>
+      <form method="POST" action="{{ url_for('dvr.delete_location', lid=loc.id) }}" onsubmit="return confirm('Delete location and all DVRs?')" style="display:inline;">
+        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+
+  {% set loc_devices = devices|selectattr("location_id","equalto",loc.id)|list %}
+  {% if not loc_devices %}
+  <div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px;">No DVRs in this location yet.</div>
+  {% else %}
+  {% for d in loc_devices %}
+  <div class="dvr-row {% if d.status=='offline' %}is-offline{% endif %}" id="dvr-row-{{ d.id }}">
+    <div>
+      <div style="font-weight:600;font-size:14px;">{{ d.name }}</div>
+      <div class="mono text-muted" style="font-size:12px;">{{ d.ip }}:{{ d.port }}</div>
+    </div>
+    <div id="dvr-status-{{ d.id }}" style="display:flex;align-items:center;gap:6px;min-width:100px;">
+      {% if d.status == 'online' %}
+        <span class="status-dot online"></span><span class="badge badge-online">ONLINE</span>
+      {% elif d.status == 'offline' %}
+        <span class="status-dot offline"></span><span class="badge badge-offline">OFFLINE</span>
+      {% else %}
+        <span class="badge badge-info">CHECKING</span>
+      {% endif %}
+    </div>
+    <div id="dvr-time-{{ d.id }}" class="text-muted" style="font-size:11px;min-width:160px;">
+      {% if d.status == 'online' and d.last_seen %}Last seen: {{ d.last_seen.strftime('%H:%M:%S') }}
+      {% elif d.status == 'offline' and d.went_offline %}Offline since: {{ d.went_offline.strftime('%Y-%m-%d %H:%M') }}
+      {% else %}—{% endif %}
+    </div>
+    {% if current_user.is_admin %}
+    <form method="POST" action="{{ url_for('dvr.delete_dvr', did=d.id) }}" onsubmit="return confirm('Remove this DVR?')" style="display:inline;">
+      <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endif %}
+</div>
+{% else %}
+<div class="card" style="text-align:center;padding:40px;">
+  <div style="font-size:32px;margin-bottom:10px;">📍</div>
+  <div style="font-weight:600;margin-bottom:6px;">No locations yet</div>
+  <p class="text-muted" style="font-size:13px;margin-bottom:16px;">Add a location to start adding DVRs</p>
+  {% if current_user.is_admin %}
+  <button class="btn btn-primary" onclick="document.getElementById('m-loc').classList.add('open')">Add Location</button>
+  {% endif %}
+</div>
+{% endfor %}
+
+<!-- Add Location Modal -->
+<div class="modal-backdrop" id="m-loc">
+  <div class="modal">
+    <div class="modal-title">Add Location</div>
+    <form method="POST" action="{{ url_for('dvr.add_location', hid=hosp.id) }}">
+      <div class="form-group">
+        <label>Location Name</label>
+        <input type="text" name="name" placeholder="Ground Floor / Bangalore" required autofocus>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('m-loc').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Add DVR Modal -->
+<div class="modal-backdrop" id="m-dvr">
+  <div class="modal">
+    <div class="modal-title">Add DVR</div>
+    <form method="POST" id="dvr-form">
+      <div class="form-group">
+        <label>DVR Name</label>
+        <input type="text" name="name" placeholder="DVR-01" required>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>IP Address</label>
+          <input type="text" name="ip" placeholder="192.168.1.100" required>
+        </div>
+        <div class="form-group">
+          <label>Port</label>
+          <input type="number" name="port" value="80" required>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('m-dvr').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add DVR</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const DEVICES = [{% for d in devices %}{{ d.id }},{% endfor %}];
+let pingInterval = 30000;
+const PING_CONCURRENCY = 4;
+
+function showAddDvr(locId) {
+  document.getElementById('dvr-form').action = '/dvr/location/' + locId + '/dvr/add';
+  document.getElementById('m-dvr').classList.add('open');
+}
+
+async function pingDevice(id) {
+  try {
+    const r = await fetch('/dvr/dvr/' + id + '/ping');
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.error) return;
+
+    const statusEl = document.getElementById('dvr-status-' + id);
+    const timeEl   = document.getElementById('dvr-time-' + id);
+    const rowEl    = document.getElementById('dvr-row-' + id);
+
+    if (d.status === 'online') {
+      statusEl.innerHTML = '<span class="status-dot online"></span><span class="badge badge-online">ONLINE</span>';
+      const seen = d.last_seen ? new Date(d.last_seen) : null;
+      timeEl.textContent  = seen && !isNaN(seen) ? 'Last seen: ' + seen.toLocaleTimeString() : 'Last seen: —';
+      rowEl.classList.remove('is-offline');
+      rowEl.style.background = '';
+    } else {
+      statusEl.innerHTML = '<span class="status-dot offline"></span><span class="badge badge-offline">OFFLINE</span>';
+      const since = d.went_offline ? new Date(d.went_offline) : null;
+      timeEl.textContent  = since && !isNaN(since) ? 'Offline since: ' + since.toLocaleString() : 'Offline';
+      rowEl.classList.add('is-offline');
+      rowEl.style.background = 'color-mix(in srgb,var(--red) 4%,transparent)';
+    }
+  } catch(e) { console.error('Ping ' + id, e); }
+}
+
+async function pingAll() {
+  document.getElementById('ping-status').textContent = 'Pinging...';
+  // At most PING_CONCURRENCY pings in flight so a big hospital can't tie up
+  // every server worker.
+  const queue = DEVICES.slice();
+  const worker = async () => { while (queue.length) await pingDevice(queue.shift()); };
+  const workers = [];
+  for (let i = 0; i < Math.min(PING_CONCURRENCY, queue.length); i++) workers.push(worker());
+  await Promise.all(workers);
+  let on = 0, off = 0;
+  DEVICES.forEach(id => {
+    const el = document.getElementById('dvr-status-' + id);
+    if (!el) return;
+    if (el.innerHTML.includes('badge-online')) on++;
+    else if (el.innerHTML.includes('badge-offline')) off++;
+  });
+  document.getElementById('h-online').textContent  = on;
+  document.getElementById('h-offline').textContent = off;
+  document.getElementById('ping-status').textContent = 'Last checked: ' + new Date().toLocaleTimeString();
+}
+
+function startPinging() {
+  if (DEVICES.length) RM.poll(pingAll, pingInterval).start();
+}
+fetch('/dvr/ping/all')
+  .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  .then(d => { pingInterval = Math.max(10, +d.interval || 30) * 1000; })
+  .catch(() => { pingInterval = 30000; })
+  .then(startPinging);
+
+['m-loc','m-dvr'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('click', function(e){ if(e.target===this) this.classList.remove('open'); });
+});
+</script>
+{% endblock %}

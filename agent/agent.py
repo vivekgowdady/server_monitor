@@ -616,6 +616,108 @@ def get_top_processes(limit=20):
     return procs[:limit]
 
 
+# ── system details: load, CPU wait, memory breakdown, interfaces, failed services ──
+_net_prev = {"t": None, "nics": {}}
+
+
+def _os_name():
+    if IS_WINDOWS:
+        build = platform.version().split(".")[-1]
+        major = "11" if build.isdigit() and int(build) >= 22000 else platform.release()   # 11 still reports "10"
+        edition = platform.win32_edition() or ""
+        return f"Windows {major} {edition} (build {build})".replace("  ", " ")
+    try:
+        with open("/etc/os-release", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return f"{platform.system()} {platform.release()}"
+
+
+def _failed_units():
+    """Failed systemd units (Linux with systemd); None where that doesn't apply."""
+    if IS_WINDOWS or not os.path.isdir("/run/systemd/system"):
+        return None
+    try:
+        out = subprocess.run(["systemctl", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [line.split()[0] for line in out.splitlines() if line.strip()][:50]
+
+
+def _interfaces():
+    now = time.time()
+    try:
+        addrs, stats = psutil.net_if_addrs(), psutil.net_if_stats()
+        io = psutil.net_io_counters(pernic=True)
+    except (OSError, AttributeError):
+        return []
+    link = getattr(psutil, "AF_LINK", None)
+    dt = now - _net_prev["t"] if _net_prev["t"] else None
+    out, prev = [], {}
+    for name, st in stats.items():
+        low = name.lower()
+        if low == "lo" or "loopback" in low:
+            continue
+        c = io.get(name)
+        ipv4 = [a.address for a in addrs.get(name, []) if a.family == socket.AF_INET]
+        mac = next((a.address for a in addrs.get(name, []) if a.family == link), None)
+        real_ip = [ip for ip in ipv4 if not ip.startswith("169.254.")]
+        if not st.isup and not real_ip:
+            continue                                    # unplugged / disabled / unused virtual adapters
+        nic = {"name": name, "ipv4": ipv4[:3], "mac": mac, "up": bool(st.isup),
+               "speed_mbps": st.speed or None, "mtu": st.mtu or None}
+        if c:
+            prev[name] = (c.bytes_recv, c.bytes_sent)
+            nic.update(rx_bytes=c.bytes_recv, tx_bytes=c.bytes_sent, errors_in=c.errin, errors_out=c.errout,
+                       drops_in=c.dropin, drops_out=c.dropout)
+            p0 = _net_prev["nics"].get(name)
+            if p0 and dt and dt > 0:
+                nic["rx_kbs"] = round(max(0, c.bytes_recv - p0[0]) / 1024 / dt, 1)
+                nic["tx_kbs"] = round(max(0, c.bytes_sent - p0[1]) / 1024 / dt, 1)
+        out.append(nic)
+    _net_prev.update(t=now, nics=prev)
+    out.sort(key=lambda n: (not n["up"], not [i for i in n["ipv4"] if not i.startswith("169.254.")], n["name"]))
+    return out[:32]
+
+
+def get_system_info():
+    """Everything in the system_info column. Each part is best effort."""
+    info = {"kernel": platform.version() if IS_WINDOWS else platform.release(), "os_name": _os_name()}
+    try:
+        info["load_avg"] = [round(x, 2) for x in psutil.getloadavg()]
+    except (AttributeError, OSError):
+        pass
+    try:
+        t = psutil.cpu_times_percent(interval=None)
+        for k in ("iowait", "steal"):
+            if hasattr(t, k):
+                info[f"cpu_{k}"] = round(getattr(t, k), 1)
+    except (AttributeError, OSError):
+        pass
+    try:
+        vm = psutil.virtual_memory()
+        info["ram_available_gb"] = round(vm.available / 1024 ** 3, 2)
+        for k in ("cached", "buffers"):
+            if hasattr(vm, k):
+                info[f"ram_{k}_gb"] = round(getattr(vm, k) / 1024 ** 3, 2)
+    except OSError:
+        pass
+    try:
+        info["process_count"] = len(psutil.pids())
+        if not IS_WINDOWS:
+            info["zombie_count"] = sum(1 for p in psutil.process_iter(["status"])
+                                       if p.info.get("status") == psutil.STATUS_ZOMBIE)
+    except (OSError, psutil.Error):
+        pass
+    info["net_interfaces"] = _interfaces()
+    info["failed_units"] = _failed_units()
+    return info
+
+
 def collect_metrics():
     cpu_temp = hwinfo.cpu_temperature() if hwinfo else None
 
@@ -652,6 +754,7 @@ def collect_metrics():
         "swap_used_gb": round(psutil.swap_memory().used / 1024**3, 2),
         "swap_percent": psutil.swap_memory().percent,
         "gpu_info": get_gpu_info(),
+        "system_info": get_system_info(),
         "disk_partitions": disk_partitions,
         "disk_io": {
             "read_mb": round(dio.read_bytes / 1024**2, 2) if dio else 0,

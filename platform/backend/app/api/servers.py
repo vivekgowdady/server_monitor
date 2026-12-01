@@ -155,7 +155,7 @@ def live(table_name: str, db: Session = Depends(get_db), user: User = Depends(se
                net_bytes_sent, net_bytes_recv, cpu_temp, cpu_freq_mhz,
                ram_used_gb, ram_total_gb, uptime_seconds, net_packets_sent, net_packets_recv,
                disk_partitions, gpu_info, top_processes, cpu_per_core, disk_io,
-               to_jsonb(t)->'pm2_processes' AS pm2_processes
+               to_jsonb(t)->'pm2_processes' AS pm2_processes, to_jsonb(t)->'system_info' AS system_info
         FROM {} t ORDER BY ts DESC LIMIT 2
     """).format(sql.Identifier(table_name)))
     snap = m.live_snapshot(cur.fetchall())

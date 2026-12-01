@@ -23,11 +23,16 @@ type Pm2 = { name: string; id: number | string | null; user: string | null; stat
   restarts: number; uptime_secs: number | null; mode: string; instances?: number | null };
 type Proc = { pid: number; name: string; cpu_percent?: number; mem_percent?: number; status?: string };
 type Gpu = Record<string, string | number | null>;
+type Nic = { name: string; ipv4: string[]; mac: string | null; up: boolean; speed_mbps: number | null; mtu: number | null;
+  rx_kbs?: number; tx_kbs?: number; errors_in?: number; errors_out?: number; drops_in?: number; drops_out?: number };
+type SystemInfo = { kernel?: string; os_name?: string; load_avg?: number[]; cpu_iowait?: number; cpu_steal?: number;
+  ram_available_gb?: number; ram_cached_gb?: number; ram_buffers_gb?: number; process_count?: number; zombie_count?: number;
+  net_interfaces?: Nic[]; failed_units?: string[] | null };
 type Live = { ts: string | null; status: string; last_seen: string | null; cpu_percent: number | null; ram_percent: number | null;
   ram_used_gb: number | null; ram_total_gb: number | null; swap_percent: number | null; swap_used_gb: number | null; swap_total_gb: number | null;
   cpu_temp: number | null; cpu_freq_mhz: number | null; uptime_seconds: number | null; cpu_per_core: number[]; disks: Disk[]; gpus: Gpu[];
   processes: Proc[]; pm2: Pm2[]; net_recv_kbs: number | null; net_sent_kbs: number | null; net_recv_pps: number | null; net_sent_pps: number | null;
-  disk_read_mbs: number | null; disk_write_mbs: number | null };
+  disk_read_mbs: number | null; disk_write_mbs: number | null; system?: SystemInfo | null };
 type Pt = { t: number; avg?: number | null; min?: number | null; max?: number | null; a?: number | null; a_max?: number | null; b?: number | null; b_max?: number | null };
 type Peak = { value: number; t: number } | null;
 type Hist = { points: Pt[]; samples: number; avg?: number | null; min?: Peak; max?: Peak; first?: number | null; last?: number | null;
@@ -118,6 +123,96 @@ function Ring({ value, color, size = 84 }: { value: number | null; color: string
         data: [{ value: Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: paint(color) } },
                { value: 100 - Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: token("--chart-track") } }] }],
     })} />
+  );
+}
+
+/** Load, CPU wait, memory breakdown, network interfaces, failed services (system_info from newer agents). */
+function SystemDetails({ sys, cores, ramUsed }: { sys: SystemInfo | null; cores: number; ramUsed: number | null }) {
+  if (!sys) return null;
+  const gb = (v?: number | null) => (v == null ? "—" : `${v.toFixed(1)} GB`);
+  const kbs = (v?: number) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} MB/s` : `${v.toFixed(1)} KB/s`);
+  const load = sys.load_avg ?? [];
+  const perCore = cores && load[0] != null ? load[0] / cores : null;
+  const loadColor = perCore == null ? undefined : perCore >= 1.5 ? "var(--red)" : perCore >= 1 ? "var(--yellow)" : undefined;
+  const wait = [
+    ...(sys.cpu_iowait != null ? [{ label: "I/O wait", value: `${sys.cpu_iowait.toFixed(1)}%`, sub: "CPU waiting for disk",
+      color: sys.cpu_iowait >= 20 ? "var(--red)" : sys.cpu_iowait >= 10 ? "var(--yellow)" : undefined }] : []),
+    ...(sys.cpu_steal != null ? [{ label: "Steal", value: `${sys.cpu_steal.toFixed(1)}%`, sub: "taken by the hypervisor",
+      color: sys.cpu_steal >= 10 ? "var(--yellow)" : undefined }] : []),
+    ...(sys.process_count != null ? [{ label: "Processes", value: String(sys.process_count), sub: "running now" }] : []),
+    ...(sys.zombie_count != null ? [{ label: "Zombies", value: String(sys.zombie_count), sub: "defunct processes",
+      color: sys.zombie_count > 0 ? "var(--yellow)" : undefined }] : []),
+  ];
+  const mem = [
+    { label: "Available", value: gb(sys.ram_available_gb), sub: "free for new work" },
+    { label: "Used", value: gb(ramUsed), sub: "by programs" },
+    ...(sys.ram_cached_gb != null ? [{ label: "Cached", value: gb(sys.ram_cached_gb), sub: "reclaimable" }] : []),
+    ...(sys.ram_buffers_gb != null ? [{ label: "Buffers", value: gb(sys.ram_buffers_gb), sub: "kernel buffers" }] : []),
+  ];
+  const nics = sys.net_interfaces ?? [];
+  const speed = (m: number | null) => (!m ? "—" : m >= 1000 ? `${(m / 1000).toFixed(m % 1000 ? 1 : 0)} Gb/s` : `${m} Mb/s`);
+  return (
+    <>
+      <div className="dash-grid-3-eq">
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">Load Average</span>
+            <span className="dash-card-sub-note">{cores ? `${cores} logical CPUs` : ""}</span></div>
+          {load.length === 3 ? (
+            <Stats items={[
+              { label: "1 min", value: load[0].toFixed(2), sub: perCore != null ? `${perCore.toFixed(2)} per CPU` : "", color: loadColor },
+              { label: "5 min", value: load[1].toFixed(2) }, { label: "15 min", value: load[2].toFixed(2) }]} />
+          ) : <div className="empty-chart" style={{ minHeight: 80 }}>Not reported by this agent.</div>}
+        </div>
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">CPU Wait &amp; Processes</span></div>
+          {wait.length ? <Stats items={wait} /> : <div className="empty-chart" style={{ minHeight: 80 }}>Not reported by this agent.</div>}
+        </div>
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">Memory Breakdown</span></div>
+          <Stats items={mem} />
+        </div>
+      </div>
+
+      {nics.length > 0 && (
+        <div className="dash-card" style={{ marginBottom: 14 }}>
+          <div className="dash-card-header"><span className="dash-card-title">Network Interfaces</span>
+            <span className="dash-card-sub-note">{nics.filter((n) => n.up).length} of {nics.length} up</span></div>
+          <div className="an-part-wrap">
+            <table className="an-part-table">
+              <thead><tr><th>Interface</th><th>IPv4</th><th>MAC</th><th>Status</th><th>Speed</th><th>MTU</th><th>Download</th><th>Upload</th><th>Errors / drops</th></tr></thead>
+              <tbody>{nics.map((n) => {
+                const errs = (n.errors_in ?? 0) + (n.errors_out ?? 0), drops = (n.drops_in ?? 0) + (n.drops_out ?? 0);
+                return (
+                  <tr key={n.name}>
+                    <td className="mono">{n.name}</td>
+                    <td className="mono">{n.ipv4.length ? n.ipv4.join(", ") : "—"}</td>
+                    <td className="mono" style={{ color: "var(--text-muted)" }}>{n.mac ?? "—"}</td>
+                    <td><span className={`badge ${n.up ? "badge-online" : "badge-offline"}`}>{n.up ? "up" : "down"}</span></td>
+                    <td>{speed(n.speed_mbps)}</td>
+                    <td>{n.mtu ?? "—"}</td>
+                    <td>{kbs(n.rx_kbs)}</td><td>{kbs(n.tx_kbs)}</td>
+                    <td style={{ color: errs + drops ? "var(--yellow)" : "var(--text-muted)" }}>{errs} / {drops}</td>
+                  </tr>);
+              })}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {sys.failed_units != null && (
+        <div className="dash-card" style={{ marginBottom: 14 }}>
+          <div className="dash-card-header"><span className="dash-card-title">Failed Services</span>
+            <span className="dash-card-sub-note">systemd</span></div>
+          {sys.failed_units.length === 0
+            ? <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>None. No systemd unit has failed.</p>
+            : sys.failed_units.map((u) => (
+                <div key={u} className="proc-row">
+                  <span className="mono" style={{ fontSize: 12 }}>{u}</span>
+                  <span className="badge badge-offline">failed</span>
+                </div>))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -698,7 +793,8 @@ export default function ServerDetail() {
         <div className="info-grid">
           {([["System Name", s.system_name], ["Location", s.location], ["Hostname", s.hostname ?? "—"], ["Public IP", s.public_ip ?? "—"],
              ["OS Type", s.os_type ?? "—"], ["OS Version", s.os_version ?? "—"], ["Table", s.table_name],
-             ["Registered", s.registered_at ? new Date(s.registered_at).toLocaleDateString() : "—"]] as const).map(([l, v]) => (
+             ["Registered", s.registered_at ? new Date(s.registered_at).toLocaleDateString() : "—"],
+             ...(live?.system?.kernel ? [["Kernel", live.system.kernel]] : [])] as [string, string][]).map(([l, v]) => (
             <div key={l} className="info-item"><div className="lbl">{l}</div><div className="val" style={l === "Table" ? { color: "var(--text-muted)", fontSize: 11 } : undefined}>{v}</div></div>
           ))}
         </div>
@@ -845,6 +941,8 @@ export default function ServerDetail() {
           ))}
         </div>
       )}
+
+      <SystemDetails sys={live?.system ?? null} cores={live?.cpu_per_core.length ?? 0} ramUsed={live?.ram_used_gb ?? null} />
 
       <Pm2Card pm2={live?.pm2 ?? []} />
       <GpuSection table={table} gpus={live?.gpus ?? []} />

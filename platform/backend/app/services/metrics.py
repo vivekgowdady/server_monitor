@@ -193,6 +193,7 @@ def live_snapshot(rows: list[dict]) -> dict:
         "gpus": json_list(r0.get("gpu_info")),
         "processes": json_list(r0.get("top_processes"))[:50],
         "pm2": parse_pm2(r0.get("pm2_processes")),
+        "system": as_json(r0.get("system_info")) if isinstance(as_json(r0.get("system_info")), dict) else None,
         "net_recv_kbs": None, "net_sent_kbs": None,
         "net_recv_pps": None, "net_sent_pps": None,
         "disk_read_mbs": None, "disk_write_mbs": None,

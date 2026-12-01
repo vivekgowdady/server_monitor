@@ -206,6 +206,24 @@ async def _ensure_known_table(table_name: str):
             raise HTTPException(404, f"Unknown machine table: {table_name!r}")
         registered_tables.add(table_name)
 
+# Columns added after the first release. Tables created earlier get them the
+# first time this process writes to them (or on register), so agents never
+# have to re-register for a new column.
+_ADDED_COLUMNS = (("pm2_processes", "JSONB"), ("system_info", "JSONB"))
+_columns_ok: set = set()
+
+
+async def _ensure_columns(conn, table_name: str):
+    if table_name in _columns_ok:
+        return
+    have = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = $1", table_name)}
+    for col, typ in _ADDED_COLUMNS:
+        if col not in have:
+            await conn.execute(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col} {typ}")
+    _columns_ok.add(table_name)
+
+
 # ── endpoints ────────────────────────────────────────────────────────────────
 
 @app.get("/health")
@@ -304,6 +322,7 @@ async def register(request: Request, x_api_key: str = Header(...), x_access_key:
                 public_ip TEXT,
                 top_processes JSONB,
                 pm2_processes JSONB,
+                system_info JSONB,
                 uptime_seconds FLOAT,
                 boot_time TIMESTAMPTZ,
                 os_version TEXT,
@@ -328,14 +347,7 @@ async def register(request: Request, x_api_key: str = Header(...), x_access_key:
         # restart), so already-registered machines pick up new columns
         # automatically the next time their agent restarts, with no manual
         # per-table SQL needed.
-        has_col = await conn.fetchval("""
-            SELECT 1 FROM information_schema.columns
-            WHERE table_name = $1 AND column_name = 'pm2_processes'
-        """, table_name)
-        if not has_col:
-            await conn.execute(
-                f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS pm2_processes JSONB"
-            )
+        await _ensure_columns(conn, table_name)
         await conn.execute("RESET lock_timeout")
         await _load_registered_tables(conn)
 
@@ -362,6 +374,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
     disk_io         = json.dumps(data.get("disk_io"))         if data.get("disk_io")         else None
     top_processes   = json.dumps(data.get("top_processes"))   if data.get("top_processes")   else None
     pm2_processes   = json.dumps(data.get("pm2_processes"))   if data.get("pm2_processes")   else None
+    system_info     = json.dumps(data.get("system_info"))     if isinstance(data.get("system_info"), dict) else None
 
     boot_time_str = data.get("boot_time")
     try:
@@ -370,6 +383,12 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
         boot_time = None  # malformed value from an agent shouldn't 500 the whole push
 
     async with pool.acquire() as conn:
+        if table_name not in _columns_ok:
+            await conn.execute("SET lock_timeout = '3s'")
+            try:
+                await _ensure_columns(conn, table_name)
+            finally:
+                await conn.execute("RESET lock_timeout")
         await conn.execute("""
             UPDATE machine_registry
             SET last_seen=NOW(), public_ip=$2, hostname=$3
@@ -383,10 +402,11 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
                 swap_total_gb, swap_used_gb, swap_percent,
                 gpu_info, disk_partitions, disk_io,
                 net_bytes_sent, net_bytes_recv, net_packets_sent, net_packets_recv,
-                public_ip, top_processes, pm2_processes, uptime_seconds, boot_time, os_version, hostname, status
+                public_ip, top_processes, pm2_processes, uptime_seconds, boot_time, os_version, hostname, status,
+                system_info
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
-                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
+                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
             )
         """,
         data.get("cpu_percent"), cpu_per_core, data.get("cpu_freq_mhz"), data.get("cpu_temp"),
@@ -396,7 +416,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
         data.get("net_bytes_sent"), data.get("net_bytes_recv"),
         data.get("net_packets_sent"), data.get("net_packets_recv"),
         data.get("public_ip"), top_processes, pm2_processes, data.get("uptime_seconds"),
-        boot_time, data.get("os_version"), data.get("hostname"), data.get("status"))
+        boot_time, data.get("os_version"), data.get("hostname"), data.get("status"), system_info)
 
     return {"status": "ok"}
 

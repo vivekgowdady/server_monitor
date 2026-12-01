@@ -1,11 +1,9 @@
 name: Deploy — InfraPulse
 
+# Manual only: run it from GitHub → Actions → "Deploy — InfraPulse" → Run workflow.
+# (It used to run on every push to main.)
 on:
-  push:
-    branches:
-#      - 'feature/main-prod-*'
-      - 'feature/ui-redesign-and-security'
-      - main
+  workflow_dispatch:
 
 jobs:
   deploy:

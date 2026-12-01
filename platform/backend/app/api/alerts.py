@@ -34,7 +34,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 Severity = Literal["critical", "high", "medium", "low", "info"]
-THRESHOLD_RULES = {"server_cpu": (1, 100), "server_ram": (1, 100), "server_disk": (1, 100), "server_temp": (30, 120)}
+THRESHOLD_RULES = {"server_cpu": (1, 100), "server_ram": (1, 100), "server_disk": (1, 100), "server_temp": (30, 120),
+                   "cert_expiring": (1, 365)}
+RULE_UNITS = {"server_temp": "°C", "cert_expiring": "days"}
 
 
 def _now():
@@ -62,7 +64,7 @@ def get_rules(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     order = [r[0] for r in DEFAULT_RULES]
     return [{"rule": k, "label": RULE_LABELS.get(k, k), "enabled": r.enabled, "severity": r.severity,
              "threshold": r.threshold, "for_minutes": r.for_minutes, "has_threshold": k in THRESHOLD_RULES,
-             "unit": "°C" if k == "server_temp" else ("%" if k in THRESHOLD_RULES else None)}
+             "unit": RULE_UNITS.get(k, "%" if k in THRESHOLD_RULES else None)}
             for k in order if (r := rules.get(k))]
 
 

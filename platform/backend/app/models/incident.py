@@ -144,5 +144,7 @@ DEFAULT_RULES = [
     ("dvr_offline", "DVR offline", "high", None, 0),
     ("dbmon_stopped", "Database feed stopped", "high", None, 0),
     ("dbmon_location_stopped", "Location stopped sending data", "medium", None, 0),
+    ("check_down", "Endpoint check failing", "high", None, 0),
+    ("cert_expiring", "Certificate expiring", "medium", 14.0, 0),
 ]
 RULE_LABELS = {r[0]: r[1] for r in DEFAULT_RULES}

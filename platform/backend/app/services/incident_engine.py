@@ -297,7 +297,8 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     open_keys = set(db.scalars(select(Incident.key).where(Incident.status != "resolved")))
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
-    for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon)):
+    for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
+                       ("check", _collect_checks)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -429,6 +430,34 @@ def _collect_dbmon(cur, rules, open_keys):
                                 title=f"{loc['location_value']} stopped sending data ({name})",
                                 detail=f"No rows from {loc['location_value']} in {name} for 5+ minutes; other locations are still live.{seen}",
                                 active=active, muted=not (w["alerts_enabled"] and loc["alerts_enabled"]), **base)
+
+
+_KIND_LABEL = {"tcp": "TCP", "rtsp": "RTSP", "http": "HTTP", "ssl": "SSL"}
+
+
+def _collect_checks(cur, rules, open_keys):
+    want_down, want_cert = "check_down" in rules, "cert_expiring" in rules
+    if not (want_down or want_cert):
+        return
+    cur.execute("""SELECT id, name, kind, target, enabled, alerts_enabled, status, last_message, cert_expires_at
+                   FROM endpoint_checks""")
+    now = utcnow()
+    for c in cur.fetchall():
+        base = dict(source="check", muted=not c["alerts_enabled"])
+        label = f"{_KIND_LABEL.get(c['kind'], c['kind'])} {c['target']}"
+        if want_down:
+            active = False if not c["enabled"] else (None if c["status"] == "pending" else c["status"] == "down")
+            yield Condition(key=f"check:{c['id']}:down", rule="check_down", title=f"Check failing: {c['name']}",
+                            detail=f"{label}: {c['last_message'] or 'no answer'}", active=active, **base)
+        if want_cert:
+            exp = _aware(c["cert_expires_at"])
+            days = (exp - now).total_seconds() / 86400 if exp else None
+            limit = rules["cert_expiring"].threshold or 14
+            active = False if not c["enabled"] else (None if days is None else days <= limit)
+            when = "has expired" if days is not None and days < 0 else f"expires in {int(days)} days" if days is not None else ""
+            yield Condition(key=f"check:{c['id']}:cert", rule="cert_expiring", title=f"Certificate expiring: {c['name']}",
+                            detail=f"The certificate for {label} {when} ({exp:%d %b %Y})." if exp else label,
+                            active=active, value=round(days, 1) if days is not None else None, **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

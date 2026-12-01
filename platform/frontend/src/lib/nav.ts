@@ -56,7 +56,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Network",
     items: [
-      { label: "Endpoints", path: "/network/endpoints", milestone: "M4", icon: "dot", hint: "HTTP, TCP, SSL, RTSP checks" },
+      { label: "Endpoints", path: "/network/endpoints", milestone: "live", icon: "dot", visible: servers, hint: "HTTP, TCP, SSL, RTSP checks" },
       { label: "Network devices", path: "/network/devices", milestone: "Later", icon: "dot" },
       { label: "VPN", path: "/network/vpn", milestone: "Later", icon: "dot" },
       { label: "Topology", path: "/network/topology", milestone: "Later", icon: "dot" },

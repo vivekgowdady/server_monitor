@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.api import agents, alerts, auth, dbmon, dvr, home, incidents, overview, profile, reports, servers, settings, users
+from app.api import agents, alerts, auth, checks, dbmon, dvr, home, incidents, overview, profile, reports, servers, settings, users
 from app.core.config import get_settings
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -18,8 +18,9 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start the incident engine (one per deployment, via an advisory lock).
-    PLATFORM_ENGINE=0 turns it off (tests, extra API-only workers)."""
+    """Start the incident engine and the endpoint-check runner (one each per
+    deployment, via advisory locks). PLATFORM_ENGINE=0 turns both off (tests,
+    extra API-only workers); PLATFORM_CHECKS=0/1 overrides it for the checks."""
     engine_thread = None
     if os.getenv("PLATFORM_ENGINE", "1") == "1":
         from app.core.db import get_engine, session_factory
@@ -32,9 +33,23 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
+    check_runner = None
+    if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
+        from app.core.db import get_engine, session_factory
+        from app.services.checks import CheckRunner
+        checks_log = logging.getLogger("checks")
+        checks_log.setLevel(logging.INFO)
+        if not checks_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [checks] %(message)s"))
+            checks_log.addHandler(h)
+        check_runner = CheckRunner(get_engine(), session_factory)
+        check_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
+    if check_runner:
+        check_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:
@@ -81,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(profile.router, prefix="/api")
     app.include_router(home.router, prefix="/api")
     app.include_router(agents.router, prefix="/api")
+    app.include_router(checks.router, prefix="/api")
     return app
 
 

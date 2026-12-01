@@ -20,6 +20,7 @@ import Users from "./pages/Users";
 // Charts (ECharts) load only when a server is opened.
 const ServerDetail = lazy(() => import("./pages/ServerDetail"));
 const Reports = lazy(() => import("./pages/Reports"));
+const Endpoints = lazy(() => import("./pages/Endpoints"));
 const Overview = lazy(() => import("./pages/Overview"));
 const Agents = lazy(() => import("./pages/Agents"));
 
@@ -52,6 +53,7 @@ export default function App() {
         <Route path="/agents" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Agents /></Suspense></Gate>} />
         <Route path="/servers" element={<Gate allow={canServers}><Servers /></Gate>} />
         <Route path="/servers/:table" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
+        <Route path="/network/endpoints" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Endpoints /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />
         <Route path="/dvr" element={<Gate allow={!!user?.permissions.dvr}><Dvr /></Gate>} />
         <Route path="/dvr/:hid" element={<Gate allow={!!user?.permissions.dvr}><DvrHospital /></Gate>} />

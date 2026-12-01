@@ -22,6 +22,18 @@ log = logging.getLogger("agent")
 # Read config from environment
 API_URL = _setting("API_URL", "http://localhost:8000")
 API_KEY = _setting("API_SECRET", "")
+ACCESS_KEY = _setting("ACCESS_KEY", "").strip()   # Access key (IPAK…); older installs have none
+
+
+def auth_headers(secret=None, access=None):
+    """X-API-Key = secret access key; X-Access-Key = access key (when set)."""
+    h = {"X-API-Key": API_KEY if secret is None else secret}
+    access = ACCESS_KEY if access is None else access
+    if access:
+        h["X-Access-Key"] = access
+    return h
+
+
 SYSTEM_NAME = _setting("SYSTEM_NAME", "unknown")
 LOCATION = _setting("LOCATION", "unknown")
 INTERVAL = int(_setting("INTERVAL", "15"))
@@ -806,7 +818,7 @@ def register():
                     "hostname": socket.gethostname(),
                     "public_ip": get_public_ip()
                 },
-                headers={"X-API-Key": API_KEY},
+                headers=auth_headers(),
                 timeout=5
             )
             if resp.status_code == 200:
@@ -850,7 +862,7 @@ def main():
             resp = requests.post(
                 f"{API_URL}/metrics",
                 json=data,
-                headers={"X-API-Key": API_KEY},
+                headers=auth_headers(),
                 timeout=5
             )
 

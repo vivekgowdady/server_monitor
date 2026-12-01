@@ -6,6 +6,7 @@ plus encrypted values (SMTP credentials) using the same Fernet key
 import logging
 import os
 import secrets
+import string
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import text
@@ -13,7 +14,8 @@ from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
 
-AGENT_API_KEY = "agent_api_key"
+AGENT_API_KEY = "agent_api_key"           # the "secret access key"
+AGENT_ACCESS_KEY = "agent_access_key"     # the "access key" ID (IPAK…)
 RETENTION_MIN_DAYS = 1
 RETENTION_MAX_DAYS = 3650
 
@@ -68,7 +70,27 @@ def put_encrypted(db: Session, key: str, value: str) -> bool:
     return True
 
 
-def regenerate_agent_key(db: Session) -> str:
-    key = secrets.token_urlsafe(32)
-    put(db, AGENT_API_KEY, key)
+def new_access_key() -> str:
+    """Access key ID: 'IPAK' + 16 upper-case letters/digits."""
+    return "IPAK" + "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(16))
+
+
+def agent_access_key(db: Session) -> str:
+    """The access key, created on first use (older databases don't have one)."""
+    key = get(db, AGENT_ACCESS_KEY, "")
+    if not key:
+        key = new_access_key()
+        db.execute(text("""
+            INSERT INTO app_settings (key, value) VALUES (:k, :v)
+            ON CONFLICT (key) DO NOTHING
+        """), {"k": AGENT_ACCESS_KEY, "v": key})
+        key = get(db, AGENT_ACCESS_KEY, key)
     return key
+
+
+def regenerate_agent_key(db: Session) -> tuple[str, str]:
+    """New access key + secret access key. Every agent must be updated afterwards."""
+    access, secret = new_access_key(), secrets.token_urlsafe(32)
+    put(db, AGENT_ACCESS_KEY, access)
+    put(db, AGENT_API_KEY, secret)
+    return access, secret

@@ -240,7 +240,7 @@ function WatchModal({ conns, onClose, onSaved }: { conns: Conn[]; onClose: () =>
             <div className="form-group"><label htmlFor="w-schema">Schema</label><input id="w-schema" required value={f.schema_name} onChange={(e) => setF({ ...f, schema_name: e.target.value })} /></div>
             <div className="form-group"><label htmlFor="w-table">Table</label><input id="w-table" required value={f.table_name} onChange={(e) => setF({ ...f, table_name: e.target.value })} placeholder="sensor_readings" /></div>
           </div>
-          <div className="form-group"><label htmlFor="w-name">Display name (optional)</label><input id="w-name" value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} placeholder="Sensor readings" /></div>
+          <div className="form-group"><label htmlFor="w-name">Display name (optional)</label><input id="w-name" type="text" value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} placeholder="Sensor readings" /></div>
           {err && <div className="flash danger">{err}</div>}
           <div className="modal-footer">
             <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
@@ -279,7 +279,7 @@ function GroupModal({ watches, onClose, onSaved }: { watches: Watch[]; onClose: 
           </select></div>
         {pick === "__new__" && (
           <div className="form-group"><label htmlFor="g-new">Group name</label>
-            <input id="g-new" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Bharath Oncology" /></div>
+            <input id="g-new" type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Bharath Oncology" /></div>
         )}
         <div className="form-group"><label>Tables in this group</label>
           <div className="srv-box" style={{ maxHeight: 260, flexDirection: "column", flexWrap: "nowrap" }}>

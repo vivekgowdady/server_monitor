@@ -1,12 +1,11 @@
 import io
+import re
 from datetime import datetime, timedelta, timezone
 
 import pyotp
 from PIL import Image
 from sqlalchemy import text
 
-from app.api import agents as agents_api
-from app.models.agent import EnrollmentToken
 from app.models.user import User
 from tests.conftest import HDR, TOTP_SECRET
 from tests.test_auth import login
@@ -81,59 +80,46 @@ def test_avatar_upload_is_reencoded(client):
 def test_agents_admin_only(client):
     login(client, "viewer", "Viewer@123")
     assert client.get("/api/agents").status_code == 403
-    assert client.post("/api/agents/tokens", json={}, headers=HDR).status_code == 403
+    assert client.put("/api/agents/settings", json={}, headers=HDR).status_code == 403
 
 
 def test_installer_files_are_public_and_unix(client):
     sh = client.get("/api/agent/install.sh")
     assert sh.status_code == 200 and "\r\n" not in sh.text and sh.text.startswith("#!/usr/bin/env bash")
-    assert "INFRAPULSE_API_SECRET" in sh.text and "old-key" not in sh.text      # no secrets in the script
+    assert "INFRAPULSE_ACCESS_KEY" in sh.text and "old-key" not in sh.text      # no secrets in the script
     py = client.get("/api/agent/agent.py")
     assert py.status_code == 200 and "def collect_metrics" in py.text
+    pp = client.get("/api/agent/privacy")
+    assert pp.status_code == 200 and "never collects" in pp.text
 
 
-def test_enrollment_flow(client):
+def test_connection_details_use_settings_keys(client):
     login(client, "admin", "Admin@123")
-    client.put("/api/agents/settings", json={"ingest_url": "http://monitor.example.com:8000/"}, headers=HDR)
-    tok = client.post("/api/agents/tokens", json={"note": "rack 1", "max_uses": 2}, headers=HDR).json()
-    assert tok["token"].startswith("ipt_") and tok["state"] == "active"
-    client.post("/api/auth/logout", headers=HDR)
-
-    body = {"token": tok["token"], "name": "web-01", "location": "BLR", "hostname": "web-01.local", "os": "linux"}
-    r = client.post("/api/agent/enroll", json=body)                        # no session, no CSRF header
+    r = client.put("/api/agents/settings", json={"ingest_url": "http://monitor.example.com:8000/", "default_interval": 30},
+                   headers=HDR)
     assert r.status_code == 200
-    assert r.json() == {"api_url": "http://monitor.example.com:8000", "api_key": "old-key", "name": "web-01", "location": "BLR"}
-    assert client.post("/api/agent/enroll", json=body).status_code == 200
-    assert client.post("/api/agent/enroll", json=body).status_code == 401  # max_uses reached
-    bad_name = {**body, "name": "rm -rf /;"}
-    assert client.post("/api/agent/enroll", json=bad_name).status_code == 422
-
-    login(client, "admin", "Admin@123")
     d = client.get("/api/agents").json()
-    assert "token" not in d["tokens"][0] and d["tokens"][0]["state"] == "used up"
-    assert tok["token"] not in str(d)                                       # never shown again
+    assert d["ingest_url"] == "http://monitor.example.com:8000" and d["default_interval"] == 30
+    assert d["secret_key"] == "old-key"                                     # the existing Settings key
+    assert re.fullmatch(r"IPAK[A-Z0-9]{16}", d["access_key"])
+    assert client.get("/api/agents").json()["access_key"] == d["access_key"]   # stable
+    assert client.get("/api/settings").json()["agent_access_key"] == d["access_key"]
+    assert "tokens" not in d
 
 
-def test_expired_and_revoked_tokens(client, db_session):
+def test_regenerate_rotates_both_keys(client):
     login(client, "admin", "Admin@123")
-    t1 = client.post("/api/agents/tokens", json={}, headers=HDR).json()
-    t2 = client.post("/api/agents/tokens", json={}, headers=HDR).json()
-    assert client.delete(f"/api/agents/tokens/{t1['id']}", headers=HDR).status_code == 204
-    with db_session() as s:
-        s.get(EnrollmentToken, t2["id"]).expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
-        s.commit()
-    for t in (t1, t2):
-        assert client.post("/api/agent/enroll", json={"token": t["token"], "name": "x"}).status_code == 401
-    states = {t["id"]: t["state"] for t in client.get("/api/agents").json()["tokens"]}
-    assert states[t1["id"]] == "revoked" and states[t2["id"]] == "expired"
+    before = client.get("/api/agents").json()
+    k = client.post("/api/settings/agent-key/regenerate", headers=HDR).json()
+    assert k["agent_access_key"] != before["access_key"] and k["agent_api_key"] != before["secret_key"]
+    after = client.get("/api/agents").json()
+    assert (after["access_key"], after["secret_key"]) == (k["agent_access_key"], k["agent_api_key"])
 
 
-def test_enroll_rate_limited(client):
-    agents_api.enroll_limiter._hits.clear()
-    for _ in range(20):
-        client.post("/api/agent/enroll", json={"token": "ipt_guessguessguess", "name": "x"})
-    assert client.post("/api/agent/enroll", json={"token": "ipt_guessguessguess", "name": "x"}).status_code == 429
-    agents_api.enroll_limiter._hits.clear()
+def test_interval_validation(client):
+    login(client, "admin", "Admin@123")
+    assert client.put("/api/agents/settings", json={"default_interval": 7}, headers=HDR).status_code == 422
+    assert client.put("/api/agents/settings", json={"default_interval": 300}, headers=HDR).status_code == 200
 
 
 def test_ingest_url_validation(client):

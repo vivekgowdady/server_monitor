@@ -1,92 +1,91 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { CopyBox, KeyField, MiniMarkdown } from "../components/Keys";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
-type Token = { id: number; prefix: string; note: string; expires_at: string; uses: number; max_uses: number; state: string; last_used_at: string | null; token?: string };
 type Agent = { table_name: string; system_name: string; location: string; os_type: string | null; hostname: string | null;
   public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string };
-type Data = { agents: Agent[]; ingest_url: string; ingest_url_saved: string; windows_build: boolean; windows_size_mb: number | null; tokens: Token[] };
+type Data = { agents: Agent[]; ingest_url: string; ingest_url_saved: string; access_key: string; secret_key: string;
+  default_interval: number; intervals: number[]; windows_build: boolean; windows_size_mb: number | null };
 
-function CopyBox({ text, label }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  async function copy() {
-    try { await navigator.clipboard.writeText(text); }
-    catch {
-      const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
-    }
-    setDone(true); setTimeout(() => setDone(false), 1500);
-  }
-  return (
-    <div style={{ marginBottom: 12 }}>
-      {label && <label>{label}</label>}
-      <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
-        <pre className="mono" style={{ flex: 1, margin: 0, padding: "10px 12px", background: "var(--bg3)", border: "1px solid var(--border)",
-          borderRadius: 10, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{text}</pre>
-        <button type="button" className="btn btn-ghost btn-sm" style={{ height: "auto" }} onClick={copy}>{done ? "Copied" : "Copy"}</button>
-      </div>
-    </div>
-  );
-}
+export const intervalLabel = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
+const clean = (v: string) => v.trim().replace(/["'`$\\]/g, "");
+const quote = (v: string) => (/^[\w.@-]+$/.test(v) ? v : `"${v}"`);
 
 export default function Agents() {
   const [d, setD] = useState<Data | null>(null);
   const [flash, setFlash] = useState<{ kind: string; msg: string } | null>(null);
   const [os, setOs] = useState<"linux" | "windows">("linux");
-  const [fresh, setFresh] = useState<Token | null>(null);
-  const [tf, setTf] = useState({ note: "", expires_hours: 24, max_uses: 10 });
-  const [location, setLocation] = useState("");
   const [ingest, setIngest] = useState("");
+  const [defInterval, setDefInterval] = useState(10);
+  const [form, setForm] = useState({ name: "", location: "", interval: 10, withSecret: false, accept: true });
+  const [privacy, setPrivacy] = useState("");
 
-  const load = useCallback(() => api<Data>("/agents").then((x) => { setD(x); setIngest(x.ingest_url_saved); })
-    .catch((e) => setFlash({ kind: "danger", msg: e.message })), []);
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [load]);
+  const load = useCallback(() => api<Data>("/agents").then((x) => { setD(x); return x; })
+    .catch((e) => { setFlash({ kind: "danger", msg: e.message }); return null; }), []);
+  useEffect(() => {
+    load().then((x) => {
+      if (!x) return;
+      setIngest(x.ingest_url_saved); setDefInterval(x.default_interval);
+      setForm((f) => ({ ...f, interval: x.default_interval }));
+    });
+    fetch("/api/agent/privacy").then((r) => r.text()).then(setPrivacy).catch(() => setPrivacy(""));
+    const t = setInterval(load, 30000);
+    return () => clearInterval(t);
+  }, [load]);
 
-  async function createToken(e: FormEvent) {
+  async function saveSettings(e: FormEvent) {
     e.preventDefault();
-    try { setFresh(await api<Token>("/agents/tokens", { method: "POST", body: tf })); load(); }
-    catch (ex) { setFlash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not create token" }); }
-  }
-  async function saveIngest(e: FormEvent) {
-    e.preventDefault();
-    try { await api("/agents/settings", { method: "PUT", body: { ingest_url: ingest } }); setFlash({ kind: "success", msg: "Saved." }); load(); }
-    catch (ex) { setFlash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
+    try {
+      await api("/agents/settings", { method: "PUT", body: { ingest_url: ingest, default_interval: defInterval } });
+      setFlash({ kind: "success", msg: "Saved." }); setForm((f) => ({ ...f, interval: defInterval })); load();
+    } catch (ex) { setFlash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
   }
 
   const origin = window.location.origin;
-  const token = fresh?.token ?? "<INSTALL_TOKEN>";
-  const loc = location.trim() ? ` --location "${location.trim().replace(/"/g, "")}"` : "";
-  const linux = `curl -fsSL ${origin}/api/agent/install.sh | sudo bash -s -- --url ${origin} --token ${token}${loc}`;
+  const server = d?.ingest_url ?? "http://<server>:8000";
+  const access = d?.access_key ?? "<ACCESS_KEY>";
+  const secret = form.withSecret && d ? d.secret_key : "<SECRET_ACCESS_KEY>";
+  const extra = [
+    form.name.trim() && `--name ${quote(clean(form.name))}`,
+    form.location.trim() && `--location ${quote(clean(form.location))}`,
+    `--interval ${form.interval}`,
+    form.accept && "--accept-privacy",
+  ].filter(Boolean).join(" ");
+  const linux = `curl -fsSL ${origin}/api/agent/install.sh | sudo bash -s -- --url ${origin} --server ${server} --access-key ${access}`
+    + `${form.withSecret ? ` --secret-key ${secret}` : ""} ${extra}`;
   const linuxRemove = `curl -fsSL ${origin}/api/agent/install.sh | sudo bash -s -- --uninstall`;
-  const winSilent = `InfraPulseAgent.exe --enroll --url ${origin} --token ${token}${loc} --server-mode`;
+  const winSilent = `InfraPulseAgent.exe --setup --server ${server} --access-key ${access} --secret-key ${secret} --dashboard ${origin} ${extra} --server-mode`;
   const online = d?.agents.filter((a) => a.status === "online").length ?? 0;
+  const intervals = d?.intervals ?? [5, 10, 15, 30, 60, 120, 300];
 
   return (
     <>
       <div className="page-header">
         <div><h1>Agents</h1><p>Install the monitoring agent on Linux or Windows machines. Each one appears under Servers within a minute.</p></div>
-        <Link to="/settings" className="btn btn-ghost btn-sm">← Settings</Link>
+        <Link to="/settings#agentkey" className="btn btn-ghost btn-sm">← Settings</Link>
       </div>
       {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
 
       <div className="st-grid">
         <div className="st-col">
-          <div className="panel">
-            <div className="panel-head"><div><div className="panel-title">1 · Create an install token</div>
-              <div className="panel-sub">The installer swaps it for the agent key, so the key itself never appears in a command.</div></div></div>
-            <form onSubmit={createToken} className="grid-3" style={{ alignItems: "end" }}>
-              <div className="form-group" style={{ margin: 0 }}><label htmlFor="t-note">Note</label><input id="t-note" maxLength={200} value={tf.note} onChange={(e) => setTf({ ...tf, note: e.target.value })} placeholder="Hospital rollout" /></div>
-              <div className="form-group" style={{ margin: 0 }}><label htmlFor="t-h">Valid for (hours)</label><input id="t-h" type="number" min={1} max={720} value={tf.expires_hours} onChange={(e) => setTf({ ...tf, expires_hours: Number(e.target.value) })} /></div>
-              <div className="form-group" style={{ margin: 0 }}><label htmlFor="t-u">Machines</label><input id="t-u" type="number" min={1} max={1000} value={tf.max_uses} onChange={(e) => setTf({ ...tf, max_uses: Number(e.target.value) })} /></div>
-              <button type="submit" className="btn btn-primary" style={{ gridColumn: "1 / -1", justifySelf: "start" }}>Create token</button>
-            </form>
-            {fresh && (
-              <div className="flash success" style={{ marginTop: 14, display: "block" }}>
-                <b>Token created.</b> It's filled into the commands below and won't be shown again after you leave this page.
-                <CopyBox text={fresh.token!} />
-              </div>
-            )}
-          </div>
+          <form className="panel" onSubmit={saveSettings}>
+            <div className="panel-head"><div><div className="panel-title">1 · Connection details</div>
+              <div className="panel-sub">The installer asks for these. The keys are the ones in Settings → Agents.</div></div></div>
+            <div className="form-group"><label htmlFor="i-url">Server address (where agents send data)</label>
+              <input id="i-url" type="text" value={ingest} onChange={(e) => setIngest(e.target.value)} placeholder={d?.ingest_url ?? "http://monitor.example.com:8000"} />
+              <div className="field-hint">Leave blank to use this server on port 8000. Currently: <code>{d?.ingest_url}</code></div></div>
+            {d && <KeyField id="a-access" label="Access key" value={d.access_key} />}
+            {d && <KeyField id="a-secret" label="Secret access key" value={d.secret_key} secret
+                            hint={<>Keep it private. To replace both keys use <Link to="/settings#agentkey">Settings → Agents → Regenerate</Link>.</>} />}
+            <div className="form-group"><label htmlFor="i-int">Default reporting interval</label>
+              <select id="i-int" value={defInterval} onChange={(e) => setDefInterval(Number(e.target.value))}>
+                {intervals.map((v) => <option key={v} value={v}>Every {intervalLabel(v)}{v === 10 ? " (recommended)" : ""}</option>)}
+              </select>
+              <div className="field-hint">How often agents send data. Each installer can choose its own.</div></div>
+            <div className="panel-actions"><button type="submit" className="btn btn-primary">Save</button></div>
+          </form>
 
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">2 · Install</div></div>
@@ -94,14 +93,32 @@ export default function Agents() {
                 <button type="button" className={`fchip${os === "linux" ? " active" : ""}`} onClick={() => setOs("linux")}>Linux</button>
                 <button type="button" className={`fchip${os === "windows" ? " active" : ""}`} onClick={() => setOs("windows")}>Windows</button>
               </div></div>
-            <div className="form-group"><label htmlFor="a-loc">Location (optional)</label>
-              <input id="a-loc" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Vatika, BLR data centre" maxLength={60} /></div>
+            <div className="grid-3">
+              <div className="form-group"><label htmlFor="a-name">Name (optional)</label>
+                <input id="a-name" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="hostname" maxLength={60} /></div>
+              <div className="form-group"><label htmlFor="a-loc">Location (optional)</label>
+                <input id="a-loc" type="text" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="e.g. BLR data centre" maxLength={60} /></div>
+              <div className="form-group"><label htmlFor="a-int">Send data every</label>
+                <select id="a-int" value={form.interval} onChange={(e) => setForm({ ...form, interval: Number(e.target.value) })}>
+                  {intervals.map((v) => <option key={v} value={v}>{intervalLabel(v)}</option>)}
+                </select></div>
+            </div>
+            <label className="checkbox-row" style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 6 }}>
+              <input type="checkbox" checked={form.accept} onChange={(e) => setForm({ ...form, accept: e.target.checked })} />
+              Accept the privacy policy in the command (otherwise the installer shows it and asks)</label>
+            <label className="checkbox-row" style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14 }}>
+              <input type="checkbox" checked={form.withSecret} onChange={(e) => setForm({ ...form, withSecret: e.target.checked })} />
+              Put the secret access key in the command (for unattended installs)</label>
+
             {os === "linux" ? (
               <>
                 <CopyBox label="Run on the server (as a user with sudo)" text={linux} />
-                <p className="field-hint">Works on Ubuntu/Debian, RHEL/CentOS/Rocky/Alma/Fedora/Amazon Linux, SUSE, Alpine and Arch. It installs Python if needed,
-                  puts the agent in <code>/opt/infrapulse-agent</code>, and runs it as the <code>infrapulse-agent</code> service (systemd or OpenRC). The machine name
-                  is the server's hostname; add <code>--name web-01</code> to choose one. Running it again upgrades the agent.</p>
+                <p className="field-hint">
+                  {form.withSecret ? <><b>The command contains the secret key</b>: don't paste it anywhere public. </>
+                    : <>The installer asks for the <b>secret access key</b> (hidden) when it runs. </>}
+                  Works on Ubuntu/Debian, RHEL/CentOS/Rocky/Alma/Fedora/Amazon Linux, SUSE, Alpine and Arch. It checks the keys with the server first,
+                  installs Python if needed, puts the agent in <code>/opt/infrapulse-agent</code> and runs it as the <code>infrapulse-agent</code> service.
+                  Running it again changes the settings or upgrades the agent.</p>
                 <CopyBox label="Uninstall" text={linuxRemove} />
               </>
             ) : (
@@ -112,36 +129,33 @@ export default function Agents() {
                   <div className="flash warning">The Windows app hasn't been built on this server yet. Run <code>python agent/build_windows.py</code> on a Windows machine with the repo.</div>
                 )}
                 <ol style={{ margin: "14px 0 14px 18px", lineHeight: 1.8, fontSize: 14 }}>
-                  <li>Run <b>InfraPulseAgent.exe</b> on the Windows machine.</li>
-                  <li>Enter this address: <code>{origin}</code>, the install token, a computer name and location, then press <b>Connect</b>.</li>
-                  <li>It keeps running in the system tray and starts with Windows. Tick <b>Server mode</b> to run it at boot even when nobody is signed in.</li>
+                  <li>Run <b>InfraPulseAgent.exe</b>. A setup wizard opens.</li>
+                  <li><b>Privacy policy:</b> read and accept it.</li>
+                  <li><b>Connection:</b> server address <code>{server}</code>, the access key and the secret access key from above. Press <b>Test connection</b>.</li>
+                  <li><b>This computer:</b> name, location and how often to send data ({intervalLabel(form.interval)} suggested).</li>
+                  <li><b>Options:</b> start with Windows, or <b>Server mode</b> to run at boot even when nobody is signed in. Then <b>Connect and start</b>.</li>
                 </ol>
                 <CopyBox label="Or install silently (run as administrator; for scripts, GPO or RMM tools)" text={winSilent} />
+                {!form.withSecret && <p className="field-hint">Replace <code>&lt;SECRET_ACCESS_KEY&gt;</code>, or set it in the <code>INFRAPULSE_SECRET_KEY</code> environment variable and leave out <code>--secret-key</code>.</p>}
               </>
             )}
           </div>
         </div>
 
         <div className="st-col">
-          <form className="panel" onSubmit={saveIngest}>
-            <div className="panel-head"><div><div className="panel-title">Where agents send data</div>
-              <div className="panel-sub">The ingest API address agents can reach. Leave blank to use this server on port 8000.</div></div></div>
-            <div className="form-group"><label htmlFor="i-url">Ingest URL</label>
-              <input id="i-url" value={ingest} onChange={(e) => setIngest(e.target.value)} placeholder={d?.ingest_url ?? "http://monitor.example.com:8000"} /></div>
-            <p className="field-hint" style={{ marginTop: -8 }}>Currently: <code>{d?.ingest_url}</code></p>
-            <div className="panel-actions"><button type="submit" className="btn btn-primary">Save</button></div>
-          </form>
-
           <div className="panel">
-            <div className="panel-head"><div className="panel-title">Install tokens</div></div>
-            {d?.tokens.length ? d.tokens.map((t) => (
-              <div key={t.id} className="info-item" style={{ marginBottom: 6 }}>
-                <span className="dotx" style={{ background: t.state === "active" ? "var(--g-mint)" : "var(--border-strong)" }}>{t.uses}</span>
-                <div style={{ flex: 1 }}><b className="mono">{t.prefix}…</b> {t.note && <span>· {t.note}</span>}
-                  <span>{t.state} · {t.uses}/{t.max_uses} used · expires {fmtDateTime(t.expires_at)}</span></div>
-                {t.state === "active" && <button className="btn btn-danger btn-sm" onClick={() => api(`/agents/tokens/${t.id}`, { method: "DELETE" }).then(load)}>Revoke</button>}
-              </div>
-            )) : <p className="text-muted">No tokens yet.</p>}
+            <div className="panel-head"><div><div className="panel-title">Agent privacy policy</div>
+              <div className="panel-sub">Shown by both installers, which ask the person installing to accept it.</div></div>
+              <a className="btn btn-ghost btn-sm" href="/api/agent/privacy" target="_blank" rel="noreferrer">Open</a></div>
+            <div className="privacy-box">{privacy ? <MiniMarkdown text={privacy} /> : <p className="text-muted">Loading…</p>}</div>
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">How agents connect</div></div></div>
+            <div className="info-list">
+              <div className="info-item"><span className="dotx" style={{ background: "var(--g-ocean)" }}>1</span><div><b>Server address</b><span>The ingest API, usually this server on port 8000.</span></div></div>
+              <div className="info-item"><span className="dotx" style={{ background: "var(--g-violet)" }}>2</span><div><b>Access key + secret access key</b><span>Both are checked on every report. Regenerating them in Settings disconnects every agent until it is updated.</span></div></div>
+              <div className="info-item"><span className="dotx" style={{ background: "var(--g-mint)" }}>3</span><div><b>Interval</b><span>Shorter is more detailed; longer uses less network and storage.</span></div></div>
+            </div>
           </div>
         </div>
       </div>

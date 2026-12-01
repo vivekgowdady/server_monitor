@@ -3,7 +3,21 @@
 # InfraPulse agent installer for Linux (any distribution)
 #
 #   curl -fsSL https://<platform>/api/agent/install.sh | sudo bash -s -- \
-#        --url https://<platform> --token <install-token> [--name web-01] [--location BLR]
+#        --url https://<platform> --server http://<platform>:8000 \
+#        --access-key IPAK... [--name web-01] [--location BLR] [--interval 10] [--accept-privacy]
+#
+# The keys are in InfraPulse → Settings → Agents. The secret access key is asked
+# for (hidden) when the script runs, so it stays out of shell history; for
+# unattended installs pass it as INFRAPULSE_SECRET_KEY=... or --secret-key.
+#
+#   --url             InfraPulse web address (downloads the agent and the privacy policy)
+#   --server          Server address agents send data to (the ingest API, port 8000)
+#   --access-key      Access key (IPAK...)
+#   --secret-key      Secret access key (prefer the prompt or INFRAPULSE_SECRET_KEY)
+#   --name            Name shown in InfraPulse (default: this hostname)
+#   --location        Location / site (default: default)
+#   --interval        Seconds between reports: 5, 10, 15, 30, 60, 120 or 300 (default 10)
+#   --accept-privacy  Accept the agent privacy policy without being asked
 #
 # Supports apt (Debian/Ubuntu), dnf/yum (RHEL, CentOS, Rocky, Alma, Fedora,
 # Amazon Linux), zypper (SUSE), apk (Alpine) and pacman (Arch); systemd,
@@ -13,7 +27,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-URL="" TOKEN="" NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=15 UNINSTALL=0
+URL="" SERVER="" ACCESS_KEY="" SECRET_KEY="${INFRAPULSE_SECRET_KEY:-}" ACCEPT=0
+NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=10 UNINSTALL=0
 INSTALL_DIR=/opt/infrapulse-agent
 SERVICE=infrapulse-agent
 LOG_FILE=/var/log/infrapulse-agent.log
@@ -25,12 +40,15 @@ die()  { printf '\033[1;31m[InfraPulse] %s\033[0m\n' "$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --url)       URL="${2:-}"; shift 2 ;;
-    --token)     TOKEN="${2:-}"; shift 2 ;;
+    --server)    SERVER="${2:-}"; shift 2 ;;
+    --access-key) ACCESS_KEY="${2:-}"; shift 2 ;;
+    --secret-key) SECRET_KEY="${2:-}"; shift 2 ;;
+    --accept-privacy) ACCEPT=1; shift ;;
     --name)      NAME="${2:-}"; shift 2 ;;
     --location)  LOCATION="${2:-}"; shift 2 ;;
-    --interval)  INTERVAL="${2:-15}"; shift 2 ;;
+    --interval)  INTERVAL="${2:-10}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help)   sed -n '2,14p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help)   sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
 done
@@ -68,9 +86,40 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-[ -n "$URL" ] && [ -n "$TOKEN" ] || die "Missing --url or --token. Copy the full command from InfraPulse → Agents."
+[ -n "$URL" ] || die "Missing --url. Copy the full command from InfraPulse → Agents."
 URL="${URL%/}"
-case "$INTERVAL" in ''|*[!0-9]*) die "--interval must be a number of seconds" ;; esac
+if [ -z "$SERVER" ]; then         # default: the same host on port 8000
+  SERVER="$(printf '%s' "$URL" | sed -E 's#^(https?://[^/:]+).*#\1#'):8000"
+fi
+SERVER="${SERVER%/}"
+case "$SERVER" in http://*|https://*) ;; *) die "--server must start with http:// or https://" ;; esac
+case "$INTERVAL" in 5|10|15|30|60|120|300) ;; *) die "--interval must be 5, 10, 15, 30, 60, 120 or 300 seconds" ;; esac
+NAME_RE='^[A-Za-z0-9_ .@()-]{1,60}$'
+[[ "$NAME" =~ $NAME_RE ]] || die "--name: use letters, numbers, spaces and . _ - @ ( ) only"
+[[ "$LOCATION" =~ $NAME_RE ]] || die "--location: use letters, numbers, spaces and . _ - @ ( ) only"
+has_tty() { [ -r /dev/tty ] && [ -w /dev/tty ] && (: </dev/tty) 2>/dev/null; }
+
+# ── 0. Privacy policy and keys ───────────────────────────────────────────────
+if [ "$ACCEPT" != 1 ]; then
+  has_tty || die "Add --accept-privacy to accept the agent privacy policy ($URL/api/agent/privacy)."
+  printf '\n' >/dev/tty
+  curl -fsSL --max-time 30 "$URL/api/agent/privacy" >/dev/tty 2>/dev/null \
+    || printf 'Privacy policy: %s/api/agent/privacy\n' "$URL" >/dev/tty
+  printf '\nDo you accept this privacy policy and want to install the agent? [y/N] ' >/dev/tty
+  read -r answer </dev/tty || answer=""
+  case "$answer" in y|Y|yes|YES|Yes) ;; *) die "Not installed: the privacy policy was not accepted." ;; esac
+fi
+if [ -z "$ACCESS_KEY" ] && has_tty; then
+  printf 'Access key (IPAK…): ' >/dev/tty; read -r ACCESS_KEY </dev/tty || true
+fi
+if [ -z "$SECRET_KEY" ] && has_tty; then
+  printf 'Secret access key (hidden): ' >/dev/tty; read -rs SECRET_KEY </dev/tty || true; printf '\n' >/dev/tty
+fi
+ACCESS_KEY="$(printf '%s' "$ACCESS_KEY" | tr -d '[:space:]')"
+SECRET_KEY="$(printf '%s' "$SECRET_KEY" | tr -d '[:space:]')"
+[ -n "$ACCESS_KEY" ] || die "Missing the access key (--access-key). It is in InfraPulse → Settings → Agents."
+[ -n "$SECRET_KEY" ] || die "Missing the secret access key. It is in InfraPulse → Settings → Agents."
+export INFRAPULSE_ACCESS_KEY="$ACCESS_KEY" INFRAPULSE_SECRET_KEY="$SECRET_KEY"
 
 # ── 1. Python and tools ─────────────────────────────────────────────────────
 # A failing package manager (offline mirror, broken repo) is not fatal: what
@@ -98,6 +147,34 @@ has python3 || die "python3 is not installed and could not be installed. Install
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 6))' || die "Python 3.6 or newer is required."
 has curl || die "curl is required."
 
+# Check the server address and keys before changing anything on this machine.
+# (Keys go through the environment, not the command line, so `ps` can't see them.)
+log "Checking the connection to $SERVER…"
+T=""; has timeout && T="timeout 60"
+$T python3 - "$SERVER" <<'CHECK' || exit 1
+import json, os, sys, urllib.error, urllib.request
+server = sys.argv[1]
+req = urllib.request.Request(server + "/auth-check", headers={
+    "X-API-Key": os.environ["INFRAPULSE_SECRET_KEY"], "X-Access-Key": os.environ["INFRAPULSE_ACCESS_KEY"]})
+def fail(msg):
+    sys.exit("\033[1;31m[InfraPulse] " + msg + "\033[0m")
+try:
+    urllib.request.urlopen(req, timeout=20)
+except urllib.error.HTTPError as e:
+    if e.code == 401:
+        try:
+            detail = json.loads(e.read()).get("detail", "")
+        except ValueError:
+            detail = ""
+        fail("The server refused the keys (%s). Copy them again from Settings → Agents." % (detail or "invalid key"))
+    if e.code == 404:
+        fail("%s is reachable but is not the InfraPulse server address (the ingest API, usually port 8000)." % server)
+    fail("%s answered HTTP %s." % (server, e.code))
+except Exception as e:
+    fail("Cannot reach %s: %s" % (server, getattr(e, "reason", e)))
+print("\033[1;36m[InfraPulse]\033[0m Keys accepted by the server.")
+CHECK
+
 # ── 2. Agent files in their own virtual environment ─────────────────────────
 log "Installing the agent in $INSTALL_DIR…"
 stop_service
@@ -120,36 +197,22 @@ fi
 curl -fsSL --max-time 60 "$URL/api/agent/agent.py" -o "$INSTALL_DIR/agent.py.new" || die "Could not download the agent from $URL"
 mv "$INSTALL_DIR/agent.py.new" "$INSTALL_DIR/agent.py"
 
-# ── 3. Enrol: exchange the install token for this server's settings ─────────
-log "Registering with $URL…"
-INFRAPULSE_TOKEN="$TOKEN" "$PY" - "$URL" "$NAME" "$LOCATION" "$INTERVAL" "$INSTALL_DIR/.env" <<'PYEOF'
-import json, os, socket, sys
-import requests
-url, name, location, interval, env_path = sys.argv[1:6]
-try:
-    r = requests.post(f"{url}/api/agent/enroll", timeout=20, json={
-        "token": os.environ["INFRAPULSE_TOKEN"], "name": name, "location": location,
-        "hostname": socket.gethostname(), "os": "linux"})
-except requests.RequestException as e:
-    sys.exit(f"Cannot reach {url}: {e}")
-if r.status_code != 200:
-    try:
-        detail = r.json().get("detail")
-    except ValueError:
-        detail = r.text[:200]
-    sys.exit(f"Enrolment refused ({r.status_code}): {detail}")
-d = r.json()
-lines = {"INFRAPULSE_API_URL": d["api_url"], "INFRAPULSE_API_SECRET": d["api_key"],
-         "INFRAPULSE_SYSTEM_NAME": d.get("name") or name, "INFRAPULSE_LOCATION": d.get("location") or location,
-         "INFRAPULSE_INTERVAL": interval}
+# ── 3. Settings (readable by root only) ─────────────────────────────────────
+"$PY" - "$SERVER" "$NAME" "$LOCATION" "$INTERVAL" "$INSTALL_DIR/.env" <<'SETTINGS'
+import json, os, sys
+server, name, location, interval, env_path = sys.argv[1:6]
+lines = {"INFRAPULSE_API_URL": server, "INFRAPULSE_ACCESS_KEY": os.environ["INFRAPULSE_ACCESS_KEY"],
+         "INFRAPULSE_API_SECRET": os.environ["INFRAPULSE_SECRET_KEY"],
+         "INFRAPULSE_SYSTEM_NAME": name, "INFRAPULSE_LOCATION": location, "INFRAPULSE_INTERVAL": interval}
 fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     f.write("# Written by the InfraPulse installer\n")
     for k, v in lines.items():
         f.write(f"{k}={json.dumps(str(v))}\n")
-print(f"Enrolled as {lines['INFRAPULSE_SYSTEM_NAME']} @ {lines['INFRAPULSE_LOCATION']}; reporting to {d['api_url']}")
-PYEOF
+SETTINGS
 chmod 600 "$INSTALL_DIR/.env"
+unset INFRAPULSE_SECRET_KEY
+log "Configured as $NAME @ $LOCATION, reporting every ${INTERVAL}s to $SERVER"
 
 # ── 4. Run it as a service ──────────────────────────────────────────────────
 if is_systemd; then

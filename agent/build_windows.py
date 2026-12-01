@@ -29,7 +29,7 @@ def main():
         Image.open(logo).save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
         cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
                "--name", "InfraPulseAgent", "--icon", str(ico),
-               "--add-data", f"{logo};.", "--add-data", f"{ico};.",
+               "--add-data", f"{logo};.", "--add-data", f"{ico};.", "--add-data", f"{ROOT / 'agent' / 'PRIVACY.md'};.",
                "--hidden-import", "agent", "--hidden-import", "pystray._win32",
                "--paths", str(ROOT / "agent"),
                "--distpath", str(OUT), "--workpath", str(work / "build"), "--specpath", str(work),

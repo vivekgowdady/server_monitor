@@ -323,11 +323,24 @@ def init_db():
                 INSERT INTO app_settings (key, value) VALUES (%s, %s)
                 ON CONFLICT (key) DO NOTHING
             """, (AGENT_API_KEY_SETTING, seed))
+        # Access key ID agents send as X-Access-Key alongside the secret.
+        cur.execute("""
+            INSERT INTO app_settings (key, value) VALUES (%s, %s)
+            ON CONFLICT (key) DO NOTHING
+        """, (AGENT_ACCESS_KEY_SETTING, new_access_key()))
 
         log.info("✅ Webapp DB tables ready")
 
 
 AGENT_API_KEY_SETTING = "agent_api_key"
+AGENT_ACCESS_KEY_SETTING = "agent_access_key"
+
+
+def new_access_key():
+    """Access key ID: 'IPAK' + 16 upper-case letters/digits (like AWS AKIA…)."""
+    import secrets
+    import string
+    return "IPAK" + "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(16))
 
 
 def get_agent_api_key():
@@ -344,6 +357,10 @@ def regenerate_agent_api_key():
             INSERT INTO app_settings (key, value) VALUES (%s, %s)
             ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
         """, (AGENT_API_KEY_SETTING, key))
+        conn.cursor().execute("""
+            INSERT INTO app_settings (key, value) VALUES (%s, %s)
+            ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
+        """, (AGENT_ACCESS_KEY_SETTING, new_access_key()))
     return key
 
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import Icon from "../components/Icon";
+import { KeyField } from "../components/Keys";
 import { api } from "../lib/api";
 
 type Recipient = { id: number; email: string; label: string };
@@ -11,6 +12,7 @@ type SettingsOut = {
   alerts_master_enabled: boolean;
   recipients: Recipient[];
   agent_api_key: string;
+  agent_access_key: string;
 };
 
 const TABS = [["general", "General"], ["data", "Data retention"], ["email", "Email / SMTP"],
@@ -158,7 +160,7 @@ function EmailTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeof use
           </div>
           <div className="grid-2">
             <div className="form-group"><label htmlFor="st-user">SMTP username</label>
-              <input id="st-user" value={f.smtp_username} disabled={!e0.encryption_configured} onChange={(e) => set("smtp_username", e.target.value)} placeholder="you@example.com" autoComplete="off" /></div>
+              <input id="st-user" type="text" value={f.smtp_username} disabled={!e0.encryption_configured} onChange={(e) => set("smtp_username", e.target.value)} placeholder="you@example.com" autoComplete="off" /></div>
             <div className="form-group"><label htmlFor="st-pass">SMTP password</label>
               <input id="st-pass" type="password" value={f.smtp_password} disabled={!e0.encryption_configured} autoComplete="new-password"
                      onChange={(e) => set("smtp_password", e.target.value)}
@@ -200,7 +202,7 @@ function RecipientsTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeo
           <form className="rcp-add" onSubmit={(e: FormEvent) => { e.preventDefault();
             run(async () => { await api("/settings/recipients", { method: "POST", body: { email, label } }); setEmail(""); setLabel(""); }, `Added recipient ${email}.`); }}>
             <div className="form-group"><label htmlFor="rc-label">Name (optional)</label>
-              <input id="rc-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ops Team" /></div>
+              <input id="rc-label" type="text" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ops Team" /></div>
             <div className="form-group"><label htmlFor="rc-mail">Email</label>
               <input id="rc-mail" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" /></div>
             <button type="submit" className="btn btn-primary" disabled={busy}>Add</button>
@@ -237,54 +239,42 @@ function RecipientsTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeo
 }
 
 function AgentKeyTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeof useSave>[1]; busy: boolean }) {
-  const [show, setShow] = useState(false);
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    try { await navigator.clipboard.writeText(s.agent_api_key); }
-    catch {
-      const t = document.createElement("textarea"); t.value = s.agent_api_key; document.body.appendChild(t);
-      t.select(); document.execCommand("copy"); t.remove();
-    }
-    setCopied(true); setTimeout(() => setCopied(false), 1500);
-  }
   return (
     <div className="st-grid">
       <div className="st-col">
         <div className="panel" style={{ borderColor: "color-mix(in srgb,var(--accent) 45%,transparent)" }}>
           <div className="panel-head"><div><div className="panel-title">Install agents</div>
-            <div className="panel-sub">One-line install for any Linux, and a Windows app (.exe) with setup and live status.</div></div>
+            <div className="panel-sub">One-line install for any Linux, and a Windows app (.exe) with a setup wizard and live status.</div></div>
             <Link to="/agents" className="btn btn-primary btn-sm">Open Agents</Link></div>
         </div>
         <div className="panel">
-          <div className="panel-head"><div><div className="panel-title">Agent API key</div><div className="panel-sub">Every monitoring agent sends this key to the ingest API</div></div></div>
+          <div className="panel-head"><div><div className="panel-title">Agent access keys</div>
+            <div className="panel-sub">Every monitoring agent connects with this pair. Enter both in the installer.</div></div></div>
           {s.agent_api_key ? (
-            <div className="form-group">
-              <label htmlFor="ak">API key</label>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input id="ak" type={show ? "text" : "password"} readOnly value={s.agent_api_key} style={{ flex: 1, fontFamily: "var(--mono)" }} />
-                <button type="button" className="btn btn-ghost" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
-                <button type="button" className="btn btn-primary" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-              </div>
-              <div className="field-hint">Set this as <code>INFRAPULSE_API_SECRET</code> on each agent machine.</div>
-            </div>
-          ) : <div className="empty-chart" style={{ minHeight: 100 }}><b>No key yet</b>Press Regenerate to create one.</div>}
+            <>
+              <KeyField id="ak-access" label="Access key" value={s.agent_access_key} />
+              <KeyField id="ak" label="Secret access key" value={s.agent_api_key} secret
+                        hint={<>On an agent machine these are <code>INFRAPULSE_ACCESS_KEY</code> and <code>INFRAPULSE_API_SECRET</code>.</>} />
+            </>
+          ) : <div className="empty-chart" style={{ minHeight: 100 }}><b>No keys yet</b>Press Regenerate to create them.</div>}
           <div className="panel-actions">
             <button className="btn btn-danger" disabled={busy}
-                    onClick={() => confirm("Create a new key? Every agent using the current key will stop sending data until you update it.") &&
+                    onClick={() => confirm("Create new keys? Every agent using the current keys will stop sending data until you update it.") &&
                       run(() => api("/settings/agent-key/regenerate", { method: "POST" }),
-                          "New agent API key created. Update INFRAPULSE_API_SECRET on every agent; the old key stops working within 30 seconds.", "warning")}>
-              Regenerate key
+                          "New access key and secret access key created. Update every agent; the old keys stop working within 30 seconds.", "warning")}>
+              Regenerate keys
             </button>
           </div>
         </div>
       </div>
       <div className="st-col">
         <div className="panel">
-          <div className="panel-head"><div><div className="panel-title">Agent setup</div></div></div>
+          <div className="panel-head"><div><div className="panel-title">How agents connect</div></div></div>
           <div className="info-list">
-            <div className="info-item"><span className="dotx" style={{ background: "var(--g-ocean)" }}>1</span><div><b>INFRAPULSE_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
-            <div className="info-item"><span className="dotx" style={{ background: "var(--g-violet)" }}>2</span><div><b>INFRAPULSE_API_SECRET</b><span>The key on the left.</span></div></div>
-            <div className="info-item"><span className="dotx" style={{ background: "var(--g-sunset)" }}>!</span><div><b>Keep it private</b><span>Anyone with this key can send data as an agent. Regenerate it if it leaks.</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-ocean)" }}>1</span><div><b>Server address</b><span>http://&lt;this server&gt;:8000 (set it on the Agents page)</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-violet)" }}>2</span><div><b>Access key + secret access key</b><span>The pair on the left, entered in the installer.</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-mint)" }}>3</span><div><b>Interval and privacy</b><span>The installer asks how often to send data and shows the privacy policy to accept.</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-sunset)" }}>!</span><div><b>Keep the secret private</b><span>Anyone with both keys can send data as an agent. Regenerate them if they leak.</span></div></div>
           </div>
         </div>
       </div>

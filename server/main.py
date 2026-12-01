@@ -127,45 +127,60 @@ async def _read_json(request: Request) -> dict:
 
 # ── auth helper ──────────────────────────────────────────────────────────────
 _KEY_CACHE_SECS = 30
-_key_cache: dict = {"value": None, "at": 0.0}
+_key_cache: dict = {"value": None, "access": None, "at": 0.0}
 
 
-async def _current_api_key() -> str:
-    """The agent key is managed from the webapp's Settings page (app_settings
-    'agent_api_key'). Cached briefly so a rotation takes effect within
-    _KEY_CACHE_SECS without a DB hit per request. Falls back to the
-    API_SECRET env var if the setting doesn't exist yet."""
+async def _load_keys() -> None:
+    """Agent keys from the Settings page (app_settings): 'agent_api_key' (the
+    secret access key) and 'agent_access_key' (the access key ID). Cached
+    briefly so a rotation takes effect within _KEY_CACHE_SECS."""
     import time
     now = time.monotonic()
     if _key_cache["value"] is not None and now - _key_cache["at"] < _KEY_CACHE_SECS:
-        return _key_cache["value"]
-    value = None
+        return
+    rows = {}
     try:
         async with pool.acquire() as conn:
-            value = await conn.fetchval(
-                "SELECT value FROM app_settings WHERE key='agent_api_key'")
+            rows = {r["key"]: r["value"] for r in await conn.fetch(
+                "SELECT key, value FROM app_settings WHERE key IN ('agent_api_key', 'agent_access_key')")}
     except Exception as e:  # pool not open / app_settings not created yet
-        log.debug("agent_api_key lookup failed: %s", e)
-    if not value:
-        return API_SECRET or ""
-    _key_cache.update(value=value, at=now)
-    return value
+        log.debug("agent key lookup failed: %s", e)
+    if rows.get("agent_api_key"):
+        _key_cache.update(value=rows["agent_api_key"], access=rows.get("agent_access_key"), at=now)
+    else:
+        _key_cache.update(value=None, access=None, at=0.0)
+
+
+async def _current_api_key() -> str:
+    """The secret access key (Settings), or API_SECRET before one exists."""
+    await _load_keys()
+    return _key_cache["value"] or API_SECRET or ""
+
+
+async def _current_access_key() -> str | None:
+    await _load_keys()
+    return _key_cache["access"]
 
 
 def _key_matches(given: str, key: str | None) -> bool:
     return bool(key) and hmac.compare_digest(given.encode(), key.encode())
 
 
-async def _check_auth(x_api_key: str):
-    # Accept the key from Settings (app_settings) AND the API_SECRET this
-    # container was started with. Agents installed before the Settings key
-    # existed send API_SECRET; if the webapp seeded a different key (it is not
-    # given API_SECRET in docker-compose) they must keep working. To retire
-    # API_SECRET fully, change it in .env as well as regenerating in Settings.
+async def _check_auth(x_api_key: str, x_access_key: str | None = None):
+    # Secret access key: the key from Settings (app_settings) or the API_SECRET
+    # this container was started with (agents installed before the Settings key
+    # existed send API_SECRET). To retire API_SECRET fully, change it in .env
+    # as well as regenerating in Settings.
     given = x_api_key or ""
     db_key = await _current_api_key()
     if not (_key_matches(given, db_key) or _key_matches(given, API_SECRET)):
-        raise HTTPException(401, "Invalid API key")
+        raise HTTPException(401, "Invalid secret access key")
+    # Access key: agents set up with an access key must send the right one.
+    # Agents installed before access keys existed send none and still work.
+    if x_access_key:
+        access = await _current_access_key()
+        if access and not _key_matches(x_access_key.strip(), access):
+            raise HTTPException(401, "Invalid access key")
 
 
 async def _ensure_known_table(table_name: str):
@@ -188,10 +203,17 @@ async def health():
     return {"status": "ok", "time": datetime.now(timezone.utc).isoformat()}
 
 
+@app.get("/auth-check")
+async def auth_check(x_api_key: str = Header(""), x_access_key: str | None = Header(None)):
+    """Used by the installers' "Test connection": are these keys accepted?"""
+    await _check_auth(x_api_key, x_access_key)
+    return {"ok": True}
+
+
 @app.get("/machines")
-async def list_machines(x_api_key: str = Header(...)):
+async def list_machines(x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
     """Return all registered machines with their current status."""
-    await _check_auth(x_api_key)
+    await _check_auth(x_api_key, x_access_key)
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT system_name, location, table_name, os_type, hostname,
@@ -203,9 +225,9 @@ async def list_machines(x_api_key: str = Header(...)):
 
 
 @app.get("/machines/{table_name}/status")
-async def machine_status(table_name: str, x_api_key: str = Header(...)):
+async def machine_status(table_name: str, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
     """Return the latest metrics snapshot for a specific machine."""
-    await _check_auth(x_api_key)
+    await _check_auth(x_api_key, x_access_key)
     await _ensure_known_table(table_name)
 
     async with pool.acquire() as conn:
@@ -226,8 +248,8 @@ async def machine_status(table_name: str, x_api_key: str = Header(...)):
 
 
 @app.post("/register")
-async def register(request: Request, x_api_key: str = Header(...)):
-    await _check_auth(x_api_key)
+async def register(request: Request, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    await _check_auth(x_api_key, x_access_key)
 
     data = await _read_json(request)
     system_name = data.get("system_name")
@@ -312,8 +334,8 @@ async def register(request: Request, x_api_key: str = Header(...)):
 
 
 @app.post("/metrics")
-async def metrics(request: Request, x_api_key: str = Header(...)):
-    await _check_auth(x_api_key)
+async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    await _check_auth(x_api_key, x_access_key)
 
     data = await _read_json(request)
     table_name = data.get("table_name")

@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
-import EChart, { token } from "../components/EChart";
+import EChart, { paint, token } from "../components/EChart";
 import { api, ApiError } from "../lib/api";
 import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
 
@@ -104,7 +104,7 @@ function Gauge({ value, max, color }: { value: number | null; max: number; color
       series: [{ type: "gauge", startAngle: 180, endAngle: 0, min: 0, max, radius: "172%", center: ["50%", "94%"], silent: true,
         pointer: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
         detail: { show: false }, title: { show: false },
-        progress: { show: true, width: 14, roundCap: true, itemStyle: { color: token(color) } },
+        progress: { show: true, width: 14, roundCap: true, itemStyle: { color: paint(color) } },
         axisLine: { roundCap: true, lineStyle: { width: 14, color: [[1, token("--chart-track")]] } },
         data: [{ value: Math.max(0, Math.min(value ?? 0, max)) }] }],
     })} />
@@ -115,7 +115,7 @@ function Ring({ value, color, size = 84 }: { value: number | null; color: string
   return (
     <EChart height={size} deps={[value, color]} build={() => ({
       series: [{ type: "pie", radius: ["72%", "96%"], silent: true, label: { show: false },
-        data: [{ value: Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: token(color) } },
+        data: [{ value: Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: paint(color) } },
                { value: 100 - Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: token("--chart-track") } }] }],
     })} />
   );
@@ -211,7 +211,7 @@ function GaugeCard({ table, metric, title, unit, max, now, nowSub, subs, thr, gl
         <div className="an-body">
           <div className="an-live">
             <div className="an-gauge">
-              <Gauge value={now} max={max} color={L ? L.color : "--chart-track"} />
+              <Gauge value={now} max={max} color={metric === "temp" ? "g:heat" : color} />
               <div className="an-gauge-center"><div className="an-now">{now == null ? "—" : `${now.toFixed(metric === "temp" ? 0 : 1)}${unit}`}</div>
                 <div className="an-now-sub">{nowSub ?? ""}</div></div>
             </div>
@@ -260,7 +260,7 @@ function DiskCard({ table, disks, live, thr, global }: { table: string; disks: D
         <div className="an-body">
           <div className="an-live">
             <div className="an-gauge">
-              <Gauge value={d?.percent ?? null} max={100} color={L ? L.color : "--chart-track"} />
+              <Gauge value={d?.percent ?? null} max={100} color="g:sunset" />
               <div className="an-gauge-center"><div className="an-now">{pct(d?.percent)}</div><div className="an-now-sub">{d?.mountpoint ?? ""}</div></div>
             </div>
             <Pill L={L} />
@@ -303,7 +303,8 @@ function DiskCard({ table, disks, live, thr, global }: { table: string; disks: D
                   return (
                     <tr key={x.mountpoint} onClick={() => setMount(x.mountpoint)} style={{ cursor: "pointer" }}>
                       <td className="mono">{x.mountpoint}</td><td>{x.fstype}</td><td>{gb(x.total_gb)}</td><td>{gb(x.used_gb)}</td><td>{gb(x.free_gb)}</td>
-                      <td><div className="an-part-bar"><i style={{ width: `${Math.min(x.percent ?? 0, 100)}%`, background: `var(${lv.color})` }} /></div>{pct(x.percent, 0)}</td>
+                      <td><div className="an-part-bar"><div><i style={{ width: `${Math.min(x.percent ?? 0, 100)}%`, background: "var(--g-sunset)" }} /></div>
+                        <b style={{ color: `var(${lv.color})` }}>{pct(x.percent, 1)}</b></div></td>
                     </tr>);
                 })}</tbody>
               </table>
@@ -344,8 +345,8 @@ function NetCard({ table, live, global }: { table: string; live: Live | null; gl
               { label: "Received", value: total(h.a_total) }, { label: "Sent", value: total(h.b_total) },
             ] : []} />
             <Trend hist={h} err={c.err} empty="No network data in this range." fmt={fmtKbs}
-                   s={[series(h, "a", "Download", "--series-1"), series(h, "b", "Upload", "--series-3")]}
-                   legend={[["Download", "--series-1"], ["Upload", "--series-3"]]} />
+                   s={[series(h, "a", "Download", "g:ocean"), series(h, "b", "Upload", "g:sunset")]}
+                   legend={[["Download", "--g-ocean-a"], ["Upload", "--g-sunset-a"]]} />
           </div>
         </div>
       </div>
@@ -384,7 +385,7 @@ function CoresCard({ table, cores, thr, global }: { table: string; cores: number
                   xAxis: { type: "category", data: cores.map((_, i) => `C${i}`), axisLabel: { color: token("--chart-text"), fontSize: 10 }, axisTick: { show: false },
                     axisLine: { lineStyle: { color: token("--chart-grid") } } },
                   yAxis: { type: "value", max: 100, axisLabel: { color: token("--chart-text") }, splitLine: { lineStyle: { color: token("--chart-grid") } } },
-                  series: [{ type: "bar", barMaxWidth: 26, data: cores.map((v) => ({ value: v, itemStyle: { color: token(levelOf("core", v, thr).color), borderRadius: [4, 4, 0, 0] } })) }],
+                  series: [{ type: "bar", barMaxWidth: 26, data: cores.map((v) => ({ value: v, itemStyle: { color: paint("g:ocean", "v"), borderRadius: [4, 4, 0, 0] } })) }],
                 })} />
               </div>
               <Zones metric="core" unit="%" thr={thr} />
@@ -529,7 +530,7 @@ function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
                 <span className="gpu-card-title-txt">{type.toUpperCase()} GPU {gi + 1}</span>
               </div>
               <div className="gpu-card-name">{String(g.name ?? `GPU ${gi + 1}`).split("\n")[0]}</div>
-              <div className="gpu-ring-wrap"><Ring value={load} color={accent} size={140} />
+              <div className="gpu-ring-wrap"><Ring value={load} color={intel ? "g:ocean" : "g:violet"} size={140} />
                 <div className="gpu-ring-val"><span className="num">{load.toFixed(0)}%</span><span className="lbl">GPU Load</span></div></div>
               {intelTop ? (
                 <div className="gpu-intel-grid">
@@ -778,7 +779,7 @@ export default function ServerDetail() {
         <GaugeCard table={table} metric="ram" title="RAM Usage" unit="%" max={100} now={live?.ram_percent ?? null} thr={thr} global={global} color="g:violet"
                    nowSub={live?.ram_total_gb ? `of ${live.ram_total_gb.toFixed(1)} GB` : ""}
                    subs={[["Used", gb(live?.ram_used_gb)], ["Free", live?.ram_total_gb != null && live.ram_used_gb != null ? gb(live.ram_total_gb - live.ram_used_gb) : "—"], ["Total", gb(live?.ram_total_gb)]]} />
-        <GaugeCard table={table} metric="swap" title="Swap Usage" unit="%" max={100} now={live?.swap_total_gb ? live.swap_percent : null} thr={thr} global={global} color="g:pink"
+        <GaugeCard table={table} metric="swap" title="Swap Usage" unit="%" max={100} now={live?.swap_total_gb ? live.swap_percent : null} thr={thr} global={global} color="g:mint"
                    nowSub={live?.swap_total_gb ? `of ${live.swap_total_gb.toFixed(1)} GB` : "no swap"}
                    subs={[["Used", gb(live?.swap_used_gb)], ["Free", live?.swap_total_gb != null && live.swap_used_gb != null ? gb(live.swap_total_gb - live.swap_used_gb) : "—"], ["Total", gb(live?.swap_total_gb)]]} />
         <GaugeCard table={table} metric="temp" title="CPU Temperature" unit="°C" max={110} now={live?.cpu_temp || null} thr={thr} global={global} color="g:sunset"
@@ -795,11 +796,11 @@ export default function ServerDetail() {
         <div className="dash-card">
           <div className="dash-card-header"><span className="dash-card-title">System Overview</span></div>
           <div className="rings-row">
-            {([["CPU", live?.cpu_percent, "--g-ocean-a"], ["RAM", live?.ram_percent, "--g-violet-a"], ["Swap", live?.swap_total_gb ? live.swap_percent : 0, "--g-mint-a"],
-               ...(primary ? [[`Disk ${primary.mountpoint}`, primary.percent, "--g-sunset-a"]] : [])] as [string, number | null | undefined, string][]).map(([l, v, c]) => (
+            {([["CPU", live?.cpu_percent, "g:ocean"], ["RAM", live?.ram_percent, "g:violet"], ["Swap", live?.swap_total_gb ? live.swap_percent : 0, "g:mint"],
+               ...(primary ? [[`Disk ${primary.mountpoint}`, primary.percent, "g:sunset"]] : [])] as [string, number | null | undefined, string][]).map(([l, v, c]) => (
               <div key={l} className="ring-item">
                 <div style={{ height: 84, width: 84, position: "relative" }}><Ring value={v ?? 0} color={c} /><div className="ring-val">{(v ?? 0).toFixed(0)}%</div></div>
-                <div className="ring-lbl"><i className="key" style={{ background: `var(${c})` }} />{l}</div>
+                <div className="ring-lbl"><i className="key" style={{ background: `var(--g-${c.slice(2)})` }} />{l}</div>
               </div>
             ))}
           </div>
@@ -820,7 +821,7 @@ export default function ServerDetail() {
           <div className="donut-row">
             <div style={{ height: 120, width: 120, position: "relative", flexShrink: 0 }}>
               <EChart height={120} deps={[procCounts]} build={() => ({ series: [{ type: "pie", radius: ["66%", "92%"], silent: true, label: { show: false },
-                data: Object.entries(procCounts).map(([k, v]) => ({ value: v, itemStyle: { color: token(PROC_COLORS[k] ?? "--text-muted") } })) }] })} />
+                data: Object.entries(procCounts).map(([k, v]) => ({ value: v, itemStyle: { color: PROC_COLORS[k] ? paint(PROC_COLORS[k].replace(/^--g-(\w+)-a$/, "g:$1")) : token("--text-muted") } })) }] })} />
               <div className="donut-center">{procs.length}</div>
             </div>
             <div className="donut-legend">

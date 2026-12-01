@@ -11,6 +11,18 @@ export function token(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/** A colour for ECharts: a token ("--series-1") or a named gradient ("g:ocean" →
+ *  --g-ocean-a [→ --g-ocean-m] → --g-ocean-b), drawn left → right (or bottom → top for bars) like the old charts. */
+export function paint(color: string, dir: "h" | "v" = "h"): string | echarts.graphic.LinearGradient {
+  if (!color.startsWith("g:")) return token(color) || color;
+  const n = color.slice(2);
+  const a = token(`--g-${n}-a`), m = token(`--g-${n}-m`), b = token(`--g-${n}-b`);
+  const stops = m ? [{ offset: 0, color: a }, { offset: 0.5, color: m }, { offset: 1, color: b }]
+                  : [{ offset: 0, color: a }, { offset: 1, color: b }];
+  return dir === "v" ? new echarts.graphic.LinearGradient(0, 1, 0, 0, stops)    // bars: bottom → top
+                     : new echarts.graphic.LinearGradient(0, 0, 1, 0, stops);
+}
+
 function useTheme(): string {
   const [t, setT] = useState(() => document.documentElement.getAttribute("data-theme") ?? "");
   useEffect(() => {

@@ -11,6 +11,7 @@ export type User = {
   is_admin: boolean;
   totp_enabled: boolean;
   totp_required: boolean;
+  avatar_ver: number;
   permissions: Permissions;
 };
 

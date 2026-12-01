@@ -1,104 +1,171 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import EChart, { token } from "../components/EChart";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { fmtAgo } from "../lib/format";
-import type { Incident, Summary } from "../lib/incidents";
+import { SEVERITIES, type Incident } from "../lib/incidents";
 import { SevBadge, StatusBadge } from "./Incidents";
 
-type Overview = { servers_total: number; servers_online: number; servers_offline: number };
+type Srv = { table_name: string; name: string; location: string; status: string; last_seen: string | null; os_type: string | null;
+  cpu: number | null; ram: number | null; disk: number | null; peak?: number | null; reasons?: string[] };
+type Home = {
+  servers: { total: number; online: number; offline: number; limits: Record<string, number>;
+    avg: { cpu: number | null; ram: number | null; disk: number | null }; attention: Srv[]; busiest: Srv[]; recent: Srv[] } | null;
+  dvr: { total: number; online: number; offline: number; hospitals: number } | null;
+  dbmon: { total: number; live: number; stopped: number; paused: number; rows_per_min: number } | null;
+  incidents: { days: string[]; trend: Record<string, number[]>; active: number; by_severity: Record<string, number> };
+};
 
-function Kpi({ label, value, sub, tone, icon, pct }: {
-  label: string; value: string; sub: string; tone: string; icon: string; pct?: number;
+const SEV_COLOR: Record<string, string> = { critical: "--red", high: "--orange", medium: "--yellow", low: "--accent", info: "--text-muted" };
+
+function Kpi({ label, value, sub, tone, icon, pct, to }: {
+  label: string; value: React.ReactNode; sub?: string; tone: string; icon: string; pct?: number | null; to?: string;
 }) {
-  return (
-    <div className={`kpi ${tone}`}>
-      <div className="kpi-top">
-        <span className="kpi-label">{label}</span>
-        <span className="kpi-icon"><Icon name={icon} /></span>
-      </div>
+  const body = (
+    <>
+      <div className="kpi-top"><span className="kpi-label">{label}</span><span className="kpi-icon"><Icon name={icon} /></span></div>
       <div className="kpi-value">{value}</div>
-      <div className="kpi-sub">{sub}</div>
-      {pct !== undefined && <div className="kpi-bar"><i style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} /></div>}
+      {sub && <div className="kpi-sub">{sub}</div>}
+      {pct != null && <div className="kpi-bar"><i style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }} /></div>}
+    </>
+  );
+  return to ? <Link to={to} className={`kpi ${tone}`}>{body}</Link> : <div className={`kpi ${tone}`}>{body}</div>;
+}
+
+function Meter({ v, limit, grad }: { v: number | null; limit: number; grad: string }) {
+  if (v == null) return <span className="text-muted">—</span>;
+  return (
+    <div className="meter" style={{ minWidth: 90 }}>
+      <div className="meter-top"><span /><b className={v >= limit ? "hot" : ""}>{v.toFixed(0)}%</b></div>
+      <div className="meter-bar"><i style={{ width: `${Math.min(v, 100)}%`, background: `var(${grad})` }} /></div>
     </div>
   );
 }
 
 export default function OverviewPage() {
   const { user } = useAuth();
-  const [data, setData] = useState<Overview | null>(null);
-  const [error, setError] = useState("");
-  const [sum, setSum] = useState<Summary | null>(null);
+  const [d, setD] = useState<Home | null>(null);
   const [active, setActive] = useState<Incident[]>([]);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      api<Overview>("/overview")
-        .then((d) => { if (alive) { setData(d); setError(""); } })
-        .catch((e) => { if (alive) setError(e.message); });
-    const loadIncidents = () => Promise.all([api<Summary>("/incidents/summary"), api<{ items: Incident[] }>("/incidents?status=active&limit=5")])
-      .then(([s, l]) => { if (alive) { setSum(s); setActive(l.items); } }).catch(() => undefined);
-    load(); loadIncidents();
-    const t = setInterval(() => { load(); loadIncidents(); }, 15000);
+    const load = () => Promise.all([api<Home>("/home"), api<{ items: Incident[] }>("/incidents?status=active&limit=6")])
+      .then(([h, l]) => { if (alive) { setD(h); setActive(l.items); setError(""); } })
+      .catch((e) => { if (alive) setError(e.message); });
+    load();
+    const t = setInterval(load, 15000);
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  const total = data?.servers_total ?? 0;
-  const onlinePct = total ? (100 * (data?.servers_online ?? 0)) / total : 0;
+  const s = d?.servers;
+  const inc = d?.incidents;
+  const urgent = inc ? (inc.by_severity.critical ?? 0) + (inc.by_severity.high ?? 0) : 0;
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
 
   return (
     <>
       <div className="page-header">
-        <div>
-          <h1>Dashboard</h1>
-          <p>Welcome back, {user?.username}. Live infrastructure status, refreshed every 15 seconds.</p>
-        </div>
+        <div><h1>{greet}, {user?.username}</h1><p>Your infrastructure at a glance. Refreshes every 15 seconds.</p></div>
+        {inc && (inc.active === 0
+          ? <span className="status-pill on">All clear</span>
+          : <Link to="/incidents" className="status-pill off" style={{ textDecoration: "none" }}>{inc.active} active incident{inc.active === 1 ? "" : "s"}</Link>)}
       </div>
-
       {error && <div className="flash-messages"><div className="flash danger">{error}</div></div>}
 
       <div className="kpi-grid">
-        <Kpi label="Servers" value={data ? String(total) : "–"} sub="Registered agents" tone="k-ocean" icon="servers" />
-        <Kpi label="Online" value={data ? String(data.servers_online) : "–"} sub={`${onlinePct.toFixed(0)}% reporting`}
-             tone="k-mint" icon="home" pct={onlinePct} />
-        <Kpi label="Offline" value={data ? String(data.servers_offline) : "–"} sub="Not reporting"
-             tone={data && data.servers_offline > 0 ? "k-red" : "k-violet"} icon="incident" />
-        <Kpi label="Active incidents" value={sum ? String(sum.open + sum.acknowledged) : "–"}
-             sub={sum ? `${sum.open} not acknowledged` : ""} tone={sum && sum.open > 0 ? "k-red" : "k-mint"} icon="bell" />
-        <Kpi label="Critical + high" value={sum ? String(sum.by_severity.critical + sum.by_severity.high) : "–"}
-             sub="need attention first" tone="k-sunset" icon="incident" />
-        <Kpi label="Resolved (24h)" value={sum ? String(sum.resolved_24h) : "–"} sub="closed in the last day" tone="k-ocean" icon="home" />
+        {s && <Kpi label="Servers online" value={<>{s.online}<small>/ {s.total}</small></>} tone="k-mint" icon="servers"
+                   pct={s.total ? (s.online / s.total) * 100 : 0} to="/servers" />}
+        {s && <Kpi label="Servers offline" value={s.offline} sub="not reporting" tone={s.offline ? "k-red" : "k-violet"} icon="incident" to="/servers" />}
+        <Kpi label="Active incidents" value={inc?.active ?? "–"} sub={`${urgent} critical or high`} tone={urgent ? "k-red" : "k-ocean"} icon="bell" to="/incidents" />
+        {d?.dvr && <Kpi label="DVRs online" value={<>{d.dvr.online}<small>/ {d.dvr.total}</small></>}
+                        sub={d.dvr.offline ? `${d.dvr.offline} offline` : `${d.dvr.hospitals} hospital${d.dvr.hospitals === 1 ? "" : "s"}`}
+                        tone={d.dvr.offline ? "k-sunset" : "k-mint"} icon="home" to="/dvr" />}
+        {d?.dbmon && <Kpi label="DB feeds live" value={<>{d.dbmon.live}<small>/ {d.dbmon.total}</small></>}
+                          sub={d.dbmon.stopped ? `${d.dbmon.stopped} stopped` : `${d.dbmon.rows_per_min.toLocaleString()} rows/min`}
+                          tone={d.dbmon.stopped ? "k-red" : "k-violet"} icon="database" to="/databases" />}
+        {s && <Kpi label="Fleet CPU / RAM" value={<>{s.avg.cpu?.toFixed(0) ?? "–"}<small>% / {s.avg.ram?.toFixed(0) ?? "–"}%</small></>}
+                   sub={`disk avg ${s.avg.disk?.toFixed(0) ?? "–"}%`} tone="k-ocean" icon="reports" pct={s.avg.cpu} />}
       </div>
 
-      <div className="panel">
-        <div className="panel-head">
-          <div>
-            <div className="panel-title">Active incidents</div>
-            <div className="panel-sub">Most urgent first</div>
-          </div>
-          <Link to="/incidents" className="btn btn-ghost btn-sm">All incidents</Link>
+      <div className="ov-grid">
+        <div className="panel">
+          <div className="panel-head"><div><div className="panel-title">Incidents, last 14 days</div><div className="panel-sub">Opened per day by severity</div></div>
+            <Link to="/incidents" className="btn btn-ghost btn-sm">Incidents</Link></div>
+          {inc && <EChart height={220} deps={[inc]} build={() => ({
+            grid: { left: 4, right: 8, top: 28, bottom: 4, containLabel: true },
+            legend: { top: 0, right: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, textStyle: { color: token("--chart-text") } },
+            tooltip: { trigger: "axis", backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text") } },
+            xAxis: { type: "category", data: inc.days.map((x) => new Date(x).toLocaleDateString(undefined, { day: "numeric", month: "short" })),
+                     axisLabel: { color: token("--chart-text") }, axisLine: { lineStyle: { color: token("--chart-grid") } }, axisTick: { show: false } },
+            yAxis: { type: "value", minInterval: 1, axisLabel: { color: token("--chart-text") }, splitLine: { lineStyle: { color: token("--chart-grid") } } },
+            series: SEVERITIES.filter((sv) => inc.trend[sv]?.some((n) => n > 0)).map((sv) => ({
+              name: sv, type: "bar", stack: "s", barMaxWidth: 22, data: inc.trend[sv], itemStyle: { color: token(SEV_COLOR[sv]), borderRadius: 2 } })),
+          })} />}
         </div>
-        {active.length === 0 ? (
-          <div className="empty-chart" style={{ minHeight: 120 }}><b>All clear</b>No active incidents right now.</div>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <tbody>
-                {active.map((i) => (
-                  <tr key={i.id}>
-                    <td style={{ width: 110 }}><SevBadge s={i.severity} /></td>
-                    <td><Link to={`/incidents/${i.id}`} style={{ fontWeight: 600, textDecoration: "none" }}>{i.title}</Link></td>
-                    <td style={{ width: 130 }}><StatusBadge s={i.status} /></td>
-                    <td className="hide-mobile text-muted" style={{ width: 120 }}>{fmtAgo(i.opened_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="panel">
+          <div className="panel-head"><div><div className="panel-title">Fleet status</div><div className="panel-sub">Servers right now</div></div></div>
+          {s && (s.total ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+              <div className="donut-box" style={{ width: 160, height: 160 }}>
+                <EChart height={160} deps={[s.online, s.offline]} build={() => ({
+                  series: [{ type: "pie", radius: ["68%", "90%"], label: { show: false }, silent: true,
+                    data: [{ value: s.online, itemStyle: { color: token("--green") } }, { value: s.offline, itemStyle: { color: token("--red") } }] }],
+                })} />
+                <div className="donut-mid"><b>{Math.round((s.online / s.total) * 100)}%</b><span>online</span></div>
+              </div>
+              <div className="info-list" style={{ flex: 1 }}>
+                <div className="info-item"><span className="dotx" style={{ background: "var(--g-mint)" }}>{s.online}</span><div><b>Online</b><span>reporting normally</span></div></div>
+                <div className="info-item"><span className="dotx" style={{ background: "linear-gradient(135deg,#ff8a8a,#e5484d)" }}>{s.offline}</span><div><b>Offline</b><span>not reporting</span></div></div>
+              </div>
+            </div>
+          ) : <div className="empty-chart"><b>No servers yet</b><Link to="/agents">Install an agent</Link></div>)}
+        </div>
+      </div>
+
+      <div className="sd-grid">
+        <div className="panel">
+          <div className="panel-head"><div><div className="panel-title">Active incidents</div><div className="panel-sub">Most urgent first</div></div>
+            <Link to="/incidents" className="btn btn-ghost btn-sm">All</Link></div>
+          {active.length === 0 ? <div className="empty-chart" style={{ minHeight: 120 }}><b>All clear</b>No active incidents.</div> : (
+            <div className="table-wrap"><table><tbody>{active.map((i) => (
+              <tr key={i.id}><td style={{ width: 100 }}><SevBadge s={i.severity} /></td>
+                <td><Link to={`/incidents/${i.id}`} style={{ fontWeight: 600, textDecoration: "none" }}>{i.title}</Link>
+                  <div className="text-muted" style={{ fontSize: 12 }}>{fmtAgo(i.opened_at)}</div></td>
+                <td style={{ width: 120 }}><StatusBadge s={i.status} /></td></tr>))}</tbody></table></div>
+          )}
+        </div>
+        {s && (
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Needs attention</div><div className="panel-sub">Offline or over the alert limits</div></div></div>
+            {s.attention.length === 0 ? <div className="empty-chart" style={{ minHeight: 120 }}><b>Nothing to worry about</b>Every server is online and within limits.</div> : (
+              <div className="table-wrap"><table><tbody>{s.attention.map((a) => (
+                <tr key={a.table_name}><td><Link to={`/servers/${a.table_name}`} style={{ fontWeight: 600, textDecoration: "none" }}>{a.name}</Link>
+                  <div className="text-muted" style={{ fontSize: 12 }}>{a.location}</div></td>
+                  <td style={{ textAlign: "right" }}>{a.reasons?.map((r) => <span key={r} className={`badge ${r === "offline" ? "badge-offline" : "badge-warning"}`} style={{ marginLeft: 4 }}>{r}</span>)}</td></tr>))}</tbody></table></div>
+            )}
           </div>
         )}
       </div>
+
+      {s && s.busiest.length > 0 && (
+        <div className="panel">
+          <div className="panel-head"><div><div className="panel-title">Busiest servers</div><div className="panel-sub">Highest CPU, memory or disk right now</div></div>
+            <Link to="/servers" className="btn btn-ghost btn-sm">All servers</Link></div>
+          <div className="table-wrap"><table>
+            <thead><tr><th>Server</th><th>CPU</th><th>Memory</th><th className="hide-mobile">Fullest disk</th><th className="hide-mobile">Last seen</th></tr></thead>
+            <tbody>{s.busiest.map((b) => (
+              <tr key={b.table_name}><td><Link to={`/servers/${b.table_name}`} style={{ fontWeight: 600, textDecoration: "none" }}>{b.name}</Link>
+                <div className="text-muted" style={{ fontSize: 12 }}>{b.location}{b.os_type ? ` · ${b.os_type}` : ""}</div></td>
+                <td><Meter v={b.cpu} limit={s.limits.cpu} grad="--g-ocean" /></td><td><Meter v={b.ram} limit={s.limits.ram} grad="--g-violet" /></td>
+                <td className="hide-mobile"><Meter v={b.disk} limit={s.limits.disk} grad="--g-sunset" /></td>
+                <td className="hide-mobile text-muted">{fmtAgo(b.last_seen)}</td></tr>))}</tbody>
+          </table></div>
+        </div>
+      )}
     </>
   );
 }

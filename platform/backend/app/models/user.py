@@ -34,6 +34,7 @@ class User(Base):
     # Admin-set: user must set up 2FA before using the app
     totp_required: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    avatar_ver: Mapped[int] = mapped_column(Integer, default=0)
 
     @property
     def is_admin(self) -> bool:

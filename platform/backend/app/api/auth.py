@@ -48,6 +48,7 @@ class UserOut(BaseModel):
     is_admin: bool
     totp_enabled: bool
     totp_required: bool
+    avatar_ver: int = 0
     permissions: dict[str, bool]
 
     @classmethod
@@ -55,7 +56,7 @@ class UserOut(BaseModel):
         return cls(
             id=u.id, username=u.username, email=u.email, role=u.role,
             is_admin=u.is_admin, totp_enabled=bool(u.totp_enabled),
-            totp_required=bool(u.totp_required),
+            totp_required=bool(u.totp_required), avatar_ver=u.avatar_ver or 0,
             permissions={
                 "servers": u.is_admin or u.can_view_servers,
                 "alerts": u.is_admin or u.can_view_alerts,

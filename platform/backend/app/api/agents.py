@@ -15,6 +15,8 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/agent.py         the agent itself
   GET  /api/agent/windows          InfraPulseAgent.exe, when built
   GET  /api/agent/privacy          the agent privacy policy (Markdown)
+  GET  /api/agent/connect-info     the server address, so an installer given the
+                                   dashboard address can find where to send data
 """
 import re
 from pathlib import Path
@@ -128,6 +130,12 @@ def agent_source():
 @router.get("/agent/privacy", response_class=PlainTextResponse)
 def privacy_policy():
     return PlainTextResponse(PRIVACY.read_text(encoding="utf-8").replace("\r\n", "\n"), media_type="text/markdown")
+
+
+@router.get("/agent/connect-info")
+def connect_info(request: Request, db: Session = Depends(get_db)):
+    # Not secret: just the address agents send to (no keys).
+    return {"server": ingest_url(db, request), "default_interval": default_interval(db)}
 
 
 @router.get("/agent/windows")

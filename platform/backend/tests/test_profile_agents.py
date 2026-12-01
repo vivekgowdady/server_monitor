@@ -91,6 +91,8 @@ def test_installer_files_are_public_and_unix(client):
     assert py.status_code == 200 and "def collect_metrics" in py.text
     pp = client.get("/api/agent/privacy")
     assert pp.status_code == 200 and "never collects" in pp.text
+    ci = client.get("/api/agent/connect-info").json()                      # public, no keys
+    assert ci == {"server": "http://testserver:8000", "default_interval": 10}
 
 
 def test_connection_details_use_settings_keys(client):

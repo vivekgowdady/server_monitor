@@ -56,10 +56,6 @@ PRIVACY_FILE = RES / "PRIVACY.md" if FROZEN else Path(__file__).resolve().parent
 INTERVALS = (5, 10, 15, 30, 60, 120, 300)          # seconds between reports
 NAME_RE = re.compile(r"^[\w .@()-]{1,60}$")
 
-# brand colours (same tokens as the web app)
-C = {"bg": "#0a1020", "card": "#101a2e", "card2": "#17233b", "border": "#1f2c45", "text": "#e7eef8",
-     "muted": "#93a4bf", "accent": "#38b0f8", "green": "#34d399", "red": "#f87171", "yellow": "#fbbf24"}
-
 if sys.stdout is None or sys.stderr is None:          # windowed exe has no console
     sys.stdout = sys.stderr = open(os.devnull, "w")
 
@@ -121,31 +117,48 @@ def normalize_url(url: str) -> str:
     return url
 
 
-def test_connection(server: str, access_key: str, secret_key: str) -> str:
-    """Ask the server whether it accepts these keys. Returns the cleaned address; raises RuntimeError."""
-    server = normalize_url(server)
+def _keys_accepted(url: str, access_key: str, secret_key: str) -> bool:
+    """True: the ingest API at url accepts the keys. False: url isn't the ingest API.
+    Raises RuntimeError when it is the ingest API but refuses the keys."""
+    r = requests.get(f"{url}/auth-check", timeout=15,
+                     headers={"X-API-Key": secret_key.strip(), "X-Access-Key": access_key.strip()})
     try:
-        r = requests.get(f"{server}/auth-check", timeout=15,
-                         headers={"X-API-Key": secret_key.strip(), "X-Access-Key": access_key.strip()})
+        body = r.json()
+    except ValueError:
+        return False                          # a web page (e.g. the dashboard), not the API
+    if r.status_code == 401 and isinstance(body, dict) and "detail" in body:
+        raise RuntimeError(f"The server refused the keys ({body['detail']}). Copy them again from "
+                           "InfraPulse → Settings → Agents.")
+    return r.status_code == 200 and isinstance(body, dict) and body.get("ok") is True
+
+
+def test_connection(address: str, access_key: str, secret_key: str) -> dict:
+    """Check the address and keys. The address may be the server address (where agents
+    send data) or the dashboard address; returns {"server": ..., "dashboard": ...}."""
+    url = normalize_url(address)
+    try:
+        if _keys_accepted(url, access_key, secret_key):
+            return {"server": url, "dashboard": ""}
+        # Maybe the dashboard: ask it where agents send data.
+        try:
+            server = normalize_url(requests.get(f"{url}/api/agent/connect-info", timeout=10).json().get("server") or "")
+        except (ValueError, AttributeError):
+            server = ""
     except requests.exceptions.ConnectionError:
-        raise RuntimeError(f"Can't reach {server}. Check the address and that this computer can reach it.") from None
+        raise RuntimeError(f"Can't reach {url}. Check the address and that this computer can reach it.") from None
     except requests.exceptions.Timeout:
-        raise RuntimeError(f"{server} didn't answer in time.") from None
+        raise RuntimeError(f"{url} didn't answer in time.") from None
     except requests.RequestException as e:
         raise RuntimeError(f"Can't use that address: {str(e)[:160]}") from None
-    if r.status_code == 401:
+    if server and server != url:
         try:
-            detail = r.json().get("detail") or "invalid key"
-        except ValueError:
-            detail = "invalid key"
-        raise RuntimeError(f"The server refused the keys ({detail}). Copy them again from "
-                           "InfraPulse → Settings → Agents.")
-    if r.status_code == 404:
-        raise RuntimeError(f"{server} answered, but it isn't the InfraPulse server address "
-                           "(the address agents send data to, usually port 8000).")
-    if r.status_code != 200:
-        raise RuntimeError(f"{server} answered HTTP {r.status_code}.")
-    return server
+            if _keys_accepted(server, access_key, secret_key):
+                return {"server": server, "dashboard": url}
+        except requests.RequestException:
+            raise RuntimeError(f"{url} is the InfraPulse dashboard. It says agents send data to {server}, "
+                               "but that can't be reached. Is the ingest API running (port 8000)?") from None
+    raise RuntimeError(f"{url} isn't an InfraPulse server address. Enter the address agents send data to "
+                       "(usually port 8000, e.g. http://monitor.local:8000) or the dashboard address.")
 
 
 def _protect(path: Path) -> None:
@@ -250,6 +263,9 @@ class Sender(threading.Thread):
 
     @staticmethod
     def _explain(r) -> str:
+        if r.status_code == 404 and r.url.rstrip("/").endswith("/register"):
+            return (f"{r.url.rsplit('/', 1)[0]} isn't the InfraPulse server address (404). "
+                    "Open Settings and check the server address.")
         if r.status_code == 401:
             try:
                 detail = r.json().get("detail") or "invalid key"
@@ -416,227 +432,267 @@ def uninstall(ask_admin=True) -> list[str]:
     return done
 
 
-# ── the app window ───────────────────────────────────────────────────────────
+# ── the app window (native Windows look) ─────────────────────────────────────
 
-PAD = 16            # one spacing scale for the whole window
-GAP = 8
-FONT = "Segoe UI"
+PAD = 12
+GREY, GREEN, AMBER, RED = "#5f5f5f", "#107c10", "#9d5d00", "#c42b1c"
+STEPS = (("Welcome to InfraPulse Agent setup", "This wizard connects this computer to your InfraPulse server."),
+         ("Privacy policy", "Please read the following before continuing."),
+         ("Connect to the server", "Enter the server address and the keys from InfraPulse → Settings → Agents."),
+         ("This computer", "Choose how this computer appears in InfraPulse and how often it reports."),
+         ("Options", "Choose when the agent runs. You can change these later in Settings."),
+         ("Ready to connect", "Check the settings, then click Connect."))
+
+
+class Grid:
+    """Label / field rows, like a Windows dialog."""
+
+    def __init__(self, parent):
+        self.p, self.r = parent, 0
+        parent.columnconfigure(1, weight=1)
+
+    def entry(self, label, value="", show=""):
+        ttk.Label(self.p, text=label).grid(row=self.r, column=0, sticky="w", padx=(0, PAD), pady=3)
+        e = ttk.Entry(self.p, show=show, width=44)
+        e.insert(0, value)
+        e.grid(row=self.r, column=1, sticky="ew", pady=3)
+        self.r += 1
+        return e
+
+    def combo(self, label, values, index):
+        ttk.Label(self.p, text=label).grid(row=self.r, column=0, sticky="w", padx=(0, PAD), pady=3)
+        c = ttk.Combobox(self.p, values=values, state="readonly", width=26)
+        c.current(index)
+        c.grid(row=self.r, column=1, sticky="w", pady=3)
+        self.r += 1
+        return c
+
+    def note(self, text):
+        ttk.Label(self.p, text=text, foreground=GREY).grid(row=self.r, column=1, sticky="w", pady=(0, 4))
+        self.r += 1
+
+    def widget(self, w, **kw):
+        w.grid(row=self.r, column=1, sticky="w", **{"pady": 3, **kw})
+        self.r += 1
+        return w
+
+    def value(self, label, text):
+        ttk.Label(self.p, text=label).grid(row=self.r, column=0, sticky="w", padx=(0, PAD), pady=2)
+        v = ttk.Label(self.p, text=text)
+        v.grid(row=self.r, column=1, sticky="w", pady=2)
+        self.r += 1
+        return v
+
+
+INTERVAL_LABELS = [interval_label(v) + (" (recommended)" if v == 10 else "") for v in INTERVALS]
 
 
 class App:
     def __init__(self, start_minimized: bool):
         self.root = tk.Tk()
         self.root.title(APP)
-        self.root.geometry("600x660")
-        self.root.minsize(560, 560)
-        self.root.configure(bg=C["bg"])
         try:
             self.root.iconbitmap(str(ICON))
         except tk.TclError:
             pass
-        self._style()
+        style = ttk.Style(self.root)
+        if "vista" in style.theme_names():
+            style.theme_use("vista")
+        style.configure("Title.TLabel", font=("Segoe UI", 12))
         self.cfg = load_config()
         self.sender: Sender | None = None
         self.tray = None
-        self.body = tk.Frame(self.root, bg=C["bg"])
-        self.body.pack(fill="both", expand=True)
+        self.frame = None
+        self.v: dict = {}
+        self._log_mtime = 0.0
+        try:
+            self._logo = tk.PhotoImage(file=str(RES / "logo.png")).subsample(6, 6)
+        except tk.TclError:
+            self._logo = None
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
         if self.cfg:
             self.show_main()
             self.start_sending()
         else:
-            self.show_setup()
+            self.show_wizard()
         self._tray()
         if start_minimized and self.cfg:
             self.root.withdraw()
         self.root.after(1000, self.refresh)
 
-    # ── building blocks ──
-    def _style(self):
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(".", background=C["bg"], foreground=C["text"], font=(FONT, 10))
-        s.configure("TEntry", fieldbackground=C["card2"], foreground=C["text"], bordercolor=C["border"],
-                    lightcolor=C["border"], darkcolor=C["border"], insertcolor=C["text"], padding=8)
-        s.map("TEntry", bordercolor=[("focus", C["accent"])], lightcolor=[("focus", C["accent"])])
-        for name, bg, fg, active in (("Accent", C["accent"], "#03223a", "#5cc0fa"),
-                                     ("Ghost", C["card2"], C["text"], C["border"]),
-                                     ("Danger", C["card2"], C["red"], "#3a1d26")):
-            s.configure(f"{name}.TButton", background=bg, foreground=fg, borderwidth=0, focusthickness=0,
-                        padding=(16, 8), font=(f"{FONT} Semibold", 10))
-            s.map(f"{name}.TButton", background=[("active", active), ("disabled", C["card2"])],
-                  foreground=[("disabled", C["muted"])])
-        s.configure("TCombobox", fieldbackground=C["card2"], background=C["card2"], foreground=C["text"],
-                    arrowcolor=C["text"], bordercolor=C["border"], lightcolor=C["border"], darkcolor=C["border"], padding=6)
-        s.map("TCombobox", fieldbackground=[("readonly", C["card2"])], foreground=[("readonly", C["text"])],
-              selectbackground=[("readonly", C["card2"])], selectforeground=[("readonly", C["text"])],
-              bordercolor=[("focus", C["accent"])])
-        self.root.option_add("*TCombobox*Listbox.background", C["card2"])
-        self.root.option_add("*TCombobox*Listbox.foreground", C["text"])
-        self.root.option_add("*TCombobox*Listbox.selectBackground", C["accent"])
-        self.root.option_add("*TCombobox*Listbox.font", (FONT, 10))
-        s.configure("Vertical.TScrollbar", background=C["card2"], troughcolor=C["card"], bordercolor=C["card"],
-                    arrowcolor=C["muted"], lightcolor=C["card2"], darkcolor=C["card2"])
-        s.configure("Card.TCheckbutton", background=C["card"], foreground=C["text"], font=(FONT, 10),
-                    indicatorbackground=C["card2"], indicatorforeground=C["accent"], focuscolor=C["card"])
-        s.map("Card.TCheckbutton", background=[("active", C["card"])], indicatorbackground=[("selected", C["card2"])])
+    def _size(self, w, h):
+        """Window size in 96-dpi pixels, scaled for this screen."""
+        k = self.root.winfo_fpixels("1i") / 96
+        self.root.minsize(int(w * k * 0.9), int(h * k * 0.85))
+        self.root.geometry(f"{int(w * k)}x{int(h * k)}")
 
-    def _clear(self):
-        for w in self.body.winfo_children():
-            w.destroy()
+    def _swap(self):
+        if self.frame is not None:
+            self.frame.destroy()
+        self.v = {}
+        self.root.unbind("<Return>")
+        self.frame = ttk.Frame(self.root)
+        self.frame.pack(fill="both", expand=True)
+        return self.frame
 
-    def _card(self, parent, title=None, row=None, pady=(0, GAP + 4)):
-        """A bordered card with an optional section title; returns its inner frame."""
-        outer = tk.Frame(parent, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        outer.grid(row=row, column=0, sticky="ew", pady=pady) if row is not None else outer.pack(fill="x", pady=pady)
-        inner = tk.Frame(outer, bg=C["card"])
-        inner.pack(fill="both", expand=True, padx=PAD, pady=(12, PAD - 2))
-        if title:
-            tk.Label(inner, text=title.upper(), fg=C["muted"], bg=C["card"],
-                     font=(f"{FONT} Semibold", 8)).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, GAP))
-        return inner
+    def _bg(self, fn, done):
+        """Run fn on a worker thread; call done(result, error) on the UI thread."""
+        out: dict = {}
 
-    def _header(self, right=None):
-        bar = tk.Frame(self.body, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        bar.pack(fill="x")
-        row = tk.Frame(bar, bg=C["card"])
-        row.pack(fill="x", padx=PAD, pady=12)
-        try:
-            self._logo = tk.PhotoImage(file=str(RES / "logo.png")).subsample(6, 6)
-            tk.Label(row, image=self._logo, bg=C["card"]).pack(side="left", padx=(0, 12))
-        except tk.TclError:
-            pass
-        name = tk.Frame(row, bg=C["card"])
-        name.pack(side="left")
-        line = tk.Frame(name, bg=C["card"])
-        line.pack(anchor="w")
-        for text, font, fg in (("Infra", (f"{FONT} Black", 15), C["text"]), ("Pulse", (f"{FONT} Black", 15), C["accent"]),
-                               ("  Agent", (FONT, 13), C["muted"])):
-            tk.Label(line, text=text, font=font, fg=fg, bg=C["card"], padx=0, pady=0, bd=0,
-                     highlightthickness=0).pack(side="left", anchor="s")
-        tk.Label(name, text=f"Version {VERSION}", fg=C["muted"], bg=C["card"], font=(FONT, 8)).pack(anchor="w")
-        if right:
-            right(row)
+        def work():
+            try:
+                out["ok"] = fn()
+            except Exception as e:  # reported in the window
+                out["err"] = str(e)
 
-    def _content(self):
-        f = tk.Frame(self.body, bg=C["bg"])
-        f.pack(fill="both", expand=True, padx=PAD, pady=PAD)
-        f.columnconfigure(0, weight=1)
+        def poll():
+            if not out:
+                self.root.after(100, poll)
+            else:
+                done(out.get("ok"), out.get("err"))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(100, poll)
+
+    # ── shared field groups (wizard pages and the Settings tab) ──
+    def _connection_fields(self, g: Grid, vals: dict) -> dict:
+        f = {"server": g.entry("Server address:", vals.get("server", ""))}
+        g.note("Where agents send data (port 8000). The dashboard address also works.")
+        f["access"] = g.entry("Access key:", vals.get("access", ""))
+        f["secret"] = g.entry("Secret access key:", vals.get("secret", ""), show="•")
+        show = tk.BooleanVar(value=False)
+        g.widget(ttk.Checkbutton(g.p, text="Show secret access key", variable=show,
+                                 command=lambda: f["secret"].config(show="" if show.get() else "•")))
         return f
 
-    # ── setup wizard ──
-    STEPS = ("Welcome", "Privacy", "Connection", "This computer", "Options", "Finish")
+    def _computer_fields(self, g: Grid, vals: dict) -> dict:
+        iv = vals.get("interval", 10)
+        return {"name": g.entry("Computer name:", vals.get("name", socket.gethostname())),
+                "location": g.entry("Location:", vals.get("location", "default")),
+                "interval": g.combo("Send data every:", INTERVAL_LABELS, INTERVALS.index(iv if iv in INTERVALS else 10))}
 
-    def show_setup(self):
-        cfg = self.cfg or {}
-        self.wiz = {"accepted": bool(cfg.get("privacy_accepted")), "server": cfg.get("api_url", ""),
-                    "access": cfg.get("access_key", ""), "secret": cfg.get("api_key", ""),
-                    "dashboard": cfg.get("platform_url", ""), "name": cfg.get("name") or socket.gethostname(),
-                    "location": cfg.get("location", "default"), "interval": int(cfg.get("interval") or 10),
-                    "autostart": autostart_enabled() if self.cfg else True,
-                    "server_mode": server_mode_enabled() if self.cfg else False, "tested": None}
-        if self.wiz["interval"] not in INTERVALS:
-            self.wiz["interval"] = 10
-        self._step(0)
+    @staticmethod
+    def _read(fields: dict) -> dict:
+        out = {}
+        for k, w in fields.items():
+            if isinstance(w, ttk.Combobox):
+                out[k] = INTERVALS[w.current()]
+            elif isinstance(w, tk.BooleanVar):
+                out[k] = w.get()
+            else:
+                out[k] = w.get().strip()
+        return out
 
-    def _step(self, i):
+    @staticmethod
+    def _check_computer(v: dict) -> str | None:
+        for label, key in (("Computer name", "name"), ("Location", "location")):
+            if not NAME_RE.match(v.get(key) or ""):
+                return f"{label}: use letters, numbers, spaces and . _ - @ ( ) only (up to 60)."
+        return None
+
+    def _apply(self, v: dict) -> None:
+        """Save settings and (re)start reporting with them."""
+        self.cfg = configure(v["server"], v["access"], v["secret"], v["name"], v["location"] or "default",
+                             v["interval"], v.get("dashboard", ""))
+        self.stop_sending()
+        if FROZEN:                                           # from source, never touch this user's start-up
+            try:
+                set_autostart(v["autostart"])
+            except OSError as e:
+                log.warning("Couldn't change Start with Windows: %s", e)
+        if v["server_mode"] or server_mode_enabled():
+            # (re)installing restarts the boot task so it uses the new settings
+            if not run_elevated("--install-server-mode" if v["server_mode"] else "--remove-server-mode"):
+                messagebox.showwarning(APP, "Administrator permission is needed to change server mode. "
+                                            "The agent runs in this app instead.", parent=self.root)
+        if not server_mode_enabled():
+            self.start_sending()
+
+    # ── first-run wizard ──
+    def show_wizard(self):
+        self.wiz = {"accepted": False, "server": "", "access": "", "secret": "", "dashboard": "",
+                    "name": socket.gethostname(), "location": "default", "interval": 10,
+                    "autostart": True, "server_mode": False, "tested": None}
+        self._size(560, 440)
+        self._wstep(0)
+
+    def _wstep(self, i):
+        f = self._swap()
         self.step, self._collect = i, None
-        last = len(self.STEPS) - 1
-        self._clear()
-        self._header()
-        foot = tk.Frame(self.body, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        foot.pack(fill="x", side="bottom")
-        row = tk.Frame(foot, bg=C["card"])
-        row.pack(fill="x", padx=PAD, pady=10)
-        self.nav = []
-        if i > 0:
-            b = ttk.Button(row, text="Back", style="Ghost.TButton", command=lambda: self._go(i - 1))
-            b.pack(side="left")
-            self.nav.append(b)
-        if self.cfg:
-            ttk.Button(row, text="Cancel", style="Ghost.TButton", command=self.show_main).pack(
-                side="left", padx=(GAP if i > 0 else 0, 0))
-        nxt = ttk.Button(row, text="Connect and start" if i == last else "Next", style="Accent.TButton", command=self._next)
-        nxt.pack(side="right")
-        self.nav.append(nxt)
-        tk.Label(row, text=f"Step {i + 1} of {last + 1}", fg=C["muted"], bg=C["card"], font=(FONT, 9)).pack(side="right", padx=PAD)
+        last = len(STEPS) - 1
+        title, sub = STEPS[i]
+        banner = tk.Frame(f, bg="white")
+        banner.pack(fill="x")
+        inner = tk.Frame(banner, bg="white")
+        inner.pack(fill="x", padx=PAD + 4, pady=10)
+        if self._logo:
+            tk.Label(inner, image=self._logo, bg="white").pack(side="right")
+        tk.Label(inner, text=title, bg="white", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        tk.Label(inner, text=sub, bg="white").pack(anchor="w", padx=(14, 0), pady=(2, 0))
+        ttk.Separator(f).pack(fill="x")
 
-        content = self._content()
-        bar = tk.Frame(content, bg=C["bg"])
-        bar.grid(row=0, column=0, sticky="ew", pady=(0, PAD))
-        for j, name in enumerate(self.STEPS):
-            bar.columnconfigure(j, weight=1, uniform="step")
-            tk.Frame(bar, bg=C["accent"] if j <= i else C["border"], height=3).grid(
-                row=0, column=j, sticky="ew", padx=(0 if j == 0 else 3, 0))
-            tk.Label(bar, text=name, fg=C["text"] if j == i else C["muted"], bg=C["bg"],
-                     font=(f"{FONT} Semibold" if j == i else FONT, 8)).grid(row=1, column=j, sticky="w", pady=(4, 0))
-        self.msg = tk.Label(content, text="", fg=C["red"], bg=C["bg"], wraplength=540, justify="left", anchor="w")
-        self.msg.grid(row=9, column=0, sticky="ew", pady=(GAP, 0))
-        (self._w_welcome, self._w_privacy, self._w_connection, self._w_computer, self._w_options, self._w_finish)[i](content)
+        bottom = ttk.Frame(f, padding=(PAD, 10, PAD, PAD))
+        bottom.pack(side="bottom", fill="x")
+        ttk.Separator(f).pack(side="bottom", fill="x")
+        ttk.Button(bottom, text="Cancel", command=self._wcancel).pack(side="right")
+        self.next_btn = ttk.Button(bottom, text="Connect" if i == last else "Next >", command=self._wnext, default="active")
+        self.next_btn.pack(side="right", padx=(0, 8))
+        self.back_btn = ttk.Button(bottom, text="< Back", command=lambda: self._wgo(i - 1))
+        self.back_btn.pack(side="right")
+        if i == 0:
+            self.back_btn.state(["disabled"])
+        ttk.Label(bottom, text=f"Step {i + 1} of {last + 1}", foreground=GREY).pack(side="left")
 
-    def _go(self, i):
+        body = ttk.Frame(f, padding=(PAD * 2, PAD, PAD * 2, 0))
+        body.pack(fill="both", expand=True)
+        self.msg = ttk.Label(body, text="", wraplength=500, foreground=RED)
+        self.msg.pack(side="bottom", anchor="w", pady=(0, 6))
+        (self._p_welcome, self._p_privacy, self._p_connection, self._p_computer, self._p_options, self._p_finish)[i](body)
+        self.root.bind("<Return>", lambda e: self._wnext())
+
+    def _wgo(self, i):
         if self._collect:
             self._collect(quiet=True)
-        self._step(i)
+        self._wstep(i)
 
-    def _next(self):
+    def _wnext(self):
+        if "disabled" in self.next_btn.state():
+            return
         err = self._collect() if self._collect else None
         if err == "wait":
             return
         if err:
-            self.msg.config(text=err, fg=C["red"])
+            self.msg.config(text=err, foreground=RED)
             return
-        if self.step == len(self.STEPS) - 1:
-            self._finish()
+        if self.step == len(STEPS) - 1:
+            self._wfinish()
         else:
-            self._step(self.step + 1)
+            self._wstep(self.step + 1)
 
-    def _title(self, parent, title, sub):
-        tk.Label(parent, text=title, font=(f"{FONT} Semibold", 14), fg=C["text"], bg=C["bg"]).grid(row=1, column=0, sticky="w")
-        tk.Label(parent, text=sub, fg=C["muted"], bg=C["bg"], wraplength=550, justify="left").grid(
-            row=2, column=0, sticky="w", pady=(2, PAD - 4))
+    def _wcancel(self):
+        if messagebox.askyesno(APP, "Cancel setup? The agent won't be connected.", parent=self.root):
+            self.quit()
 
-    def _field(self, card, r, label, value, hint="", show=""):
-        tk.Label(card, text=label, fg=C["text"], bg=C["card"], font=(f"{FONT} Semibold", 9)).grid(
-            row=r, column=0, columnspan=2, sticky="w", pady=(0 if r <= 1 else 10, 4))
-        e = ttk.Entry(card, show=show)
-        e.insert(0, value)
-        e.grid(row=r + 1, column=0, sticky="ew")
-        if hint:
-            tk.Label(card, text=hint, fg=C["muted"], bg=C["card"], font=(FONT, 8)).grid(
-                row=r + 2, column=0, columnspan=2, sticky="w", pady=(3, 0))
-        return e
+    def _p_welcome(self, body):
+        for text, pad in (("InfraPulse Agent sends this computer's health (CPU, memory, disks, network and "
+                           "running programs) to your organisation's InfraPulse server, so your IT team can "
+                           "watch it and get alerts.", 0),
+                          ("You will need:", 12),
+                          ("•  The server address (ask your IT team), e.g. http://monitor.local:8000", 4),
+                          ("•  The Access key and Secret access key from InfraPulse → Settings → Agents", 2),
+                          ("Click Next to continue.", 16)):
+            ttk.Label(body, text=text, wraplength=500, justify="left").pack(anchor="w", pady=(pad, 0))
 
-    def _w_welcome(self, content):
-        self._title(content, "Connect this computer to InfraPulse",
-                    "This app sends this computer's health (CPU, memory, disks, network, running programs) "
-                    "to your InfraPulse server so your IT team can watch it and get alerts.")
-        card = self._card(content, "You will need", row=3)
-        for k, (head, text) in enumerate((
-            ("Server address", "Where agents send data, e.g. http://monitor.local:8000"),
-            ("Access key and Secret access key", "From InfraPulse → Settings → Agents (ask your admin)"),
-            ("How often to report", "Every 10 seconds suits most computers"),
-        )):
-            tk.Label(card, text="•  " + head, fg=C["text"], bg=C["card"], font=(f"{FONT} Semibold", 10)).grid(
-                row=1 + k * 2, column=0, sticky="w", pady=(0 if k == 0 else 8, 0))
-            tk.Label(card, text=text, fg=C["muted"], bg=C["card"]).grid(row=2 + k * 2, column=0, sticky="w", padx=(18, 0))
-
-    def _w_privacy(self, content):
-        self._title(content, "Privacy policy", "Please read what the agent collects and where it goes.")
-        content.rowconfigure(3, weight=1)
-        outer = tk.Frame(content, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        outer.grid(row=3, column=0, sticky="nsew")
-        outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(0, weight=1)
-        t = tk.Text(outer, bg=C["card"], fg=C["text"], relief="flat", wrap="word", font=(FONT, 9), padx=PAD, pady=12,
-                    borderwidth=0, highlightthickness=0, height=10, spacing1=1, spacing3=2)
-        sb = ttk.Scrollbar(outer, orient="vertical", command=t.yview, style="Vertical.TScrollbar")
+    def _p_privacy(self, body):
+        box = ttk.Frame(body)
+        box.pack(fill="both", expand=True)
+        t = tk.Text(box, wrap="word", height=12, relief="solid", borderwidth=1, font=("Segoe UI", 9), padx=8, pady=6)
+        sb = ttk.Scrollbar(box, orient="vertical", command=t.yview)
         t.configure(yscrollcommand=sb.set)
-        t.grid(row=0, column=0, sticky="nsew")
-        sb.grid(row=0, column=1, sticky="ns")
-        t.tag_configure("h1", font=(f"{FONT} Semibold", 12), spacing3=6)
-        t.tag_configure("h2", font=(f"{FONT} Semibold", 10), foreground=C["accent"], spacing1=10, spacing3=3)
-        t.tag_configure("li", lmargin1=6, lmargin2=20)
+        sb.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_configure("h1", font=("Segoe UI", 11, "bold"), spacing3=4)
+        t.tag_configure("h2", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=2)
+        t.tag_configure("li", lmargin1=4, lmargin2=18)
         for line in privacy_text().splitlines():
             plain = re.sub(r"\*\*|`", "", line)
             if plain.startswith("# "):
@@ -651,282 +707,278 @@ class App:
             else:
                 t.insert("end", plain + "\n")
         t.config(state="disabled")
-        var = tk.BooleanVar(value=self.wiz["accepted"])
-        chk = tk.Frame(content, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        chk.grid(row=4, column=0, sticky="ew", pady=(GAP, 0))
-        ttk.Checkbutton(chk, text="I have read and accept the privacy policy", variable=var,
-                        style="Card.TCheckbutton").pack(anchor="w", padx=PAD - 4, pady=8)
+        choice = tk.StringVar(value="yes" if self.wiz["accepted"] else "no")
+        ttk.Radiobutton(body, text="I accept the privacy policy", variable=choice, value="yes").pack(anchor="w", pady=(8, 0))
+        ttk.Radiobutton(body, text="I do not accept the privacy policy", variable=choice, value="no").pack(anchor="w")
+
+        def sync(*_):
+            self.wiz["accepted"] = choice.get() == "yes"
+            self.next_btn.state(["!disabled"] if self.wiz["accepted"] else ["disabled"])
+        choice.trace_add("write", sync)
+        sync()
+
+    def _p_connection(self, body):
+        form = ttk.Frame(body)
+        form.pack(fill="x")
+        g = Grid(form)
+        fields = self._connection_fields(g, self.wiz)
+        test_btn = g.widget(ttk.Button(form, text="Test connection"), pady=(8, 0))
+
+        def vals():
+            return fields["server"].get().strip(), fields["access"].get().strip(), fields["secret"].get().strip()
+
+        def run_test(then_next=False):
+            v = vals()
+            if not all(v):
+                self.msg.config(text="Server address, access key and secret access key are all needed.", foreground=RED)
+                return
+            for b in (self.next_btn, self.back_btn, test_btn):
+                b.state(["disabled"])
+            self.msg.config(text="Testing the connection…", foreground=GREY)
+
+            def done(res, err):
+                if not test_btn.winfo_exists():
+                    return
+                for b in (self.next_btn, self.back_btn, test_btn):
+                    b.state(["!disabled"])
+                if err:
+                    self.msg.config(text=err, foreground=RED)
+                    return
+                self.wiz.update(server=res["server"], access=v[1], secret=v[2], tested=(res["server"], v[1], v[2]))
+                if res["dashboard"]:
+                    self.wiz["dashboard"] = res["dashboard"]
+                fields["server"].delete(0, "end")
+                fields["server"].insert(0, res["server"])
+                if then_next:
+                    self._wstep(self.step + 1)
+                else:
+                    self.msg.config(text=f"Connected. {res['server']} accepted the keys.", foreground=GREEN)
+            self._bg(lambda: test_connection(*v), done)
 
         def collect(quiet=False):
-            self.wiz["accepted"] = var.get()
-            if not var.get() and not quiet:
-                return "Please accept the privacy policy to continue."
-        self._collect = collect
-
-    def _w_connection(self, content):
-        self._title(content, "Connection",
-                    "Enter the server address and the two keys from InfraPulse → Settings → Agents.")
-        card = self._card(content, row=3)
-        card.columnconfigure(0, weight=1)
-        server = self._field(card, 1, "Server address", self.wiz["server"], "Where agents send data, e.g. http://monitor.local:8000")
-        access = self._field(card, 4, "Access key (starts with IPAK)", self.wiz["access"])
-        secret = self._field(card, 7, "Secret access key", self.wiz["secret"], show="•")
-        show = tk.BooleanVar(value=False)
-        ttk.Checkbutton(card, text="Show", variable=show, style="Card.TCheckbutton",
-                        command=lambda: secret.config(show="" if show.get() else "•")).grid(row=8, column=1, padx=(GAP, 0))
-        test_btn = ttk.Button(card, text="Test connection", style="Ghost.TButton")
-        test_btn.grid(row=10, column=0, sticky="w", pady=(PAD, 0))
-
-        def values():
-            return server.get().strip(), access.get().strip(), secret.get().strip()
-
-        def collect(quiet=False):
-            self.wiz.update(server=server.get().strip(), access=access.get().strip(), secret=secret.get().strip())
-            if quiet:
+            v = vals()
+            if self.wiz["tested"] and v[0] in (self.wiz["tested"][0],) and v[1:] == self.wiz["tested"][1:]:
                 return None
-            if not all(values()):
-                return "Server address, access key and secret access key are all needed."
-            if self.wiz["tested"] == (normalize_url(values()[0]),) + values()[1:]:
+            self.wiz.update(server=v[0], access=v[1], secret=v[2], tested=None)
+            if quiet:
                 return None
             run_test(then_next=True)
             return "wait"
-
-        def run_test(then_next=False):
-            vals = values()
-            if not all(vals):
-                self.msg.config(text="Server address, access key and secret access key are all needed.", fg=C["red"])
-                return
-            for b in (*self.nav, test_btn):
-                b.state(["disabled"])
-            self.msg.config(text="Testing the connection…", fg=C["muted"])
-            result: dict = {}
-
-            def work():                       # network only; never touches tkinter
-                try:
-                    result["url"] = test_connection(*vals)
-                except Exception as e:  # shown in the window
-                    result["error"] = str(e)
-
-            def poll():                       # main thread
-                if not result:
-                    self.root.after(100, poll)
-                    return
-                if not test_btn.winfo_exists():
-                    return
-                for b in (*self.nav, test_btn):
-                    b.state(["!disabled"])
-                if "error" in result:
-                    self.msg.config(text=result["error"], fg=C["red"])
-                    return
-                url = result["url"]
-                self.wiz.update(server=url, tested=(url, vals[1], vals[2]))
-                server.delete(0, "end")
-                server.insert(0, url)
-                if then_next:
-                    self._step(self.step + 1)
-                else:
-                    self.msg.config(text=f"✔ Connected: {url} accepted the keys.", fg=C["green"])
-            threading.Thread(target=work, daemon=True).start()
-            self.root.after(100, poll)
         test_btn.configure(command=run_test)
         self._collect = collect
-        (server if not self.wiz["server"] else access if not self.wiz["access"] else secret).focus_set()
+        fields["server" if not self.wiz["server"] else "access" if not self.wiz["access"] else "secret"].focus_set()
 
-    def _w_computer(self, content):
-        self._title(content, "This computer", "How it appears in InfraPulse, and how often it reports.")
-        card = self._card(content, row=3)
-        card.columnconfigure(0, weight=1)
-        name = self._field(card, 1, "Computer name", self.wiz["name"], "How it appears on the dashboard")
-        loc = self._field(card, 4, "Location", self.wiz["location"], "Site, branch or room")
-        tk.Label(card, text="Send data every", fg=C["text"], bg=C["card"], font=(f"{FONT} Semibold", 9)).grid(
-            row=7, column=0, sticky="w", pady=(10, 4))
-        labels = [interval_label(v) + ("  (recommended)" if v == 10 else "") for v in INTERVALS]
-        combo = ttk.Combobox(card, values=labels, state="readonly", font=(FONT, 10), width=28)
-        combo.current(INTERVALS.index(self.wiz["interval"]))
-        combo.grid(row=8, column=0, sticky="w")
-        tk.Label(card, text="Shorter is more detailed; longer uses less network and storage.", fg=C["muted"],
-                 bg=C["card"], font=(FONT, 8)).grid(row=9, column=0, sticky="w", pady=(3, 0))
+    def _p_computer(self, body):
+        form = ttk.Frame(body)
+        form.pack(fill="x")
+        g = Grid(form)
+        fields = self._computer_fields(g, self.wiz)
+        g.note("Shorter is more detailed; longer uses less network and storage.")
 
         def collect(quiet=False):
-            self.wiz.update(name=name.get().strip(), location=loc.get().strip() or "default",
-                            interval=INTERVALS[combo.current()])
-            if quiet:
-                return None
-            for label, v in (("Computer name", self.wiz["name"]), ("Location", self.wiz["location"])):
-                if not NAME_RE.match(v):
-                    return f"{label}: use letters, numbers, spaces and . _ - @ ( ) only (up to 60)."
+            self.wiz.update(self._read(fields))
+            self.wiz["location"] = self.wiz["location"] or "default"
+            return None if quiet else self._check_computer(self.wiz)
         self._collect = collect
-        name.focus_set()
+        fields["name"].focus_set()
 
-    def _w_options(self, content):
-        self._title(content, "Install options", "Choose when the agent runs. You can change these later.")
-        card = self._card(content, row=3)
+    def _p_options(self, body):
         auto = tk.BooleanVar(value=self.wiz["autostart"])
         srv = tk.BooleanVar(value=self.wiz["server_mode"])
-        for k, (var, text, hint) in enumerate((
-            (auto, "Start with Windows when I sign in", "Runs in the system tray while you are signed in."),
-            (srv, "Server mode: run at boot, even when nobody is signed in",
-             "For servers. Installs a background task; asks for administrator permission."),
-        )):
-            ttk.Checkbutton(card, text=text, variable=var, style="Card.TCheckbutton").grid(
-                row=1 + k * 2, column=0, sticky="w", pady=(0 if k == 0 else 10, 0))
-            tk.Label(card, text=hint, fg=C["muted"], bg=C["card"], font=(FONT, 8)).grid(
-                row=2 + k * 2, column=0, sticky="w", padx=(24, 0))
-        card2 = self._card(content, row=4)
-        card2.columnconfigure(0, weight=1)
-        dash = self._field(card2, 1, "Dashboard address (optional)", self.wiz["dashboard"],
-                           "The InfraPulse web page, for the Open dashboard button, e.g. http://monitor.local")
+        ttk.Checkbutton(body, text="Start with Windows when I sign in", variable=auto).pack(anchor="w")
+        ttk.Label(body, text="Runs in the notification area while you are signed in.", foreground=GREY).pack(anchor="w", padx=(20, 0))
+        ttk.Checkbutton(body, text="Server mode: run at startup, even when nobody is signed in", variable=srv).pack(anchor="w", pady=(10, 0))
+        ttk.Label(body, text="For servers. Needs administrator permission.", foreground=GREY).pack(anchor="w", padx=(20, 0))
+        form = ttk.Frame(body)
+        form.pack(fill="x", pady=(16, 0))
+        g = Grid(form)
+        dash = g.entry("Dashboard address:", self.wiz["dashboard"])
+        g.note("Optional: the InfraPulse web page, for Open dashboard")
 
         def collect(quiet=False):
             self.wiz.update(autostart=auto.get(), server_mode=srv.get(), dashboard=dash.get().strip())
         self._collect = collect
 
-    def _w_finish(self, content):
+    def _p_finish(self, body):
         w = self.wiz
-        self._title(content, "Ready to connect", "Check the details, then connect. The agent starts reporting right away.")
-        card = self._card(content, "Summary", row=3)
-        card.columnconfigure(1, weight=1)
+        ttk.Label(body, text="InfraPulse Agent is ready to connect with these settings:").pack(anchor="w", pady=(0, 8))
+        form = ttk.Frame(body)
+        form.pack(fill="x", padx=(14, 0))
+        g = Grid(form)
         secret = w["secret"]
-        rows = (("Server address", w["server"]), ("Access key", w["access"]),
-                ("Secret access key", "•" * 8 + secret[-4:] if len(secret) > 8 else "•" * 8),
-                ("Computer name", w["name"]), ("Location", w["location"]),
-                ("Sends data every", interval_label(w["interval"])),
-                ("Start with Windows", "Yes" if w["autostart"] else "No"),
-                ("Server mode", "Yes (administrator permission needed)" if w["server_mode"] else "No"),
-                ("Privacy policy", "Accepted"))
-        for k, (label, value) in enumerate(rows):
-            tk.Label(card, text=label, fg=C["muted"], bg=C["card"]).grid(row=k + 1, column=0, sticky="w", padx=(0, PAD), pady=2)
-            tk.Label(card, text=value, fg=C["text"], bg=C["card"], anchor="w").grid(row=k + 1, column=1, sticky="ew", pady=2)
+        for label, value in (("Server address:", w["server"]), ("Access key:", w["access"]),
+                             ("Secret access key:", "•" * 8 + secret[-4:] if len(secret) > 8 else "•" * 8),
+                             ("Computer name:", w["name"]), ("Location:", w["location"]),
+                             ("Sends data every:", interval_label(w["interval"])),
+                             ("Start with Windows:", "Yes" if w["autostart"] else "No"),
+                             ("Server mode:", "Yes" if w["server_mode"] else "No"),
+                             ("Dashboard:", w["dashboard"] or "—")):
+            g.value(label, value)
 
-    def _finish(self):
-        w = self.wiz
+    def _wfinish(self):
         try:
-            cfg = configure(w["server"], w["access"], w["secret"], w["name"], w["location"], w["interval"], w["dashboard"])
+            self._apply(self.wiz)
         except (ValueError, OSError) as e:
-            self.msg.config(text=f"Couldn't save the settings: {e}", fg=C["red"])
+            self.msg.config(text=f"Couldn't save the settings: {e}", foreground=RED)
             return
-        self.cfg = cfg
-        self.stop_sending()
-        if FROZEN:                                           # from source, never touch this user's start-up
-            try:
-                set_autostart(w["autostart"])
-            except OSError as e:
-                log.warning("Couldn't change Start with Windows: %s", e)
-        had = server_mode_enabled()
-        if w["server_mode"] or had != w["server_mode"]:
-            # (re)install restarts the boot task so it uses the new settings
-            if not run_elevated("--install-server-mode" if w["server_mode"] else "--remove-server-mode"):
-                messagebox.showinfo(APP, "Administrator permission is needed to change server mode. "
-                                         "The agent runs in this app instead.")
         self.show_main()
-        if not server_mode_enabled():
-            self.start_sending()
 
-    # ── main screen ──
-    def show_main(self):
-        self._clear()
+    # ── main window: Status / Settings / Log ──
+    def show_main(self, tab=0):
+        f = self._swap()
+        self._size(560, 640)
+        bottom = ttk.Frame(f, padding=(PAD, 8, PAD, PAD))
+        bottom.pack(side="bottom", fill="x")
+        ttk.Button(bottom, text="Close", command=self.hide).pack(side="right")
+        ttk.Button(bottom, text="Open dashboard", command=self._open_dashboard).pack(side="right", padx=(0, 8))
+        nb = ttk.Notebook(f)
+        nb.pack(fill="both", expand=True, padx=PAD, pady=(PAD, 0))
+        self.nb = nb
+        tabs = []
+        for name, build in (("Status", self._status_tab), ("Settings", self._settings_tab), ("Log", self._log_tab)):
+            t = ttk.Frame(nb, padding=PAD)
+            nb.add(t, text=name)
+            build(t)
+            tabs.append(t)
+        nb.select(tabs[tab])
+        nb.bind("<<NotebookTabChanged>>", lambda e: self._paint_log(force=True))
 
-        def pill(parent):
-            self.pill = tk.Label(parent, text="  Starting…  ", bg=C["card2"], fg=C["muted"], font=(f"{FONT} Semibold", 9), padx=6, pady=4)
-            self.pill.pack(side="right")
-        self._header(pill)
+    def _status_tab(self, t):
+        top = ttk.Frame(t)
+        top.pack(fill="x")
+        self.v["state"] = ttk.Label(top, text="Starting…", style="Title.TLabel")
+        self.v["state"].pack(side="left")
+        self.toggle_btn = ttk.Button(top, text="Stop", command=self._toggle_sending)
+        self.toggle_btn.pack(side="right")
 
-        # Footer first: when space is short the log shrinks, never the buttons.
-        foot = tk.Frame(self.body, bg=C["card"], highlightbackground=C["border"], highlightthickness=1)
-        foot.pack(fill="x", side="bottom")
-        row = tk.Frame(foot, bg=C["card"])
-        row.pack(fill="x", padx=PAD, pady=10)
-        self.toggle_btn = ttk.Button(row, text="Stop", style="Ghost.TButton", command=self._toggle_sending)
-        self.toggle_btn.pack(side="left")
-        ttk.Button(row, text="Settings", style="Ghost.TButton", command=self.show_setup).pack(side="left", padx=GAP)
-        ttk.Button(row, text="Uninstall", style="Danger.TButton", command=self._uninstall).pack(side="left")
-        ttk.Button(row, text="Open dashboard", style="Accent.TButton",
-                   command=lambda: webbrowser.open(self.cfg.get("platform_url", ""))).pack(side="right")
+        conn = ttk.LabelFrame(t, text="Connection", padding=(PAD, 6))
+        conn.pack(fill="x", pady=(PAD, 0))
+        g = Grid(conn)
+        for k, label in (("name", "Computer:"), ("server", "Sending to:"), ("every", "Sends every:"), ("mode", "Runs as:"),
+                         ("last", "Last report:"), ("sent", "Reports sent:"), ("error", "Last problem:")):
+            self.v[k] = g.value(label, "–")
+        self.v["error"].configure(wraplength=380, justify="left")
 
-        content = self._content()
+        now = ttk.LabelFrame(t, text="This computer now", padding=(PAD, 6))
+        now.pack(fill="x", pady=(PAD, 0))
+        now.columnconfigure(1, weight=1)
+        self.bars = {}
+        for r, (k, label) in enumerate((("cpu", "CPU:"), ("ram", "Memory:"), ("disk", "Fullest disk:"))):
+            ttk.Label(now, text=label).grid(row=r, column=0, sticky="w", padx=(0, PAD), pady=3)
+            bar = ttk.Progressbar(now, maximum=100)
+            bar.grid(row=r, column=1, sticky="ew", pady=3)
+            pct = ttk.Label(now, text="–", width=5, anchor="e")
+            pct.grid(row=r, column=2, sticky="e", padx=(8, 0))
+            self.bars[k] = (bar, pct)
+        ttk.Label(now, text="Network:").grid(row=3, column=0, sticky="w", padx=(0, PAD), pady=3)
+        self.v["net"] = ttk.Label(now, text="–")
+        self.v["net"].grid(row=3, column=1, columnspan=2, sticky="w", pady=3)
 
-        # This computer
-        info = self._card(content, "This computer", row=0)
-        info.columnconfigure(1, weight=1)
-        self.info = {}
-        for i, (k, label) in enumerate((("name", "Name"), ("server", "Sending to"), ("every", "Sends every"),
-                                        ("mode", "Mode"))):
-            tk.Label(info, text=label, fg=C["muted"], bg=C["card"]).grid(row=i + 1, column=0, sticky="w", padx=(0, PAD), pady=2)
-            v = tk.Label(info, text="–", fg=C["text"], bg=C["card"], anchor="w")
-            v.grid(row=i + 1, column=1, sticky="ew", pady=2)
-            self.info[k] = v
+        ttk.Button(t, text="Uninstall…", command=self._uninstall).pack(side="bottom", anchor="w", pady=(PAD, 0))
 
-        # Live tiles: four equal columns
-        tiles = tk.Frame(content, bg=C["bg"])
-        tiles.grid(row=1, column=0, sticky="ew", pady=(0, GAP + 4))
-        self.tile = {}
-        for i, (k, label) in enumerate((("cpu", "CPU"), ("ram", "Memory"), ("disk", "Fullest disk"), ("net", "Network"))):
-            tiles.columnconfigure(i, weight=1, uniform="tile")
-            f = tk.Frame(tiles, bg=C["card"], highlightbackground=C["border"], highlightthickness=1, height=74)
-            f.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else GAP // 2, 0 if i == 3 else GAP // 2))
-            f.grid_propagate(False)
-            tk.Label(f, text=label, fg=C["muted"], bg=C["card"], font=(f"{FONT} Semibold", 8)).place(x=12, y=8)
-            v = tk.Label(f, text="–", fg=C["text"], bg=C["card"], font=(f"{FONT} Semibold", 17 if k != "net" else 9), justify="left")
-            v.place(x=12, y=28 if k != "net" else 26)
-            self.tile[k] = v
+    def _settings_tab(self, t):
+        cfg = self.cfg or {}
+        vals = {"server": cfg.get("api_url", ""), "access": cfg.get("access_key", ""), "secret": cfg.get("api_key", ""),
+                "name": cfg.get("name", ""), "location": cfg.get("location", "default"),
+                "interval": int(cfg.get("interval") or 10)}
+        conn = ttk.LabelFrame(t, text="Server", padding=(PAD, 6))
+        conn.pack(fill="x")
+        g = Grid(conn)
+        fields = self._connection_fields(g, vals)
+        fields["dashboard"] = g.entry("Dashboard address:", cfg.get("platform_url", ""))
 
-        # Activity
-        act = self._card(content, "Activity", row=2)
-        act.columnconfigure(1, weight=1)
-        for i, (k, label) in enumerate((("last", "Last report"), ("sent", "Reports sent"), ("error", "Last problem"))):
-            tk.Label(act, text=label, fg=C["muted"], bg=C["card"]).grid(row=i + 1, column=0, sticky="nw", padx=(0, PAD), pady=2)
-            v = tk.Label(act, text="–", fg=C["text"], bg=C["card"], anchor="w", justify="left", wraplength=400)
-            v.grid(row=i + 1, column=1, sticky="ew", pady=2)
-            self.info[k] = v
+        comp = ttk.LabelFrame(t, text="This computer", padding=(PAD, 6))
+        comp.pack(fill="x", pady=(PAD, 0))
+        fields.update(self._computer_fields(Grid(comp), vals))
 
-        # Options
-        opts = self._card(content, "Options", row=3)
-        self.autostart_var = tk.BooleanVar(value=autostart_enabled())
-        ttk.Checkbutton(opts, text="Start with Windows when I sign in", variable=self.autostart_var, style="Card.TCheckbutton",
-                        command=self._toggle_autostart).grid(row=1, column=0, sticky="w", pady=2)
-        self.server_var = tk.BooleanVar(value=server_mode_enabled())
-        ttk.Checkbutton(opts, text="Server mode: run at boot, even when nobody is signed in (administrator)",
-                        variable=self.server_var, style="Card.TCheckbutton",
-                        command=self._toggle_server_mode).grid(row=2, column=0, sticky="w", pady=2)
+        opts = ttk.LabelFrame(t, text="Startup", padding=(PAD, 6))
+        opts.pack(fill="x", pady=(PAD, 0))
+        fields["autostart"] = tk.BooleanVar(value=autostart_enabled())
+        fields["server_mode"] = tk.BooleanVar(value=server_mode_enabled())
+        ttk.Checkbutton(opts, text="Start with Windows when I sign in", variable=fields["autostart"]).pack(anchor="w")
+        ttk.Checkbutton(opts, text="Server mode: run at startup, even when nobody is signed in (administrator)",
+                        variable=fields["server_mode"]).pack(anchor="w", pady=(4, 0))
 
-        # Log
-        content.rowconfigure(4, weight=1)
-        logcard = self._card(content, "Log", row=4, pady=(0, 0))
-        logcard.columnconfigure(0, weight=1)
-        logcard.rowconfigure(1, weight=1)
-        logcard.master.grid_configure(sticky="nsew")
-        self.logbox = tk.Text(logcard, height=3, bg=C["card"], fg=C["muted"], relief="flat", font=("Consolas", 8),
-                              borderwidth=0, highlightthickness=0, state="disabled", wrap="none")
-        self.logbox.grid(row=1, column=0, sticky="nsew")
+        row = ttk.Frame(t)
+        row.pack(fill="x", pady=(PAD, 0))
+        msg = ttk.Label(t, text="", wraplength=480, foreground=GREY)
+        msg.pack(fill="x", pady=(6, 0))
+        save = ttk.Button(row, text="Save")
+        save.pack(side="right")
+        test = ttk.Button(row, text="Test connection")
+        test.pack(side="left")
 
-    def _toggle_autostart(self):
-        try:
-            set_autostart(self.autostart_var.get())
-        except OSError as e:
-            messagebox.showerror(APP, f"Couldn't change the start-up setting: {e}")
-            self.autostart_var.set(autostart_enabled())
+        def check(and_save: bool):
+            v = self._read(fields)
+            if not (v["server"] and v["access"] and v["secret"]):
+                msg.config(text="Server address, access key and secret access key are all needed.", foreground=RED)
+                return
+            err = self._check_computer(v)
+            if and_save and err:
+                msg.config(text=err, foreground=RED)
+                return
+            for b in (save, test):
+                b.state(["disabled"])
+            msg.config(text="Testing the connection…", foreground=GREY)
 
-    def _toggle_server_mode(self):
-        want = self.server_var.get()
-        if want:
-            self.stop_sending()           # the boot task takes over sending
-        ok = run_elevated("--install-server-mode" if want else "--remove-server-mode")
-        self.server_var.set(server_mode_enabled())
-        if not ok:
-            messagebox.showinfo(APP, "Administrator permission is needed to change server mode.")
-        if not self.server_var.get():
-            self.start_sending()
+            def done(res, error):
+                if not save.winfo_exists():
+                    return
+                for b in (save, test):
+                    b.state(["!disabled"])
+                if error:
+                    msg.config(text=error, foreground=RED)
+                    return
+                fields["server"].delete(0, "end")
+                fields["server"].insert(0, res["server"])
+                if res["dashboard"] and not v["dashboard"]:
+                    fields["dashboard"].insert(0, res["dashboard"])
+                if not and_save:
+                    msg.config(text=f"Connected. {res['server']} accepted the keys.", foreground=GREEN)
+                    return
+                v.update(server=res["server"], dashboard=v["dashboard"] or res["dashboard"])
+                try:
+                    self._apply(v)
+                except (ValueError, OSError) as e:
+                    msg.config(text=f"Couldn't save the settings: {e}", foreground=RED)
+                    return
+                msg.config(text="Saved. The agent is now using these settings.", foreground=GREEN)
+            self._bg(lambda: test_connection(v["server"], v["access"], v["secret"]), done)
+        save.configure(command=lambda: check(True))
+        test.configure(command=lambda: check(False))
+
+    def _log_tab(self, t):
+        bar = ttk.Frame(t)
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(bar, text="Open log folder", command=lambda: os.startfile(DATA_DIR)).pack(side="left")
+        box = ttk.Frame(t)
+        box.pack(fill="both", expand=True)
+        self.logbox = tk.Text(box, wrap="none", font=("Consolas", 9), relief="solid", borderwidth=1, state="disabled")
+        sy = ttk.Scrollbar(box, orient="vertical", command=self.logbox.yview)
+        sx = ttk.Scrollbar(box, orient="horizontal", command=self.logbox.xview)
+        self.logbox.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        sy.pack(side="right", fill="y")
+        sx.pack(side="bottom", fill="x")
+        self.logbox.pack(side="left", fill="both", expand=True)
+        self._log_mtime = 0.0
+
+    def _open_dashboard(self):
+        url = (self.cfg or {}).get("platform_url", "")
+        if url:
+            webbrowser.open(url)
+        else:
+            messagebox.showinfo(APP, "No dashboard address is set. Add it on the Settings tab.", parent=self.root)
 
     def _uninstall(self):
         if not messagebox.askyesno(APP, "Uninstall InfraPulse Agent from this computer?\n\n"
-                                   "It stops reporting, removes start-up and server mode, and deletes its settings "
+                                   "It stops reporting, removes startup and server mode, and deletes its settings "
                                    "and logs. The computer stays listed in InfraPulse as offline until an admin removes it.",
-                                   icon="warning"):
+                                   icon="warning", parent=self.root):
             return
         self.stop_sending()
         done = uninstall()
         messagebox.showinfo(APP, "InfraPulse Agent was uninstalled.\n\n• " + "\n• ".join(done)
-                            + "\n\nYou can delete InfraPulseAgent.exe from your Downloads folder.")
+                            + "\n\nYou can delete InfraPulseAgent.exe from your Downloads folder.", parent=self.root)
         self.quit()
 
     def _toggle_sending(self):
@@ -951,8 +1003,9 @@ class App:
 
     def refresh(self):
         try:
-            if self.cfg and hasattr(self, "pill") and self.pill.winfo_exists():
+            if self.cfg and "state" in self.v and self.v["state"].winfo_exists():
                 self._paint()
+                self._paint_log()
         finally:
             self.root.after(1000, self.refresh)
 
@@ -965,40 +1018,53 @@ class App:
             st = {}
         fresh = st.get("last_ok") and time.time() - st["last_ok"] <= max(60, interval * 3)
         if other:
-            text, color, mode = "● Running as background service", C["green"], "Background service (server mode)"
+            text, color, mode = "● Running as a background service", GREEN, "Background service (server mode)"
         elif mine and not fresh and st.get("last_error"):
-            text, color, mode = "● Can't reach the server", C["yellow"], "App"
+            text, color, mode = "● Can't send data", AMBER, "This app (while you're signed in)"
         elif mine:
-            text, color, mode = "● Connected", C["green"], "App (runs while you're signed in)"
+            text, color, mode = "● Connected", GREEN, "This app (while you're signed in)"
         else:
-            text, color, mode = "○ Stopped", C["red"], "Stopped"
-        self.pill.config(text=f"  {text}  ", fg=color)
+            text, color, mode = "○ Stopped", RED, "Stopped"
+        self.v["state"].config(text=text, foreground=color)
         self.toggle_btn.config(text="Stop" if mine else "Start")
         self.toggle_btn.state(["disabled"] if other else ["!disabled"])
-        fmt = lambda v: "–" if v is None else f"{v:.0f}%"  # noqa: E731
-        self.tile["cpu"].config(text=fmt(st.get("cpu")))
-        self.tile["ram"].config(text=fmt(st.get("ram")))
-        self.tile["disk"].config(text=fmt(st.get("disk")))
-        self.tile["net"].config(text=f"↓ {st['down_kbs']:.0f} KB/s\n↑ {st.get('up_kbs') or 0:.0f} KB/s"
-                                if st.get("down_kbs") is not None else "–")
-        self.info["name"].config(text=f"{self.cfg['name']}  ·  {self.cfg['location']}")
-        self.info["server"].config(text=self.cfg.get("api_url", "–"))
-        self.info["every"].config(text=interval_label(interval))
-        self.info["mode"].config(text=mode)
+        for k, (bar, pct) in self.bars.items():
+            val = st.get(k)
+            bar["value"] = val or 0
+            pct.config(text="–" if val is None else f"{val:.0f}%")
+        self.v["net"].config(text=f"↓ {st['down_kbs']:.0f} KB/s    ↑ {st.get('up_kbs') or 0:.0f} KB/s"
+                             if st.get("down_kbs") is not None else "–")
+        self.v["name"].config(text=f"{self.cfg['name']}  ({self.cfg['location']})")
+        self.v["server"].config(text=self.cfg.get("api_url", "–"))
+        self.v["every"].config(text=interval_label(interval))
+        self.v["mode"].config(text=mode)
         last = st.get("last_ok")
-        self.info["last"].config(text=f"{datetime.fromtimestamp(last):%H:%M:%S}  ({int(time.time() - last)}s ago)" if last else "–")
-        self.info["sent"].config(text=str(st.get("sent", "–")))
+        self.v["last"].config(text=f"{datetime.fromtimestamp(last):%H:%M:%S}  ({int(time.time() - last)} s ago)" if last else "–")
+        self.v["sent"].config(text=str(st.get("sent", "–")))
         err = st.get("last_error")
-        self.info["error"].config(text=err or "None", fg=C["yellow"] if err else C["text"])
+        self.v["error"].config(text=err or "None", foreground=AMBER if err else "")
+
+    def _paint_log(self, force=False):
+        if not hasattr(self, "logbox") or not self.logbox.winfo_exists():
+            return
         try:
-            lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
+            mtime = LOG_FILE.stat().st_mtime
         except OSError:
-            lines = []
+            mtime = 0.0
+        if not force and mtime == self._log_mtime:
+            return
+        self._log_mtime = mtime
+        try:
+            lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
+        except OSError:
+            lines = ["(no log yet)"]
+        at_end = self.logbox.yview()[1] >= 0.999
         self.logbox.config(state="normal")
         self.logbox.delete("1.0", "end")
         self.logbox.insert("end", "\n".join(lines))
-        self.logbox.see("end")
         self.logbox.config(state="disabled")
+        if at_end or force:
+            self.logbox.see("end")
 
     # ── tray ──
     def _tray(self):
@@ -1010,17 +1076,20 @@ class App:
         try:
             img = Image.open(RES / "logo.png")
         except OSError:
-            img = Image.new("RGB", (64, 64), C["accent"])
+            img = Image.new("RGB", (64, 64), "#38b0f8")
         menu = pystray.Menu(
             pystray.MenuItem("Open InfraPulse Agent", lambda: self.root.after(0, self.show), default=True),
-            pystray.MenuItem("Open dashboard", lambda: webbrowser.open((self.cfg or {}).get("platform_url", ""))),
+            pystray.MenuItem("Settings", lambda: self.root.after(0, lambda: self.show(tab=1))),
+            pystray.MenuItem("Open dashboard", lambda: self.root.after(0, self._open_dashboard)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda: self.root.after(0, self.quit)),
         )
         self.tray = pystray.Icon("InfraPulseAgent", img, APP, menu)
         self.tray.run_detached()
 
-    def show(self):
+    def show(self, tab=None):
+        if tab is not None and self.cfg and hasattr(self, "nb") and self.nb.winfo_exists():
+            self.nb.select(tab)
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
@@ -1031,7 +1100,7 @@ class App:
             return
         self.root.withdraw()
         try:
-            self.tray.notify("Still running in the tray. Right-click the icon to quit.", APP)
+            self.tray.notify("Still running in the notification area. Right-click the icon to quit.", APP)
         except Exception:
             pass
 
@@ -1090,9 +1159,9 @@ def main():
         if not a.accept_privacy:
             sys.exit(f"Add --accept-privacy to accept the agent privacy policy ({PRIVACY_FILE.name}).")
         try:
-            server = test_connection(a.server, a.access_key, secret)
-            configure(server, a.access_key, secret, a.name or socket.gethostname(), a.location or "default",
-                      a.interval, a.dashboard or "")
+            found = test_connection(a.server, a.access_key, secret)
+            configure(found["server"], a.access_key, secret, a.name or socket.gethostname(), a.location or "default",
+                      a.interval, a.dashboard or found["dashboard"])
         except (RuntimeError, ValueError) as e:
             sys.exit(str(e))
         if a.server_mode:
@@ -1113,6 +1182,10 @@ def main():
     if not single_instance():
         ctypes.windll.user32.MessageBoxW(None, "InfraPulse Agent is already running (look in the system tray).", APP, 0x40)
         return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
     App(start_minimized=a.minimized).run()
 
 

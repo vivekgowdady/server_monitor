@@ -6,6 +6,8 @@ Run the new platform locally with one command:
   1. Applies database migrations (alembic upgrade head)
   2. Starts the backend   FastAPI  http://localhost:8100  (auto-reload)
   3. Starts the frontend  Vite     http://localhost:5173  ← open this
+  4. Starts the agent ingest API   http://localhost:8000  (where agents send data;
+     skipped if something already uses the port, e.g. the legacy run_all.py)
 
 The frontend proxies /api to the backend, so use port 5173 in the browser.
 Ctrl+C stops both. The legacy app (python run_all.py) can run alongside.
@@ -13,6 +15,7 @@ Ctrl+C stops both. The legacy app (python run_all.py) can run alongside.
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -22,6 +25,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 BACKEND = HERE / "backend"
 FRONTEND = HERE / "frontend"
 BACKEND_PORT = os.getenv("PLATFORM_BACKEND_PORT", "8100")
+INGEST_DIR = HERE.parent / "server"
+INGEST_PORT = int(os.getenv("API_PORT", "8000"))
 
 env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
            PLATFORM_BACKEND_URL=f"http://127.0.0.1:{BACKEND_PORT}")
@@ -63,6 +68,12 @@ def _stop_all():
             p.kill()
 
 
+def _port_in_use(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(errors="replace")
@@ -86,7 +97,13 @@ def main() -> int:
     _start("backend", [sys.executable, "-m", "uvicorn", "app.main:app", "--reload",
                        "--host", "127.0.0.1", "--port", BACKEND_PORT], BACKEND)
     _start("frontend", [npm, "run", "dev"], FRONTEND)
-    print("[run_dev] Open http://localhost:5173   (Ctrl+C to stop)")
+    if _port_in_use(INGEST_PORT):
+        print(f"[run_dev] Port {INGEST_PORT} is in use; assuming the agent ingest API is already running there.")
+    else:
+        # Agents on other machines must reach it, so listen on all interfaces.
+        _start("ingest", [sys.executable, "-m", "uvicorn", "main:app", "--host", os.getenv("API_HOST", "0.0.0.0"),
+                          "--port", str(INGEST_PORT)], INGEST_DIR)
+    print(f"[run_dev] Open http://localhost:5173   (agents send data to http://<this computer>:{INGEST_PORT})   Ctrl+C to stop")
 
     try:
         while True:

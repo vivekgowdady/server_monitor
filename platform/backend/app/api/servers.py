@@ -159,8 +159,26 @@ def live(table_name: str, db: Session = Depends(get_db), user: User = Depends(se
         FROM {} t ORDER BY ts DESC LIMIT 2
     """).format(sql.Identifier(table_name)))
     snap = m.live_snapshot(cur.fetchall())
-    snap.update(status=reg["status"], last_seen=reg["last_seen"])
+    snap.update(status=reg["status"], last_seen=reg["last_seen"], **_apps_snapshot(cur, table_name))
     return snap
+
+
+def _apps_snapshot(cur, table_name: str) -> dict:
+    """Latest Docker / services lists (agents send them about once a minute)."""
+    cur.execute("""SELECT column_name FROM information_schema.columns
+                   WHERE table_name = %s AND column_name IN ('docker_info', 'services_info')""", (table_name,))
+    if len(cur.fetchall()) < 2:                     # table not written by a newer ingest API yet
+        return {"docker": None, "services": None, "apps_at": None}
+    cur.execute(sql.SQL("""
+        SELECT ts, docker_info, services_info FROM {}
+        WHERE ts > NOW() - INTERVAL '15 minutes' AND (docker_info IS NOT NULL OR services_info IS NOT NULL)
+        ORDER BY ts DESC LIMIT 1
+    """).format(sql.Identifier(table_name)))
+    row = cur.fetchone()
+    if not row:
+        return {"docker": None, "services": None, "apps_at": None}
+    return {"docker": m.as_json(row["docker_info"]), "services": m.as_json(row["services_info"]),
+            "apps_at": row["ts"].isoformat() if row["ts"] else None}
 
 
 def _parse_instant(v: str):

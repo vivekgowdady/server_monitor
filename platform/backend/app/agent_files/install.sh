@@ -202,6 +202,8 @@ curl -fsSL --max-time 60 "$URL/api/agent/agent.py" -o "$INSTALL_DIR/agent.py.new
 mv "$INSTALL_DIR/agent.py.new" "$INSTALL_DIR/agent.py"
 curl -fsSL --max-time 60 "$URL/api/agent/hwinfo.py" -o "$INSTALL_DIR/hwinfo.py.new" || die "Could not download the agent from $URL"
 mv "$INSTALL_DIR/hwinfo.py.new" "$INSTALL_DIR/hwinfo.py"
+curl -fsSL --max-time 60 "$URL/api/agent/appmon.py" -o "$INSTALL_DIR/appmon.py.new" || die "Could not download the agent from $URL"
+mv "$INSTALL_DIR/appmon.py.new" "$INSTALL_DIR/appmon.py"
 
 # ── 3. Settings (readable by root only) ─────────────────────────────────────
 "$PY" - "$SERVER" "$NAME" "$LOCATION" "$INTERVAL" "$INSTALL_DIR/.env" <<'SETTINGS'

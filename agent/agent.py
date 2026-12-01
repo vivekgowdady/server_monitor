@@ -41,6 +41,12 @@ INTERVAL = int(_setting("INTERVAL", "15"))
 # CPU temperature and GPUs (NVIDIA / AMD / Intel, Linux and Windows): hwinfo.py,
 # installed next to this file.
 try:
+    import appmon                                     # Docker containers and services (read-only)
+except ImportError:
+    appmon = None
+APPS_INTERVAL = int(_setting("APPS_INTERVAL", "60"))  # seconds between Docker / services snapshots
+
+try:
     import hwinfo
 except ImportError:                                   # older install without hwinfo.py
     hwinfo = None
@@ -755,6 +761,7 @@ def collect_metrics():
         "swap_percent": psutil.swap_memory().percent,
         "gpu_info": get_gpu_info(),
         "system_info": get_system_info(),
+        **(appmon.collect(APPS_INTERVAL) if appmon else {}),
         "disk_partitions": disk_partitions,
         "disk_io": {
             "read_mb": round(dio.read_bytes / 1024**2, 2) if dio else 0,

@@ -89,6 +89,10 @@ def test_installer_files_are_public_and_unix(client):
     assert "INFRAPULSE_ACCESS_KEY" in sh.text and "old-key" not in sh.text      # no secrets in the script
     py = client.get("/api/agent/agent.py")
     assert py.status_code == 200 and "def collect_metrics" in py.text
+    for mod, marker in (("hwinfo.py", "def gpus"), ("appmon.py", "def docker")):
+        r = client.get(f"/api/agent/{mod}")
+        assert r.status_code == 200 and marker in r.text and "\r\n" not in r.text
+        assert f"/api/agent/{mod}" in sh.text                                 # the installer downloads it
     pp = client.get("/api/agent/privacy")
     assert pp.status_code == 200 and "never collects" in pp.text
     ci = client.get("/api/agent/connect-info").json()                      # public, no keys

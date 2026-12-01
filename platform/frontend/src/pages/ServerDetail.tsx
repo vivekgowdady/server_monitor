@@ -28,11 +28,21 @@ type Nic = { name: string; ipv4: string[]; mac: string | null; up: boolean; spee
 type SystemInfo = { kernel?: string; os_name?: string; load_avg?: number[]; cpu_iowait?: number; cpu_steal?: number;
   ram_available_gb?: number; ram_cached_gb?: number; ram_buffers_gb?: number; process_count?: number; zombie_count?: number;
   net_interfaces?: Nic[]; failed_units?: string[] | null };
+type Container = { id: string; name: string; image: string | null; state: string; status: string | null; health?: string | null;
+  restart_count?: number; exit_code?: number | null; oom_killed?: boolean; restart_policy?: string; cpu_percent?: number;
+  mem_used_mb?: number; mem_limit_mb?: number; net_rx_kbs?: number; net_tx_kbs?: number; pids?: number | null };
+type DockerInfo = { error?: string; version?: string; running?: number; paused?: number; stopped?: number; total?: number;
+  images?: number; containers?: Container[] };
+type Service = { name: string; description: string; state: string; sub: string; enabled: string | null; restarts: number | null;
+  pid: number | null; result?: string | null; active_secs?: number; mem_mb?: number; cpu_percent?: number; note?: string };
+type ServicesInfo = { manager: "systemd" | "windows"; running: number; failed: number; inactive: number; other: number; total: number;
+  units: Service[] };
 type Live = { ts: string | null; status: string; last_seen: string | null; cpu_percent: number | null; ram_percent: number | null;
   ram_used_gb: number | null; ram_total_gb: number | null; swap_percent: number | null; swap_used_gb: number | null; swap_total_gb: number | null;
   cpu_temp: number | null; cpu_freq_mhz: number | null; uptime_seconds: number | null; cpu_per_core: number[]; disks: Disk[]; gpus: Gpu[];
   processes: Proc[]; pm2: Pm2[]; net_recv_kbs: number | null; net_sent_kbs: number | null; net_recv_pps: number | null; net_sent_pps: number | null;
-  disk_read_mbs: number | null; disk_write_mbs: number | null; system?: SystemInfo | null };
+  disk_read_mbs: number | null; disk_write_mbs: number | null; system?: SystemInfo | null;
+  docker?: DockerInfo | null; services?: ServicesInfo | null; apps_at?: string | null };
 type Pt = { t: number; avg?: number | null; min?: number | null; max?: number | null; a?: number | null; a_max?: number | null; b?: number | null; b_max?: number | null };
 type Peak = { value: number; t: number } | null;
 type Hist = { points: Pt[]; samples: number; avg?: number | null; min?: Peak; max?: Peak; first?: number | null; last?: number | null;
@@ -213,6 +223,97 @@ function SystemDetails({ sys, cores, ramUsed }: { sys: SystemInfo | null; cores:
         </div>
       )}
     </>
+  );
+}
+
+const mbText = (v?: number | null) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${v.toFixed(v < 10 ? 1 : 0)} MB`);
+const kbsText = (v?: number) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} MB/s` : `${v.toFixed(1)} KB/s`);
+
+/** Docker containers (read-only snapshot, about once a minute). */
+function DockerCard({ docker, at }: { docker: DockerInfo | null; at: string | null }) {
+  if (!docker) return null;
+  const list = docker.containers ?? [];
+  const badge = (c: Container) =>
+    c.state === "running" ? (c.health === "unhealthy" ? "badge-offline" : "badge-online")
+      : c.state === "restarting" || c.state === "dead" || (c.restart_count ?? 0) > 0
+        || ((c.state === "exited" || c.state === "stopped") && (c.exit_code ?? 0) !== 0) ? "badge-offline"
+      : c.state === "paused" ? "badge-warning" : "badge-info";
+  return (
+    <div className="dash-card" style={{ marginBottom: 14 }}>
+      <div className="dash-card-header"><span className="dash-card-title">Docker Containers</span>
+        <span className="dash-card-sub-note">{docker.error ? "" :
+          `Docker ${docker.version ?? ""} · ${docker.running ?? 0} running · ${docker.stopped ?? 0} stopped · ${docker.images ?? 0} images`}</span></div>
+      {docker.error ? <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>{docker.error}</p>
+        : list.length === 0 ? <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>Docker is running, with no containers.</p> : (
+        <div className="an-part-wrap">
+          <table className="an-part-table">
+            <thead><tr><th>Container</th><th>State</th><th>Health</th><th>CPU</th><th>Memory</th><th>Network ↓ / ↑</th><th>Restarts</th><th>Status</th></tr></thead>
+            <tbody>{list.map((c) => (
+              <tr key={c.id}>
+                <td><div className="mono" style={{ fontWeight: 600 }}>{c.name}</div>
+                  <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>{c.image}</div></td>
+                <td><span className={`badge ${badge(c)}`}>{c.state}</span>{c.oom_killed && <span className="badge badge-offline" style={{ marginLeft: 4 }}>OOM killed</span>}</td>
+                <td style={{ color: c.health === "unhealthy" ? "var(--red)" : c.health === "healthy" ? "var(--green)" : "var(--text-muted)" }}>{c.health ?? "—"}</td>
+                <td>{c.cpu_percent == null ? "—" : `${c.cpu_percent.toFixed(1)}%`}</td>
+                <td>{c.mem_used_mb == null ? "—" : `${mbText(c.mem_used_mb)}${c.mem_limit_mb ? ` / ${mbText(c.mem_limit_mb)}` : ""}`}</td>
+                <td>{c.net_rx_kbs == null ? "—" : `${kbsText(c.net_rx_kbs)} / ${kbsText(c.net_tx_kbs)}`}</td>
+                <td style={{ color: (c.restart_count ?? 0) > 0 ? "var(--yellow)" : undefined }}>{c.restart_count ?? "—"}</td>
+                <td style={{ fontSize: 12, color: "var(--text-muted)" }}>{c.status ?? "—"}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+      {at && <div className="field-hint" style={{ marginTop: 8 }}>Snapshot from {fmtAgo(at)}; the agent sends it about once a minute. CPU and network are averages since the previous snapshot.</div>}
+    </div>
+  );
+}
+
+/** systemd units (Linux) or Windows services, read-only snapshot. */
+function ServicesCard({ svc, at }: { svc: ServicesInfo | null; at: string | null }) {
+  const problem = (u: Service) => u.state === "failed" || (u.state === "inactive" && (u.enabled === "enabled" || u.enabled === "automatic"));
+  const problems = svc ? svc.units.filter(problem).length : 0;
+  const [filter, setFilter] = useState<"problems" | "running" | "all">(problems ? "problems" : "running");
+  const [q, setQ] = useState("");
+  if (!svc) return null;
+  const win = svc.manager === "windows";
+  const shown = svc.units
+    .filter((u) => filter === "all" || (filter === "running" ? u.state === "active" : problem(u)))
+    .filter((u) => !q.trim() || `${u.name} ${u.description}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const badge = (u: Service) => (u.state === "active" ? "badge-online" : u.state === "failed" ? "badge-offline"
+    : problem(u) ? "badge-warning" : "badge-info");
+  return (
+    <div className="dash-card" style={{ marginBottom: 14 }}>
+      <div className="dash-card-header"><span className="dash-card-title">{win ? "Windows Services" : "Systemd Services"}</span>
+        <span className="dash-card-sub-note">{svc.running} running · {svc.failed} failed · {svc.inactive} stopped · {svc.total} total</span></div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+        <div className="filter-chips">
+          {([["problems", `Needs attention (${problems})`], ["running", `Running (${svc.running})`], ["all", "All listed"]] as const).map(([k, l]) => (
+            <button key={k} type="button" className={`fchip${filter === k ? " active" : ""}`} onClick={() => setFilter(k)}>{l}</button>))}
+        </div>
+        <input type="search" placeholder="Search services…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 260, padding: "6px 12px" }} />
+      </div>
+      {shown.length === 0 ? <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>
+        {filter === "problems" ? (win ? "No automatic service is stopped." : "No failed services, and every enabled service is running.") : "No services match."}</p> : (
+        <div className="an-part-wrap" style={{ maxHeight: 440, overflowY: "auto" }}>
+          <table className="an-part-table">
+            <thead><tr><th>Service</th><th>State</th><th>Start</th>{!win && <th>Up for</th>}{!win && <th>Restarts</th>}<th>Memory</th>{!win && <th>CPU</th>}</tr></thead>
+            <tbody>{shown.map((u) => (
+              <tr key={u.name}>
+                <td><div className="mono" style={{ fontWeight: 600 }}>{u.name}</div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{u.note ? `${u.note} · ` : ""}{u.description}</div></td>
+                <td><span className={`badge ${badge(u)}`}>{u.state === "active" ? u.sub || "running" : u.state}</span>
+                  {u.state === "failed" && u.result && u.result !== "success" && <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{u.result}</div>}</td>
+                <td>{u.enabled ?? "—"}</td>
+                {!win && <td>{u.active_secs != null ? fmtDuration(u.active_secs) : "—"}</td>}
+                {!win && <td style={{ color: (u.restarts ?? 0) > 0 ? "var(--yellow)" : undefined }}>{u.restarts ?? "—"}</td>}
+                <td>{mbText(u.mem_mb)}</td>
+                {!win && <td>{u.cpu_percent == null ? "—" : `${u.cpu_percent.toFixed(1)}%`}</td>}
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+      {at && <div className="field-hint" style={{ marginTop: 8 }}>Snapshot from {fmtAgo(at)}. {win ? "Manual and disabled services that are stopped" : "Finished one-shot, static and disabled services"} are not listed.</div>}
+    </div>
   );
 }
 
@@ -943,6 +1044,8 @@ export default function ServerDetail() {
       )}
 
       <SystemDetails sys={live?.system ?? null} cores={live?.cpu_per_core.length ?? 0} ramUsed={live?.ram_used_gb ?? null} />
+      <DockerCard docker={live?.docker ?? null} at={live?.apps_at ?? null} />
+      <ServicesCard svc={live?.services ?? null} at={live?.apps_at ?? null} />
 
       <Pm2Card pm2={live?.pm2 ?? []} />
       <GpuSection table={table} gpus={live?.gpus ?? []} />

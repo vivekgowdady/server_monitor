@@ -105,6 +105,6 @@ def table_csv(body: TableIn, db: Session = Depends(get_db), user: User = Depends
     w.writerow([r.csv_cell(c) for c in columns])
     for row in rows:
         w.writerow([r.csv_cell(c) for c in row])
-    name = f"reformmed_report_{datetime.now():%Y%m%d_%H%M%S}.csv"
+    name = f"infrapulse_report_{datetime.now():%Y%m%d_%H%M%S}.csv"
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})

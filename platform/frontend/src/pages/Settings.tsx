@@ -260,14 +260,14 @@ function AgentKeyTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeof 
                 <button type="button" className="btn btn-ghost" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
                 <button type="button" className="btn btn-primary" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
               </div>
-              <div className="field-hint">Set this as <code>REFORMMED_API_SECRET</code> on each agent machine.</div>
+              <div className="field-hint">Set this as <code>INFRAPULSE_API_SECRET</code> on each agent machine.</div>
             </div>
           ) : <div className="empty-chart" style={{ minHeight: 100 }}><b>No key yet</b>Press Regenerate to create one.</div>}
           <div className="panel-actions">
             <button className="btn btn-danger" disabled={busy}
                     onClick={() => confirm("Create a new key? Every agent using the current key will stop sending data until you update it.") &&
                       run(() => api("/settings/agent-key/regenerate", { method: "POST" }),
-                          "New agent API key created. Update REFORMMED_API_SECRET on every agent; the old key stops working within 30 seconds.", "warning")}>
+                          "New agent API key created. Update INFRAPULSE_API_SECRET on every agent; the old key stops working within 30 seconds.", "warning")}>
               Regenerate key
             </button>
           </div>
@@ -277,8 +277,8 @@ function AgentKeyTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeof 
         <div className="panel">
           <div className="panel-head"><div><div className="panel-title">Agent setup</div></div></div>
           <div className="info-list">
-            <div className="info-item"><span className="dotx" style={{ background: "var(--g-ocean)" }}>1</span><div><b>REFORMMED_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
-            <div className="info-item"><span className="dotx" style={{ background: "var(--g-violet)" }}>2</span><div><b>REFORMMED_API_SECRET</b><span>The key on the left.</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-ocean)" }}>1</span><div><b>INFRAPULSE_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
+            <div className="info-item"><span className="dotx" style={{ background: "var(--g-violet)" }}>2</span><div><b>INFRAPULSE_API_SECRET</b><span>The key on the left.</span></div></div>
             <div className="info-item"><span className="dotx" style={{ background: "var(--g-sunset)" }}>!</span><div><b>Keep it private</b><span>Anyone with this key can send data as an agent. Regenerate it if it leaks.</span></div></div>
           </div>
         </div>

@@ -144,8 +144,8 @@ def _collect_data():
 def _build_prompt(data):
     """Build a concise, structured prompt for Claude."""
     lines = [
-        "You are an infrastructure monitoring assistant for REFORMMED, a healthcare analytics platform.",
-        "Analyze the following real-time data from the Reformmed INFRA Monitor system and provide a clear, actionable summary.",
+        "You are an infrastructure monitoring assistant for InfraPulse, used to monitor a healthcare analytics platform.",
+        "Analyze the following real-time data from the InfraPulse system and provide a clear, actionable summary.",
         "",
         "## Infrastructure Snapshot",
         f"- Machines: {data['online_machines']} online / {data['offline_machines']} offline (total: {data['total_machines']})",

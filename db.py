@@ -263,7 +263,7 @@ def init_db():
             ("smtp_host",           "smtp.gmail.com"),
             ("smtp_port",           "465"),
             ("alert_from_email",    ""),
-            ("app_name",            "Reformmed INFRA Monitor"),
+            ("app_name",            "InfraPulse"),
             ("sidebar_default",     "expanded"),
             # Master alert kill-switch — checked before every single alert
             # send, across System/Machine/DVR/DB Monitor alike. "0" mutes
@@ -303,7 +303,7 @@ def init_db():
             cur.execute("""
                 INSERT INTO webapp_users (username, email, password_hash, role,
                                           can_view_dvr, can_view_dbmon, can_view_alerts, can_view_servers)
-                VALUES ('admin', 'admin@reformmed.local', %s, 'admin', TRUE, TRUE, TRUE, TRUE)
+                VALUES ('admin', 'admin@infrapulse.local', %s, 'admin', TRUE, TRUE, TRUE, TRUE)
                 ON CONFLICT DO NOTHING
             """, (generate_password_hash(initial_pw),))
             if not os.getenv("ADMIN_INITIAL_PASSWORD"):

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ machine.system_name }} — Reformmed INFRA Monitor{% endblock %}
+{% block title %}{{ machine.system_name }} — InfraPulse{% endblock %}
 {% block page_title %}{{ machine.system_name }}{% endblock %}
 
 {% block extra_css %}
@@ -886,7 +886,7 @@ function toggleAlerts() {
 {% block extra_js %}
 <script>
 // ─────────────────────────────────────────────
-//  REFORMMED · Server Detail · Live Charts
+//  InfraPulse · Server Detail · Live Charts
 // ─────────────────────────────────────────────
 const TABLE      = {{ machine.table_name|tojson }};
 

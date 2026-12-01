@@ -30,8 +30,8 @@ export default function TwoFactorSetup() {
     <div className="auth-page">
       <main className="auth-card">
         <div className="auth-head">
-          <img className="auth-logo" src="/logo.png" alt="Reformmed logo" />
-          <div className="auth-app-name">Reformmed <span>INFRA</span> Monitor</div>
+          <img className="auth-logo" src="/logo.png" alt="InfraPulse logo" />
+          <div className="auth-app-name">Infra<span>Pulse</span></div>
           <h1>Set up 2-Step Verification</h1>
           <p>Your administrator requires 2FA on this account.</p>
           <ol className="text-muted" style={{ margin: "16px 0 0 18px", fontSize: 14, lineHeight: 1.7 }}>

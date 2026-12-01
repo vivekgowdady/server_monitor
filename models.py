@@ -245,7 +245,7 @@ class User(UserMixin):
 
     def totp_provisioning_uri(self, secret):
         """otpauth:// URI for a QR code, using a given (possibly not-yet-saved) secret."""
-        return pyotp.TOTP(secret).provisioning_uri(name=self.email, issuer_name="Reformmed INFRA Monitor")
+        return pyotp.TOTP(secret).provisioning_uri(name=self.email, issuer_name="InfraPulse")
 
     @staticmethod
     def start_totp_setup(user_id, secret):

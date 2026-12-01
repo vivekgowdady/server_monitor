@@ -1,5 +1,5 @@
 """
-Reformmed Monitoring Platform — backend API (FastAPI).
+InfraPulse — backend API (FastAPI).
 
 Run locally:  python platform/run_dev.py   (or: uvicorn app.main:app --port 8100)
 """
@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     get_settings().secret  # fail at startup, not on first login, if the secret is weak
 
-    app = FastAPI(title="Reformmed Monitoring Platform", version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title="InfraPulse", version="0.1.0", lifespan=lifespan,
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 
     @app.middleware("http")

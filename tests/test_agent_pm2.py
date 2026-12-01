@@ -1,7 +1,7 @@
 """
 Monitor agent PM2 polling (agent/agent.py). Regression tests for the
 22-23 Nov 2026 incident on 192.168.3.25: the agent's `pm2 jlist` started a
-second PM2 daemon inside reformmed-agent.service, and its workers lost the
+second PM2 daemon inside infrapulse-agent.service, and its workers lost the
 render group.
 
 The agent must stay read-only. It must never start a PM2 client, daemon or
@@ -45,7 +45,7 @@ def _load_agent():
             __import__(name)
         except ImportError:
             sys.modules[name] = _stub(name, **attrs)
-    spec = importlib.util.spec_from_file_location("reformmed_agent", os.path.join(ROOT, "agent", "agent.py"))
+    spec = importlib.util.spec_from_file_location("infrapulse_agent", os.path.join(ROOT, "agent", "agent.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -120,15 +120,15 @@ def test_axon_call_times_out_instead_of_hanging():
 def test_parse_unix_listeners_only_listening():
     text = (
         "Num       RefCount Protocol Flags    Type St Inode Path\n"
-        "0000000000000000: 00000002 00000000 00010000 0001 01 1001 /home/reformmed/.pm2/rpc.sock\n"
-        "0000000000000000: 00000003 00000000 00000000 0001 03 1002 /home/reformmed/.pm2/rpc.sock\n"
-        "0000000000000000: 00000002 00000000 00010000 0001 01 1003 /home/reformmed/.pm2/pub.sock\n"
+        "0000000000000000: 00000002 00000000 00010000 0001 01 1001 /home/opsuser/.pm2/rpc.sock\n"
+        "0000000000000000: 00000003 00000000 00000000 0001 03 1002 /home/opsuser/.pm2/rpc.sock\n"
+        "0000000000000000: 00000002 00000000 00010000 0001 01 1003 /home/opsuser/.pm2/pub.sock\n"
         "0000000000000000: 00000002 00000000 00010000 0001 01 1004 @abstract\n"
         "0000000000000000: 00000002 00000000 00000000 0002 01 1005\n"
     )
     assert agent._parse_unix_listeners(text) == {
-        "/home/reformmed/.pm2/rpc.sock": {"1001"},
-        "/home/reformmed/.pm2/pub.sock": {"1003"},
+        "/home/opsuser/.pm2/rpc.sock": {"1001"},
+        "/home/opsuser/.pm2/pub.sock": {"1003"},
     }
 
 
@@ -136,23 +136,23 @@ def test_parse_unix_listeners_only_listening():
 
 def _state(**kw):
     st = {"daemons": {100}, "pidfile": 100, "pidfile_stale": False,
-          "rpc": {100}, "pub": {100}, "units": {100: "pm2-reformmed.service"},
-          "main_pids": {"pm2-reformmed.service": 100}}
+          "rpc": {100}, "pub": {100}, "units": {100: "pm2-opsuser.service"},
+          "main_pids": {"pm2-opsuser.service": 100}}
     st.update(kw)
     return st
 
 
 def test_healthy_daemon_is_queryable():
-    assert agent._assess_pm2_home(_state(), "reformmed-agent.service") == (100, [])
+    assert agent._assess_pm2_home(_state(), "infrapulse-agent.service") == (100, [])
 
 
 def test_incident_two_daemons_fails_closed():
     """The exact 22 Nov layout: agent-spawned 1677214 owns the sockets, systemd's 1677226 owns pm2.pid."""
     st = {"daemons": {1677214, 1677226}, "pidfile": 1677226, "pidfile_stale": False,
           "rpc": {1677214}, "pub": {1677214},
-          "units": {1677214: "reformmed-agent.service", 1677226: "pm2-reformmed.service"},
-          "main_pids": {"pm2-reformmed.service": 1677226}}
-    pid, issues = agent._assess_pm2_home(st, "reformmed-agent.service")
+          "units": {1677214: "infrapulse-agent.service", 1677226: "pm2-opsuser.service"},
+          "main_pids": {"pm2-opsuser.service": 1677226}}
+    pid, issues = agent._assess_pm2_home(st, "infrapulse-agent.service")
     assert pid is None
     cats = {c for c, _ in issues}
     assert {"duplicate daemons", "socket/pid mismatch", "daemon in agent cgroup"} <= cats
@@ -165,11 +165,11 @@ def test_incident_two_daemons_fails_closed():
     ({"pub": set()}, "socket/pid mismatch"),          # no listener
     ({"pidfile": None}, "socket/pid mismatch"),       # pm2.pid missing
     ({"pidfile": 999}, "socket/pid mismatch"),        # pm2.pid disagrees
-    ({"main_pids": {"pm2-reformmed.service": 555}}, "not service MainPID"),
-    ({"units": {100: "reformmed-agent.service"}, "main_pids": {}}, "daemon in agent cgroup"),
+    ({"main_pids": {"pm2-opsuser.service": 555}}, "not service MainPID"),
+    ({"units": {100: "infrapulse-agent.service"}, "main_pids": {}}, "daemon in agent cgroup"),
 ])
 def test_ambiguous_ownership_fails_closed(kw, cat):
-    pid, issues = agent._assess_pm2_home(_state(**kw), "reformmed-agent.service")
+    pid, issues = agent._assess_pm2_home(_state(**kw), "infrapulse-agent.service")
     assert pid is None
     assert cat in {c for c, _ in issues}
 
@@ -201,7 +201,7 @@ def no_spawning(monkeypatch):
 
 
 def _home(**kw):
-    h = {"user": "reformmed", "home": "/home/reformmed/.pm2", "pid": 100, "daemons": [100], "issues": []}
+    h = {"user": "opsuser", "home": "/home/opsuser/.pm2", "pid": 100, "daemons": [100], "issues": []}
     h.update(kw)
     return h
 
@@ -217,8 +217,8 @@ def test_unhealthy_home_reported_not_queried(monkeypatch, no_spawning, home):
     procs = agent.get_pm2_processes()
     assert len(procs) == 1
     entry = procs[0]
-    assert entry["status"] == "errored" and entry["pm2_user"] == "reformmed"
-    assert entry["name"].startswith("⚠ PM2 daemon reformmed:")
+    assert entry["status"] == "errored" and entry["pm2_user"] == "opsuser"
+    assert entry["name"].startswith("⚠ PM2 daemon opsuser:")
 
 
 def test_healthy_home_queried_over_socket_only(monkeypatch, no_spawning):
@@ -231,7 +231,7 @@ def test_healthy_home_queried_over_socket_only(monkeypatch, no_spawning):
     monkeypatch.setattr(agent, "_pm2_homes", lambda force=False: [_home()])
     monkeypatch.setattr(agent, "_pm2_rpc", fake_rpc)
     procs = agent.get_pm2_processes()
-    assert calls == [(os.path.join("/home/reformmed/.pm2", "rpc.sock"), "getMonitorData", ({},))]
+    assert calls == [(os.path.join("/home/opsuser/.pm2", "rpc.sock"), "getMonitorData", ({},))]
     assert procs[0]["name"] == "chennai_cash_counter_cam12_camera"
     assert procs[0]["restarts"] == 3 and procs[0]["mem_mb"] == 200.0
 
@@ -250,4 +250,4 @@ def test_issue_entry_parses_as_down_on_dashboard():
     from blueprints.servers import parse_pm2
     entry = agent._pm2_issue_entry(_home(), [("duplicate daemons", "x")])
     parsed = parse_pm2(json.dumps([entry]))
-    assert parsed[0]["status"] == "errored" and parsed[0]["user"] == "reformmed"
+    assert parsed[0]["status"] == "errored" and parsed[0]["user"] == "opsuser"

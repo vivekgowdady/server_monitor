@@ -160,7 +160,7 @@ def two_factor_setup(user: User = Depends(signed_in_user), db: Session = Depends
     if not user.totp_secret:
         user.totp_secret = pyotp.random_base32()
         db.add(user)
-    uri = pyotp.TOTP(user.totp_secret).provisioning_uri(name=user.email, issuer_name="Reformmed INFRA Monitor")
+    uri = pyotp.TOTP(user.totp_secret).provisioning_uri(name=user.email, issuer_name="InfraPulse")
     img = qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
     return TwoFactorSetupOut(secret=user.totp_secret, otpauth_uri=uri, qr_svg=img.to_string(encoding="unicode"))
 

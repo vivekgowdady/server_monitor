@@ -1,5 +1,5 @@
 """
-REFORMMED Offline Checker + Alerter (v2 — DB-driven config)
+InfraPulse Offline Checker + Alerter (v2 — DB-driven config)
 Reads thresholds and recipients from the alert_config table (managed via webapp).
 Falls back to env vars if table not yet populated.
 """
@@ -212,7 +212,7 @@ def _render_alert(alert_type: str, system_name: str, location: str,
     <table style="width:100%;border-collapse:collapse;">{html_rows}</table>
   </div>
   <div style="background:#f7f7f9;padding:10px 22px;border-top:1px solid #eee;">
-    <span style="font-size:11px;color:#a0a4ab;">Reformmed INFRA Monitor · automated alert</span>
+    <span style="font-size:11px;color:#a0a4ab;">InfraPulse · automated alert</span>
   </div>
 </div>
 """
@@ -227,7 +227,7 @@ def _send_email(subject: str, plain: str, html: str, to_list: list[str]) -> bool
         return False
     try:
         msg = MIMEMultipart("alternative")
-        msg["Subject"] = clean_header(f"[REFORMMED] {subject}")
+        msg["Subject"] = clean_header(f"[InfraPulse] {subject}")
         msg["From"]    = _smtp_runtime["from_addr"] or user
         msg["To"]      = ", ".join(to_list)
         msg.attach(MIMEText(plain, "plain"))

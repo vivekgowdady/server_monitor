@@ -1,4 +1,4 @@
-name: Deploy — REFORMMED Monitor
+name: Deploy — InfraPulse
 
 on:
   push:

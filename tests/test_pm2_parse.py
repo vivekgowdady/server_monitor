@@ -46,8 +46,8 @@ def test_garbage_and_missing_input():
     assert len(parse_pm2({"processes": [{"name": "x", "status": "errored"}]})) == 1
 
 
-def test_reformmed_agent_shape_with_two_daemons():
-    # What /opt/reformmed-agent/agent.py sends: one entry per app, tagged
+def test_agent_shape_with_two_daemons():
+    # What /opt/infrapulse-agent/agent.py sends: one entry per app, tagged
     # with the daemon (user) it came from. ids clash across daemons.
     procs = parse_pm2([
         {"name": "jammu_cam2_pharmacy", "pm_id": 2, "pm2_user": "root", "status": "online",

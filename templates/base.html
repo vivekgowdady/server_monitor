@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}Reformmed INFRA Monitor{% endblock %}</title>
+  <title>{% block title %}InfraPulse{% endblock %}</title>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <script>
     // Set the theme before first paint so pages never flash the wrong colours.
@@ -22,7 +22,7 @@
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <style>
-    /* ── Design tokens — Reformmed brand (logo sky-blue #38b0f8 + green) ──
+    /* ── Design tokens — InfraPulse brand (logo sky-blue #38b0f8 + green) ──
        Every template styles itself with these variables, so light and dark
        stay matched. --bg page, --bg2 card surface, --bg3 raised surface. */
     :root,[data-theme="dark"]{
@@ -440,8 +440,8 @@
 <header id="appbar">
   <div class="appbar-row">
     <a class="logo-brand" href="{{ url_for('home.index') }}">
-      <img class="logo-icon" src="{{ url_for('static', filename='logo.png') }}" alt="Reformmed logo">
-      <span class="brand"><span><b>Reformmed</b> <span class="brand-accent">INFRA</span> Monitor</span><small>Infrastructure observability</small></span>
+      <img class="logo-icon" src="{{ url_for('static', filename='logo.png') }}" alt="InfraPulse logo">
+      <span class="brand"><span><b>Infra</b><span class="brand-accent">Pulse</span></span><small>Infrastructure observability</small></span>
       <span class="brand-page">{% block page_title %}Dashboard{% endblock %}</span>
     </a>
     <div class="appbar-spacer"></div>

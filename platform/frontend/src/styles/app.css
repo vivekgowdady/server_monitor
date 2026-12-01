@@ -1,5 +1,5 @@
 /* Copied from the legacy app (templates/base.html) so both apps share one design. */
-/* ── Design tokens — Reformmed brand (logo sky-blue #38b0f8 + green) ──
+/* ── Design tokens — InfraPulse brand (logo sky-blue #38b0f8 + green) ──
    Every template styles itself with these variables, so light and dark
    stay matched. --bg page, --bg2 card surface, --bg3 raised surface. */
 :root,[data-theme="dark"]{

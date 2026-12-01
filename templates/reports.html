@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Reports — Reformmed INFRA Monitor{% endblock %}
+{% block title %}Reports — InfraPulse{% endblock %}
 {% block page_title %}Reports{% endblock %}
 
 {% block extra_css %}
@@ -348,7 +348,7 @@ function renderDocument(d) {
   var T = d.totals, html = [];
 
   html.push('<header class="doc-cover"><div class="doc-brand"><img src="' + esc(LOGO_URL) + '" alt="">' +
-    '<div><div class="bn">Reformmed INFRA Monitor</div><h2>' + esc(d.title) + '</h2>' +
+    '<div><div class="bn">InfraPulse</div><h2>' + esc(d.title) + '</h2>' +
     '<div class="doc-period">' + dt(d.period.start) + ' &nbsp;→&nbsp; ' + dt(d.period.end) + '</div></div></div>' +
     '<div class="doc-meta"><span>Generated</span><b>' + dt(d.generated_at) + '</b><span>Prepared by</span><b>' + esc(d.generated_by) + '</b>' +
     '<span>Servers</span><b>' + T.servers + '</b><span>Resolution</span><b>' + bucketLabel(d.period.bucket_seconds) + ' averages</b></div></header>');
@@ -445,7 +445,7 @@ function renderDocument(d) {
   }
   if (S.raw) html.push('<section class="doc-server" id="raw-section"><h2 class="doc-h" style="margin-top:0;">Raw data</h2><p class="doc-empty">Loading readings…</p></section>');
 
-  html.push('<footer class="doc-foot"><span>Reformmed INFRA Monitor · ' + esc(d.title) + '</span><span>Generated ' + dt(d.generated_at) + ' by ' + esc(d.generated_by) + '</span></footer>');
+  html.push('<footer class="doc-foot"><span>InfraPulse · ' + esc(d.title) + '</span><span>Generated ' + dt(d.generated_at) + ' by ' + esc(d.generated_by) + '</span></footer>');
 
   var doc = document.getElementById('report-doc');
   DOC_CHARTS.forEach(function(c) { if (c) c.destroy(); }); DOC_CHARTS = [];

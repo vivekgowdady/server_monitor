@@ -481,7 +481,7 @@ def download():
     for r in rows:
         writer.writerow([_cell(r.get(c, "—")) for c in columns])
 
-    filename = f"reformmed_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"infrapulse_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
     return Response(
         buf.getvalue(),
         mimetype="text/csv",

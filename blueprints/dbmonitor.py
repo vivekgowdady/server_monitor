@@ -996,7 +996,7 @@ def _sync_and_check_locations(cur, watch, watch_id, schema, table, area_col, raw
                     if a_is_dead:
                         if _claim_dead_alert(cur, "dbmon_watch_areas", a["id"], now):
                             pending.append(dict(
-                                subject=f"[REFORMMED] ⚠ Data stopped: {lv} / {av} ({label})",
+                                subject=f"[InfraPulse] ⚠ Data stopped: {lv} / {av} ({label})",
                                 body=(
                                     f"Table: {schema}.{table}\n"
                                     f"Location: {lv}\n"
@@ -1013,7 +1013,7 @@ def _sync_and_check_locations(cur, watch, watch_id, schema, table, area_col, raw
                     elif a["was_dead"]:
                         if _claim_resumed_alert(cur, "dbmon_watch_areas", a["id"]):
                             pending.append(dict(
-                                subject=f"[REFORMMED] ✅ Data resumed: {lv} / {av} ({label})",
+                                subject=f"[InfraPulse] ✅ Data resumed: {lv} / {av} ({label})",
                                 body=(
                                     f"Table: {schema}.{table}\n"
                                     f"Location: {lv}\n"
@@ -1049,7 +1049,7 @@ def _sync_and_check_locations(cur, watch, watch_id, schema, table, area_col, raw
                 if loc_is_dead:
                     if _claim_dead_alert(cur, "dbmon_watch_locations", loc["id"], now):
                         pending.append(dict(
-                            subject=f"[REFORMMED] ⚠ Data stopped: {lv} ({label})",
+                            subject=f"[InfraPulse] ⚠ Data stopped: {lv} ({label})",
                             body=(
                                 f"Table: {schema}.{table}\n"
                                 f"Location: {lv}\n"
@@ -1065,7 +1065,7 @@ def _sync_and_check_locations(cur, watch, watch_id, schema, table, area_col, raw
                 elif loc["was_dead"]:
                     if _claim_resumed_alert(cur, "dbmon_watch_locations", loc["id"]):
                         pending.append(dict(
-                            subject=f"[REFORMMED] ✅ Data resumed: {lv} ({label})",
+                            subject=f"[InfraPulse] ✅ Data resumed: {lv} ({label})",
                             body=(
                                 f"Table: {schema}.{table}\n"
                                 f"Location: {lv}\n"
@@ -1234,7 +1234,7 @@ def check_watch(watch_id):
                         # Send if never sent, or last sent >= ALERT_REPEAT_HOURS ago
                         if _claim_dead_alert(cur, "dbmon_watches", watch_id, now):
                             pending_watch.append(dict(
-                                subject=f"[REFORMMED] ⚠ Data stopped: {name}",
+                                subject=f"[InfraPulse] ⚠ Data stopped: {name}",
                                 body=(
                                     f"Table: {schema}.{table}\n"
                                     f"Connection: {watch['conn_name'] if 'conn_name' in watch else ''}\n"
@@ -1248,7 +1248,7 @@ def check_watch(watch_id):
                         # Data is live — send recovery email if it was previously dead
                         if _claim_resumed_alert(cur, "dbmon_watches", watch_id):
                             pending_watch.append(dict(
-                                subject=f"[REFORMMED] ✅ Data resumed: {name}",
+                                subject=f"[InfraPulse] ✅ Data resumed: {name}",
                                 body=(
                                     f"Table: {schema}.{table}\n"
                                     f"Status: Data is flowing again.\n"

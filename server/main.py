@@ -1,5 +1,5 @@
 """
-Reformmed INFRA Monitor API — Receives metrics from agents
+InfraPulse API — Receives metrics from agents
 Improvements:
   - SQL injection protection via table_name whitelist validation
   - /machines endpoint to list registered machines
@@ -100,7 +100,7 @@ async def lifespan(app: FastAPI):
     await pool.close()
 
 # No public Swagger/OpenAPI pages — this API is only for the agents.
-app = FastAPI(title="Reformmed INFRA Monitor API", lifespan=lifespan,
+app = FastAPI(title="InfraPulse API", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 # Agent payloads are a few KB; cap them so a key holder can't exhaust memory

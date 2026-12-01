@@ -1,4 +1,4 @@
-# REFORMMED Monitor — Custom Flask Dashboard
+# InfraPulse — Custom Flask Dashboard
 
 Replaces Grafana with a fully custom Flask web app integrated directly into the existing PostgreSQL + FastAPI stack.
 

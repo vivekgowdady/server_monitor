@@ -415,8 +415,8 @@ def test_alert(alert_type):
     recipients = (config.get("notify_emails") or os.getenv("ALERT_TO", "")
                   or ", ".join(r["email"] for r in list_alert_recipients()))
     ok = send_alert_email(
-        subject=f"[TEST] {alert_type.upper()} alert — Reformmed INFRA Monitor",
-        body=f"This is a test alert for type '{alert_type}'.\nSent from Reformmed INFRA Monitor.",
+        subject=f"[TEST] {alert_type.upper()} alert — InfraPulse",
+        body=f"This is a test alert for type '{alert_type}'.\nSent from InfraPulse.",
         recipients=recipients,
     )
     flash(f"Test email {'sent' if ok else 'failed'} for '{alert_type}'.", "success" if ok else "danger")

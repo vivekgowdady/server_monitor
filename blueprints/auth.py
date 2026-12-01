@@ -93,7 +93,7 @@ def google_login():
     # Force https for the callback URL EXCEPT on localhost — production sits
     # behind a reverse proxy doing SSL termination, so Flask only sees plain
     # HTTP from the proxy unless told otherwise, and Google only has the
-    # https://infra.reformmed.tech/... redirect URI registered. Locally,
+    # production domain's redirect URI registered. Locally,
     # though, there's no proxy and no https at all, so forcing https there
     # would build a URL Google doesn't have registered and that wouldn't
     # work even if it did.
@@ -124,10 +124,10 @@ def google_callback():
 
     # No auto-provisioning: an admin has to have already created the account
     # with this exact email. Anyone whose Google account isn't already a
-    # REFORMMED user is turned away here, not silently signed up.
+    # InfraPulse user is turned away here, not silently signed up.
     user = User.get_by_email(email)
     if not user or not user.is_active:
-        flash(f"No REFORMMED account found for {email}. Ask an admin to create one first.", "danger")
+        flash(f"No InfraPulse account found for {email}. Ask an admin to create one first.", "danger")
         return redirect(url_for("auth.login"))
 
     if user.totp_enabled:
@@ -200,7 +200,7 @@ def forgot_password_send():
         otp = f"{secrets.randbelow(1_000_000):06d}"
         User.set_reset_otp(user.id, otp)
         send_alert_email(
-            "Reformmed INFRA Monitor — Password Reset Code",
+            "InfraPulse — Password Reset Code",
             f"Your password reset code is: {otp}\n\n"
             f"This code expires in 15 minutes. If you didn't request this, "
             f"you can safely ignore this email.",
@@ -364,7 +364,7 @@ def totp_setup():
     if not current_user.totp_secret:
         User.start_totp_setup(current_user.id, secret)
 
-    uri = pyotp.TOTP(secret).provisioning_uri(name=current_user.email, issuer_name="Reformmed INFRA Monitor")
+    uri = pyotp.TOTP(secret).provisioning_uri(name=current_user.email, issuer_name="InfraPulse")
     img = qrcode.make(uri)
     buf = io.BytesIO()
     img.save(buf, format="PNG")

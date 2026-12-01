@@ -1,5 +1,5 @@
 """
-Reformmed INFRA Monitor — Flask Web Dashboard
+InfraPulse — Flask Web Dashboard
 """
 import hmac
 import os

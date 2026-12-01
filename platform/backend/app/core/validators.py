@@ -1,7 +1,7 @@
 """Shared field types.
 
 Email is checked for shape only: strict validators (email-validator) reject
-special-use domains such as the seeded admin's admin@reformmed.local.
+special-use domains such as the seeded admin's admin@infrapulse.local.
 """
 import re
 from typing import Annotated

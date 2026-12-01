@@ -55,12 +55,12 @@ const FIELDS: Record<string, [string, string, string][]> = {
   telegram: [["bot_token", "Bot token", "123456789:AA…  (from @BotFather)"], ["chat_id", "Chat ID", "-1001234567890"]],
   slack: [["webhook_url", "Incoming webhook URL", "https://hooks.slack.com/services/…"]],
   teams: [["webhook_url", "Incoming webhook URL", "https://…webhook.office.com/…"]],
-  webhook: [["url", "URL", "https://example.com/hooks/incidents"], ["secret", "Signing secret (optional)", "used for the X-Reformmed-Signature header"]],
+  webhook: [["url", "URL", "https://example.com/hooks/incidents"], ["secret", "Signing secret (optional)", "used for the X-InfraPulse-Signature header"]],
 };
 const HELP: Record<string, string> = {
   telegram: "Create a bot with @BotFather and copy its token. Add the bot to your group, send a message, then open https://api.telegram.org/bot<token>/getUpdates to find the chat ID.",
   email: "Uses the SMTP server from Settings → Email / SMTP.",
-  webhook: "Receives JSON {event, incident{…}}. With a secret, the body is signed: X-Reformmed-Signature: sha256=<HMAC>.",
+  webhook: "Receives JSON {event, incident{…}}. With a secret, the body is signed: X-InfraPulse-Signature: sha256=<HMAC>.",
   slack: "Slack → Apps → Incoming Webhooks → Add to a channel.",
   teams: "Teams channel → Connectors / Workflows → Incoming Webhook.",
 };

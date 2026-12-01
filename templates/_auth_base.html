@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <title>{% block title %}Sign in — Reformmed INFRA Monitor{% endblock %}</title>
+  <title>{% block title %}Sign in — InfraPulse{% endblock %}</title>
   <script>
     (function(){
       var t = null;
@@ -79,8 +79,8 @@
 <body>
   <main class="auth-card">
     <div class="auth-head">
-      <img class="logo" src="{{ url_for('static', filename='logo.png') }}" alt="Reformmed logo">
-      <div class="app-name">Reformmed <span>INFRA</span> Monitor</div>
+      <img class="logo" src="{{ url_for('static', filename='logo.png') }}" alt="InfraPulse logo">
+      <div class="app-name">Infra<span>Pulse</span></div>
       {% block head %}{% endblock %}
     </div>
     <div class="auth-body">
@@ -96,7 +96,7 @@
     </div>
   </main>
   <div class="footer">
-    <span>Reformmed INFRA Monitor</span>
+    <span>InfraPulse</span>
     <button class="theme-btn" id="themeBtn" type="button" onclick="toggleTheme()" title="Switch light / dark theme" aria-label="Switch light or dark theme"></button>
   </div>
   <script>

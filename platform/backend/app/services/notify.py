@@ -136,7 +136,7 @@ class Message:
         link = f"<p><a href='{e(self.link)}'>Open incident</a></p>" if self.link else ""
         return (f"<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'><h2 style='margin:0 0 12px'>{e(self.subject)}</h2>"
                 f"<table>{rows}</table><p style='white-space:pre-line'>{e(self.detail)}</p>{link}"
-                f"<p style='color:#94a3b8;font-size:12px'>Reformmed INFRA Monitor</p></div>")
+                f"<p style='color:#94a3b8;font-size:12px'>InfraPulse</p></div>")
 
     def payload(self) -> dict:
         return {"event": f"incident.{self.kind}", "incident": {
@@ -181,10 +181,10 @@ def _send_teams(cfg: dict, m: Message) -> None:
 
 def _send_webhook(cfg: dict, m: Message) -> None:
     body = json.dumps(m.payload(), separators=(",", ":")).encode()
-    headers = {"Content-Type": "application/json", "User-Agent": "Reformmed-Monitor/1.0"}
+    headers = {"Content-Type": "application/json", "User-Agent": "InfraPulse/1.0"}
     if cfg.get("secret"):
         sig = hmac.new(cfg["secret"].encode(), body, hashlib.sha256).hexdigest()
-        headers["X-Reformmed-Signature"] = f"sha256={sig}"
+        headers["X-InfraPulse-Signature"] = f"sha256={sig}"
     _post(cfg["url"], content=body, headers=headers)
 
 
@@ -196,7 +196,7 @@ def _send_email(cfg: dict, m: Message, smtp: dict) -> None:
     msg["From"] = smtp.get("from") or smtp["username"]
     msg["To"] = ", ".join(cfg["recipients"])
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain="reformmed-monitor")
+    msg["Message-ID"] = make_msgid(domain="infrapulse")
     msg.attach(MIMEText(m.text(), "plain", "utf-8"))
     msg.attach(MIMEText(m.html(), "html", "utf-8"))
     port = int(smtp.get("port") or 465)

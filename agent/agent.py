@@ -4,18 +4,27 @@ import re, shutil, struct, itertools
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 
-# Load .env file
-load_dotenv('/opt/reformmed-agent/.env')
+# Load .env: the InfraPulse install path, or the folder older installs used.
+for _env_file in ('/opt/infrapulse-agent/.env', '/opt/reformmed-agent/.env'):
+    if os.path.exists(_env_file):
+        load_dotenv(_env_file)
+        break
+
+
+def _setting(name, default):
+    """INFRAPULSE_<name>, or REFORMMED_<name> as set on agents installed
+    before the rename, so existing machines keep reporting unchanged."""
+    return os.getenv(f"INFRAPULSE_{name}") or os.getenv(f"REFORMMED_{name}") or default
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [AGENT] %(message)s")
 log = logging.getLogger("agent")
 
 # Read config from environment
-API_URL = os.getenv("REFORMMED_API_URL", "http://localhost:8000")
-API_KEY = os.getenv("REFORMMED_API_SECRET", "")
-SYSTEM_NAME = os.getenv("REFORMMED_SYSTEM_NAME", "unknown")
-LOCATION = os.getenv("REFORMMED_LOCATION", "unknown")
-INTERVAL = int(os.getenv("REFORMMED_INTERVAL", "15"))
+API_URL = _setting("API_URL", "http://localhost:8000")
+API_KEY = _setting("API_SECRET", "")
+SYSTEM_NAME = _setting("SYSTEM_NAME", "unknown")
+LOCATION = _setting("LOCATION", "unknown")
+INTERVAL = int(_setting("INTERVAL", "15"))
 
 # GPU detection
 GPU_TYPE = None
@@ -72,10 +81,10 @@ except ImportError:          # not Linux — only happens when the test suite im
 #     dashboard as a down PM2 process and is logged at CRITICAL.
 _PM2_DAEMON_RE = re.compile(r"God Daemon \((.+?)\)")
 _PM2_DAEMON_CACHE_SECS = 60
-# Reuse the last process list this long, so a short REFORMMED_INTERVAL does
+# Reuse the last process list this long, so a short INFRAPULSE_INTERVAL does
 # not hit the daemon on every send.
-PM2_REFRESH_SECS = int(os.getenv("REFORMMED_PM2_REFRESH_SECS", "10"))
-PM2_RPC_TIMEOUT = float(os.getenv("REFORMMED_PM2_RPC_TIMEOUT", "5"))
+PM2_REFRESH_SECS = int(_setting("PM2_REFRESH_SECS", "10"))
+PM2_RPC_TIMEOUT = float(_setting("PM2_RPC_TIMEOUT", "5"))
 _pm2_home_cache = {"ts": 0.0, "homes": []}
 _pm2_result_cache = {"ts": 0.0, "procs": []}
 _pm2_warned = set()
@@ -120,7 +129,7 @@ def _proc_cgroup(pid):
 
 
 def _cgroup_unit(cgroup_path):
-    """The innermost *.service / *.scope in a cgroup path, e.g. 'pm2-reformmed.service'."""
+    """The innermost *.service / *.scope in a cgroup path, e.g. 'pm2-opsuser.service'."""
     for part in reversed(cgroup_path.split("/")):
         if part.endswith((".service", ".scope")):
             return part
@@ -818,7 +827,7 @@ def startup_banner():
         log.info(f"✅ PM2 {h['user']} ({h['home']}): daemon pid(s) {_pids(h['daemons']) or '-'} [{state}]")
         _log_pm2_issues(h["home"], h["issues"])
     log.info("=======================================================")
-    log.info("  REFORMMED Monitor Agent")
+    log.info("  InfraPulse Agent")
     log.info(f"  System   : {SYSTEM_NAME}")
     log.info(f"  Location : {LOCATION}")
     log.info(f"  Server   : {API_URL}")

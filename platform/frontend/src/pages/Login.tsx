@@ -40,10 +40,10 @@ export default function Login() {
     <div className="auth-page">
       <main className="auth-card">
         <div className="auth-head">
-          <img className="auth-logo" src="/logo.png" alt="Reformmed logo" />
-          <div className="auth-app-name">Reformmed <span>INFRA</span> Monitor</div>
+          <img className="auth-logo" src="/logo.png" alt="InfraPulse logo" />
+          <div className="auth-app-name">Infra<span>Pulse</span></div>
           {step === "password" ? (
-            <><h1>Sign in</h1><p>to continue to Reformmed INFRA Monitor</p></>
+            <><h1>Sign in</h1><p>to continue to InfraPulse</p></>
           ) : (
             <><h1>2-Step Verification</h1><p>Enter the 6-digit code from your authenticator app</p></>
           )}
@@ -92,7 +92,7 @@ export default function Login() {
         </div>
       </main>
       <div className="auth-footer">
-        <span>Reformmed INFRA Monitor</span>
+        <span>InfraPulse</span>
         <button className="icon-btn" type="button" onClick={toggleTheme} title="Switch light / dark theme"
                 aria-label="Switch light or dark theme">
           <Icon name={theme === "dark" ? "sun" : "moon"} size={18} />

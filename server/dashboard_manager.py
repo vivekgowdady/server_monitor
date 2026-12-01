@@ -1,5 +1,5 @@
 """
-REFORMMED Dashboard Manager — Creates SMART dashboards that adapt to GPU types
+InfraPulse Dashboard Manager — Creates SMART dashboards that adapt to GPU types
 Improvements over original:
   - Grafana startup retry (was crashing if Grafana not ready yet)
   - Uses httpx (async) instead of synchronous urllib
@@ -248,7 +248,7 @@ def create_smart_dashboard(system_name, location, table_name, gpu_config):
     return {
         "dashboard": {
             "title": title, "uid": uid,
-            "tags": ["machine", "reformmed", "complete"],
+            "tags": ["machine", "infrapulse", "complete"],
             "timezone": "browser", "schemaVersion": 38, "refresh": "5s",
             "panels": panels,
         },

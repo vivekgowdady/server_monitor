@@ -73,7 +73,7 @@ def get_settings(db: Session = Depends(get_db), _: User = Depends(require_admin)
     v = s.get_many(db)
     return {
         "general": {
-            "app_name": v.get("app_name", "Reformmed INFRA Monitor"),
+            "app_name": v.get("app_name", "InfraPulse"),
             "home_refresh_secs": int(v.get("home_refresh_secs", "2") or 2),
         },
         "retention": {

@@ -186,7 +186,7 @@ function Document({ doc, raw, logo }: { doc: Doc; raw: Table | null; logo: strin
       <div className="doc-cover">
         <div className="doc-brand">
           <img src={logo} alt="" />
-          <div><div className="bn">Reformmed INFRA Monitor</div><h2>{doc.title}</h2>
+          <div><div className="bn">InfraPulse</div><h2>{doc.title}</h2>
             <div className="doc-period">{fmtDt(doc.period.start)} → {fmtDt(doc.period.end)}</div></div>
         </div>
         <div className="doc-meta">
@@ -252,7 +252,7 @@ function Document({ doc, raw, logo }: { doc: Doc; raw: Table | null; logo: strin
         </section>
       )}
 
-      <div className="doc-foot"><span>Reformmed INFRA Monitor · {doc.title}</span><span>Generated {fmtDt(doc.generated_at)} by {doc.generated_by}</span></div>
+      <div className="doc-foot"><span>InfraPulse · {doc.title}</span><span>Generated {fmtDt(doc.generated_at)} by {doc.generated_by}</span></div>
     </article>
   );
 }

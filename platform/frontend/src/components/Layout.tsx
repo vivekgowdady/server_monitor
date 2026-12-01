@@ -163,9 +163,9 @@ export default function Layout() {
       <header id="appbar">
         <div className="appbar-row">
           <Link className="logo-brand" to="/">
-            <img className="logo-icon" src="/logo.png" alt="Reformmed logo" />
+            <img className="logo-icon" src="/logo.png" alt="InfraPulse logo" />
             <span className="brand">
-              <span><b>Reformmed</b> <span className="brand-accent">INFRA</span> Monitor</span>
+              <span><b>Infra</b><span className="brand-accent">Pulse</span></span>
               <small>Infrastructure observability</small>
             </span>
             <span className="brand-page">{pageTitle === "Home" ? "Dashboard" : pageTitle}</span>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Settings — Reformmed INFRA Monitor{% endblock %}
+{% block title %}Settings — InfraPulse{% endblock %}
 {% block page_title %}Settings{% endblock %}
 
 {% block extra_css %}
@@ -74,7 +74,7 @@
             <button type="button" class="btn" id="ak-show">Show</button>
             <button type="button" class="btn btn-primary" id="ak-copy">Copy</button>
           </div>
-          <div class="field-hint">Set this as <code>REFORMMED_API_SECRET</code> on each agent machine.</div>
+          <div class="field-hint">Set this as <code>INFRAPULSE_API_SECRET</code> on each agent machine.</div>
         </div>
         {% else %}
         <div class="empty-chart" style="min-height:100px;"><b>No key yet</b>Restart the webapp or press Regenerate.</div>
@@ -89,8 +89,8 @@
       <div class="panel">
         <div class="panel-head"><div><div class="panel-title">Agent setup</div></div></div>
         <div class="info-list">
-          <div class="info-item"><span class="dotx" style="background:var(--g-ocean)">1</span><div><b>REFORMMED_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
-          <div class="info-item"><span class="dotx" style="background:var(--g-violet)">2</span><div><b>REFORMMED_API_SECRET</b><span>The key on the left.</span></div></div>
+          <div class="info-item"><span class="dotx" style="background:var(--g-ocean)">1</span><div><b>INFRAPULSE_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
+          <div class="info-item"><span class="dotx" style="background:var(--g-violet)">2</span><div><b>INFRAPULSE_API_SECRET</b><span>The key on the left.</span></div></div>
           <div class="info-item"><span class="dotx" style="background:var(--g-sunset)">!</span><div><b>Keep it private</b><span>Anyone with this key can send data as an agent. Regenerate it if it leaks.</span></div></div>
         </div>
       </div>
@@ -140,7 +140,7 @@
         <form method="POST" action="{{ url_for('settings.save') }}">
           <div class="form-group">
             <label for="st-name">App name</label>
-            <input type="text" id="st-name" name="app_name" value="{{ s.get('app_name','Reformmed INFRA Monitor') }}">
+            <input type="text" id="st-name" name="app_name" value="{{ s.get('app_name','InfraPulse') }}">
             <div class="field-hint">Shown in the browser title bar.</div>
           </div>
           <div class="form-group">
@@ -191,7 +191,7 @@
             <div class="field-hint">Metric rows and alert logs older than this are deleted automatically by the background checker every 6 hours (and right after it starts). Default: <strong>7 days</strong>.</div>
           </div>
           <!-- Hidden fields -->
-          <input type="hidden" name="app_name" value="{{ s.get('app_name','Reformmed INFRA Monitor') }}">
+          <input type="hidden" name="app_name" value="{{ s.get('app_name','InfraPulse') }}">
           <input type="hidden" name="home_refresh_secs" value="{{ s.get('home_refresh_secs','2') }}">
           <input type="hidden" name="sidebar_default" value="{{ s.get('sidebar_default','expanded') }}">
           <input type="hidden" name="smtp_host" value="{{ s.get('smtp_host','smtp.gmail.com') }}">
@@ -267,11 +267,11 @@
           <div class="field-hint" style="margin:-8px 0 14px;">The password field is always blank when the page loads — it is never sent back to your browser. Only fill it in to change it.</div>
           <div class="form-group">
             <label for="st-from">From email (sender)</label>
-            <input type="email" id="st-from" name="alert_from_email" value="{{ s.get('alert_from_email','') }}" placeholder="info@reformmed.ai">
+            <input type="email" id="st-from" name="alert_from_email" value="{{ s.get('alert_from_email','') }}" placeholder="alerts@example.com">
             <div class="field-hint">If blank, the SMTP username is used.</div>
           </div>
           <!-- Hidden fields -->
-          <input type="hidden" name="app_name" value="{{ s.get('app_name','Reformmed INFRA Monitor') }}">
+          <input type="hidden" name="app_name" value="{{ s.get('app_name','InfraPulse') }}">
           <input type="hidden" name="home_refresh_secs" value="{{ s.get('home_refresh_secs','2') }}">
           <input type="hidden" name="sidebar_default" value="{{ s.get('sidebar_default','expanded') }}">
           <input type="hidden" name="data_retention_days" value="{{ s.get('data_retention_days','7') }}">

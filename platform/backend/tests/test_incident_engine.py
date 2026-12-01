@@ -217,7 +217,7 @@ def test_webhook_is_signed(monkeypatch):
     m = notify.Message(kind="opened", incident_id=7, severity="high", title="t", detail="d", status="open", opened_at="now")
     assert notify.deliver("webhook", {"url": "https://hook", "secret": "s3"}, m) is None
     expected = "sha256=" + hmac.new(b"s3", seen["content"], hashlib.sha256).hexdigest()
-    assert seen["headers"]["X-Reformmed-Signature"] == expected
+    assert seen["headers"]["X-InfraPulse-Signature"] == expected
     assert b'"event":"incident.opened"' in seen["content"]
 
 

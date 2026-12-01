@@ -375,3 +375,56 @@ def metric_history(cur, table_name, metric, start=None, end=None, hours=1, mount
                 "a_total": round(totals["a"], 2), "b_total": round(totals["b"], 2),
                 "samples": count})
     return out
+
+
+def _fmt_secs(s: float) -> str:
+    s = int(s)
+    m, sec = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}h {m}m {sec}s" if h else f"{m}m {sec}s"
+
+
+def gpu_history(cur, table_name: str, minutes: int) -> dict:
+    """Per-GPU load (and VRAM %) over the last N minutes, ~200 points, with
+    avg/min/max and time spent above 50 % / 80 % (legacy _gpu_history_stats)."""
+    cur.execute(sql.SQL("""
+        SELECT ts, gpu_info FROM (
+            SELECT ts, gpu_info, ROW_NUMBER() OVER (ORDER BY ts) AS rn, COUNT(*) OVER () AS total
+            FROM {t} WHERE ts > NOW() - make_interval(mins => %s) AND gpu_info IS NOT NULL
+        ) x WHERE rn %% GREATEST(total / 200, 1) = 0 ORDER BY ts
+    """).format(t=sql.Identifier(table_name)), (int(minutes),))
+    rows = cur.fetchall()
+    if not rows:
+        return {"labels": [], "gpus": []}
+    labels = [r["ts"].isoformat() for r in rows]
+    window = max((rows[-1]["ts"] - rows[0]["ts"]).total_seconds(), 1)
+    count = max(len(json_list(r["gpu_info"])) for r in rows)
+    gpus = []
+    for gi in range(count):
+        loads, vrams, name, gtype = [], [], None, "unknown"
+        for r in rows:
+            arr = json_list(r["gpu_info"])
+            if gi >= len(arr):
+                loads.append(None)
+                vrams.append(None)
+                continue
+            g = arr[gi]
+            gtype = str(g.get("type") or "unknown").lower()
+            name = g.get("name") or name
+            if gtype == "intel":
+                loads.append(num(g.get("gpu_percent")) or 0.0)
+                vrams.append(None)
+            else:
+                loads.append(num(g.get("load_percent") or g.get("gpu_percent")) or 0.0)
+                total = num(g.get("memory_total_mb") or g.get("mem_total_mb")) or 0
+                used = num(g.get("memory_used_mb") or g.get("mem_used_mb")) or 0
+                vrams.append(round(used / total * 100, 1) if total > 0 else None)
+        clean = [v for v in loads if v is not None]
+        stats = {"avg": 0, "min": 0, "max": 0, "time_above_50": "0m 0s", "time_above_80": "0m 0s"}
+        if clean:
+            stats = {"avg": round(sum(clean) / len(clean), 1), "min": round(min(clean), 1), "max": round(max(clean), 1),
+                     "time_above_50": _fmt_secs(sum(v >= 50 for v in clean) / len(clean) * window),
+                     "time_above_80": _fmt_secs(sum(v >= 80 for v in clean) / len(clean) * window)}
+        gpus.append({"index": gi, "name": str(name or f"GPU {gi + 1}").split("\n")[0], "type": gtype, "load": loads,
+                     "vram_pct": vrams if any(v is not None for v in vrams) else None, "stats": stats})
+    return {"labels": labels, "gpus": gpus}

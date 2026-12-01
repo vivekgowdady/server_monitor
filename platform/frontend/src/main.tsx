@@ -7,6 +7,7 @@ import "./styles/app.css";
 import "./styles/auth.css";
 import "./styles/servers.css";
 import "./styles/server-detail.css";
+import "./styles/server-legacy.css";
 import "./styles/users.css";
 import "./styles/settings.css";
 import "./styles/dbmonitor.css";

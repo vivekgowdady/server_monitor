@@ -6,6 +6,7 @@ Servers API (M2), ported from the legacy blueprints/servers.py.
   GET  /api/servers/{t}/live                latest snapshot + rates
   GET  /api/servers/{t}/metric-history      bucketed trend (?metric=&hours= | &start=&end=; &format=csv)
   GET  /api/servers/{t}/uptime              online/offline timeline (?hours=)
+  GET  /api/servers/{t}/gpu-history         per-GPU load history + stats (?minutes=)
   GET  /api/servers/{t}/alerts              alert log page (?offset=&limit=)
   POST /api/servers/{t}/toggle-alerts       mute / unmute alert emails (admin)
 
@@ -121,8 +122,27 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
 @router.get("/{table_name}")
 def server_info(table_name: str, db: Session = Depends(get_db), user: User = Depends(servers_user)):
     check_access(db, user, table_name)
-    info = _registry_row(raw_cursor(db), table_name)
+    cur = raw_cursor(db)
+    info = _registry_row(cur, table_name)
+    info["os_version"] = None
+    cur.execute("SAVEPOINT info")
+    try:
+        cur.execute(sql.SQL("SELECT os_version FROM {} ORDER BY ts DESC LIMIT 1").format(sql.Identifier(table_name)))
+        row = cur.fetchone()
+        info["os_version"] = row["os_version"] if row else None
+        cur.execute("RELEASE SAVEPOINT info")
+    except Exception:          # older machine tables have no os_version column
+        cur.execute("ROLLBACK TO SAVEPOINT info")
     return {"server": info, "thresholds": m.ANALYTICS_THRESHOLDS, "can_manage": user.is_admin}
+
+
+@router.get("/{table_name}/gpu-history")
+def gpu_history(table_name: str, minutes: int = Query(60, ge=5, le=10080), db: Session = Depends(get_db),
+                user: User = Depends(servers_user)):
+    check_access(db, user, table_name)
+    cur = raw_cursor(db)
+    _registry_row(cur, table_name)
+    return m.gpu_history(cur, table_name, minutes)
 
 
 @router.get("/{table_name}/live")

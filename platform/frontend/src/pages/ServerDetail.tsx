@@ -1,448 +1,848 @@
+/**
+ * Server detail — every widget of the legacy page (templates/server_detail.html),
+ * same markup classes and styles (styles/server-legacy.css, scoped under .sdl):
+ * header, Machine Info, stat cards, online/offline history, System Performance
+ * Analytics (CPU / RAM / Swap / Temperature / Disk / Net / Cores cards with live
+ * gauge, status pill, zones, trend, CSV and full screen), System Overview rings,
+ * Recent Alerts, Process Status, PM2 per user, GPU Load Overview, Alert History.
+ */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
-import Icon from "../components/Icon";
+import EChart, { token } from "../components/EChart";
 import { api, ApiError } from "../lib/api";
-import { fmtAgo, fmtDateTime, fmtDuration, fmtKbs, fmtMb, fmtNum, fmtPct, level } from "../lib/format";
+import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
 
-type Thresholds = Record<string, number[]>;
-type Info = {
-  server: {
-    system_name: string; location: string; table_name: string; os_type: string | null;
-    hostname: string | null; public_ip: string | null; registered_at: string | null;
-    last_seen: string | null; status: string; alerts_enabled: boolean;
-  };
-  thresholds: Thresholds;
-  can_manage: boolean;
-};
+// ── types ──
+type Thr = Record<string, number[]>;
+type Server = { system_name: string; location: string; table_name: string; os_type: string | null; os_version: string | null;
+  hostname: string | null; public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string; alerts_enabled: boolean };
+type Info = { server: Server; thresholds: Thr; can_manage: boolean };
 type Disk = { mountpoint: string; device: string; fstype: string; total_gb: number | null; used_gb: number | null; free_gb: number | null; percent: number | null };
-type Pm2 = { name: string; id: number | null; user: string | null; status: string; cpu: number | null; memory_mb: number | null; restarts: number; uptime_secs: number | null; mode: string };
+type Pm2 = { name: string; id: number | string | null; user: string | null; status: string; cpu: number | null; memory_mb: number | null;
+  restarts: number; uptime_secs: number | null; mode: string; instances?: number | null };
 type Proc = { pid: number; name: string; cpu_percent?: number; mem_percent?: number; status?: string };
 type Gpu = Record<string, string | number | null>;
-type Live = {
-  ts: string | null; status: string; last_seen: string | null;
-  cpu_percent: number | null; ram_percent: number | null; ram_used_gb: number | null; ram_total_gb: number | null;
-  swap_percent: number | null; swap_used_gb: number | null; swap_total_gb: number | null;
-  cpu_temp: number | null; cpu_freq_mhz: number | null; uptime_seconds: number | null;
-  cpu_per_core: number[]; disks: Disk[]; gpus: Gpu[]; processes: Proc[]; pm2: Pm2[];
-  net_recv_kbs: number | null; net_sent_kbs: number | null;
-  disk_read_mbs: number | null; disk_write_mbs: number | null;
-};
+type Live = { ts: string | null; status: string; last_seen: string | null; cpu_percent: number | null; ram_percent: number | null;
+  ram_used_gb: number | null; ram_total_gb: number | null; swap_percent: number | null; swap_used_gb: number | null; swap_total_gb: number | null;
+  cpu_temp: number | null; cpu_freq_mhz: number | null; uptime_seconds: number | null; cpu_per_core: number[]; disks: Disk[]; gpus: Gpu[];
+  processes: Proc[]; pm2: Pm2[]; net_recv_kbs: number | null; net_sent_kbs: number | null; net_recv_pps: number | null; net_sent_pps: number | null;
+  disk_read_mbs: number | null; disk_write_mbs: number | null };
+type Pt = { t: number; avg?: number | null; min?: number | null; max?: number | null; a?: number | null; a_max?: number | null; b?: number | null; b_max?: number | null };
+type Peak = { value: number; t: number } | null;
+type Hist = { points: Pt[]; samples: number; avg?: number | null; min?: Peak; max?: Peak; first?: number | null; last?: number | null;
+  a_avg?: number | null; b_avg?: number | null; a_peak?: Peak; b_peak?: Peak; a_total?: number; b_total?: number };
+type Range = { hours: number } | { start: string; end: string };
 type Segment = { state: "online" | "offline" | "nodata"; start: number; end: number };
-type Uptime = { window_start: number; window_end: number; segments: Segment[]; uptime_pct: number | null; outages: number; longest_outage_secs: number; offline_secs: number };
-type Point = { t: number; avg?: number | null; min?: number | null; max?: number | null; a?: number | null; b?: number | null };
-type History = { points: Point[]; avg?: number | null; min?: { value: number } | null; max?: { value: number } | null; a_avg?: number | null; b_avg?: number | null; a_peak?: { value: number } | null; b_peak?: { value: number } | null; samples: number };
+type Uptime = { window_start: number; window_end: number; segments: Segment[]; uptime_pct: number | null; outages: number;
+  longest_outage_secs: number; offline_secs: number; nodata_secs: number; threshold_secs: number; truncated: boolean };
 type AlertRow = { alert_type: string; subject: string; sent_at: string | null; success: boolean };
+type GpuHist = { labels: string[]; gpus: { index: number; name: string; type: string; load: (number | null)[]; vram_pct: (number | null)[] | null;
+  stats: { avg: number; min: number; max: number; time_above_50: string; time_above_80: string } }[] };
 
-const METRICS = [
-  { key: "cpu", label: "CPU", unit: "%", color: "g:ocean" },
-  { key: "ram", label: "Memory", unit: "%", color: "g:violet" },
-  { key: "swap", label: "Swap", unit: "%", color: "g:pink" },
-  { key: "disk", label: "Disk", unit: "%", color: "g:sunset" },
-  { key: "temp", label: "Temperature", unit: "°C", color: "g:sunset" },
-  { key: "net", label: "Network", unit: "", color: "" },
-  { key: "diskio", label: "Disk I/O", unit: "", color: "" },
-] as const;
-const RANGES = [[1, "1h"], [6, "6h"], [24, "24h"], [168, "7d"], [720, "30d"]] as const;
+const RANGES: [number, string][] = [[1, "1H"], [6, "6H"], [24, "24H"], [168, "7D"], [720, "30D"]];
 
+// ── helpers ──
 function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): [T | null, string] {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
+  const [d, setD] = useState<T | null>(null);
+  const [err, setErr] = useState("");
   useEffect(() => {
     let alive = true;
-    const run = () => fn().then((d) => { if (alive) { setData(d); setError(""); } })
-      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : String(e)); });
+    const run = () => fn().then((x) => { if (alive) { setD(x); setErr(""); } }).catch((e) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     run();
     const t = ms > 0 ? setInterval(run, ms) : undefined;
     return () => { alive = false; if (t) clearInterval(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
-  return [data, error];
+  return [d, err];
 }
 
-function Tile({ label, value, sub, tone, icon, pct, lvl }: {
-  label: string; value: React.ReactNode; sub?: string; tone: string; icon: string; pct?: number | null; lvl?: string;
-}) {
+const LEVELS = [{ text: "Normal", color: "--green" }, { text: "Warning", color: "--yellow" },
+  { text: "Critical", color: "--red" }, { text: "Very High", color: "--red", solid: true }];
+function levelOf(metric: string, v: number | null | undefined, thr: Thr) {
+  const t = thr[metric] ?? [];
+  let i = 0;
+  if (v != null) while (i < t.length && v >= t[i]) i++;
+  const L = LEVELS[i];
+  return { ...L, text: metric === "core" && i === 3 ? "Overloaded" : L.text, idx: i };
+}
+const fmtTs = (epoch: number, date = false) => new Date(epoch * 1000).toLocaleString([], date
+  ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+const gb = (v: number | null | undefined) => (v == null ? "—" : `${v.toFixed(1)} GB`);
+const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${v.toFixed(d)}%`);
+const qs = (r: Range) => ("hours" in r ? `hours=${r.hours}` : `start=${encodeURIComponent(r.start)}&end=${encodeURIComponent(r.end)}`);
+const rangeKey = (r: Range) => ("hours" in r ? `h${r.hours}` : `${r.start}-${r.end}`);
+const isLong = (r: Range) => ("hours" in r ? r.hours > 24 : Date.parse(r.end) - Date.parse(r.start) > 864e5);
+
+function Zones({ metric, unit, thr }: { metric: string; unit: string; thr: Thr }) {
+  const t = thr[metric] ?? [];
   return (
-    <div className={`kpi ${tone} lvl-${lvl ?? "ok"}`}>
-      <div className="kpi-top"><span className="kpi-label">{label}</span><span className="kpi-icon"><Icon name={icon} /></span></div>
-      <div className="kpi-value">{value}</div>
-      {sub && <div className="kpi-sub">{sub}</div>}
-      {pct != null && <div className="kpi-bar"><i style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }} /></div>}
+    <div className="an-zones">
+      {Array.from({ length: t.length + 1 }, (_, i) => {
+        const L = LEVELS[i];
+        const txt = metric === "core" && i === 3 ? "Overloaded" : L.text;
+        const range = i === 0 ? `< ${t[0]}` : i === t.length ? `≥ ${t[i - 1]}` : `${t[i - 1]}–${t[i]}`;
+        return <span key={i} title={txt}><i style={{ background: `var(${L.color})` }} />{txt} {range}{unit}</span>;
+      })}
     </div>
   );
 }
 
-function Bar({ value, zones }: { value: number | null; zones?: number[] }) {
-  const l = level(value, zones);
-  const bg = l === "crit" ? "var(--red)" : l === "warn" ? "var(--yellow)" : "var(--g-ocean)";
-  return <div className="meter-bar"><i style={{ width: `${Math.min(value ?? 0, 100)}%`, background: bg }} /></div>;
+function Pill({ L }: { L: { text: string; color: string; solid?: boolean } | null }) {
+  return (
+    <div className={`an-pill${L?.solid ? " solid" : ""}`}
+         style={L ? { color: `var(${L.color})`, background: `color-mix(in srgb,var(${L.color}) 14%,transparent)` } : undefined}>
+      <span>{L?.text ?? "—"}</span>
+    </div>
+  );
 }
 
-function UptimePanel({ table }: { table: string }) {
+/** Half-circle gauge (legacy look). */
+function Gauge({ value, max, color }: { value: number | null; max: number; color: string }) {
+  return (
+    <EChart height={118} deps={[value, max, color]} build={() => ({
+      series: [{ type: "gauge", startAngle: 180, endAngle: 0, min: 0, max, radius: "172%", center: ["50%", "94%"], silent: true,
+        pointer: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
+        detail: { show: false }, title: { show: false },
+        progress: { show: true, width: 14, roundCap: true, itemStyle: { color: token(color) } },
+        axisLine: { roundCap: true, lineStyle: { width: 14, color: [[1, token("--chart-track")]] } },
+        data: [{ value: Math.max(0, Math.min(value ?? 0, max)) }] }],
+    })} />
+  );
+}
+
+function Ring({ value, color, size = 84 }: { value: number | null; color: string; size?: number }) {
+  return (
+    <EChart height={size} deps={[value, color]} build={() => ({
+      series: [{ type: "pie", radius: ["72%", "96%"], silent: true, label: { show: false },
+        data: [{ value: Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: token(color) } },
+               { value: 100 - Math.max(0, Math.min(value ?? 0, 100)), itemStyle: { color: token("--chart-track") } }] }],
+    })} />
+  );
+}
+
+function Stats({ items }: { items: { label: string; value: string; sub?: string; color?: string }[] }) {
+  return (
+    <div className="an-stats">
+      {items.map((s) => (
+        <div key={s.label}><span className="an-stat-lbl">{s.label}</span>
+          <span className="an-stat-val" style={s.color ? { color: s.color } : undefined}>{s.value}</span>
+          <span className="an-stat-at">{s.sub ?? ""}</span></div>
+      ))}
+    </div>
+  );
+}
+
+function Tools({ range, setRange, csv, full, setFull, select }: {
+  range: Range; setRange: (r: Range) => void; csv: string; full: boolean; setFull: (f: boolean) => void; select?: React.ReactNode;
+}) {
+  return (
+    <div className="an-tools">
+      {select}
+      <div className="an-range" role="group" aria-label="Time range">
+        {RANGES.map(([h, l]) => (
+          <button key={h} type="button" className={`an-range-btn${"hours" in range && range.hours === h ? " active" : ""}`} onClick={() => setRange({ hours: h })}>{l}</button>
+        ))}
+      </div>
+      <a className="an-icon-btn" href={csv} title="Download CSV for this range" aria-label="Download CSV">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
+      </a>
+      <button type="button" className="an-icon-btn" onClick={() => setFull(!full)} title={full ? "Close full screen (Esc)" : "Full screen (Esc to close)"} aria-label="Full screen">{full ? "✕" : "⤢"}</button>
+    </div>
+  );
+}
+
+/** Shared card state: own range (follows the global one), history, full screen. */
+function useCard(table: string, metric: string, global: Range, extra = "") {
+  const [range, setRange] = useState<Range>(global);
+  const [full, setFull] = useState(false);
+  useEffect(() => setRange(global), [global]);
+  useEffect(() => {
+    if (!full) return;
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  }, [full]);
+  const path = `/servers/${table}/metric-history?metric=${metric}&${qs(range)}${extra}`;
+  const [hist, err] = usePoll(() => api<Hist>(path), "hours" in range && range.hours <= 6 ? 60000 : 0, [path]);
+  return { range, setRange, full, setFull, hist, err, csv: `/api${path}&format=csv` };
+}
+
+function series(h: Hist | null, key: "avg" | "max" | "a" | "b", name: string, color: string, area = true, dashed = false): Series {
+  return { name, color, area, dashed, data: (h?.points ?? []).map((p) => [p.t * 1000, (p[key] as number | null) ?? null]) };
+}
+
+function Trend({ hist, err, empty, s, unit, max, thr, fmt, legend }: {
+  hist: Hist | null; err: string; empty: string; s: Series[]; unit?: string; max?: number; thr?: number[]; fmt?: (v: number) => string;
+  legend?: [string, string][];
+}) {
+  return (
+    <>
+      <div className="an-chart">
+        {hist && hist.samples === 0 ? <div className="an-empty">{empty}</div>
+          : <Chart series={s} height={190} unit={unit} max={max} thresholds={thr} valueFormat={fmt} legend={false} />}
+      </div>
+      <div className="an-foot">
+        {legend?.map(([l, c]) => <span key={l} className="an-key"><i style={{ background: `var(${c})` }} />{l}</span>)}
+        <span className="history-status">{err || (hist ? `${hist.samples.toLocaleString()} samples` : "Loading…")}</span>
+      </div>
+    </>
+  );
+}
+
+// ── analytics cards ──
+function GaugeCard({ table, metric, title, unit, max, now, nowSub, subs, thr, global, color, empty }: {
+  table: string; metric: "cpu" | "ram" | "swap" | "temp"; title: string; unit: string; max: number; now: number | null; nowSub?: string;
+  subs: [string, string][]; thr: Thr; global: Range; color: string; empty?: string;
+}) {
+  const c = useCard(table, metric, global);
+  const L = now == null ? null : levelOf(metric, now, thr);
+  const h = c.hist;
+  const at = (p: Peak) => (p ? fmtTs(p.t, isLong(c.range)) : "");
+  const delta = h?.first != null && h?.last != null ? h.last - h.first : null;
+  return (
+    <>
+      {c.full && <div className="an-backdrop" onClick={() => c.setFull(false)} />}
+      <div className={`dash-card an-card${c.full ? " an-full" : ""}`}>
+        <div className="dash-card-header an-head">
+          <span className="dash-card-title">{title}</span>
+          <Tools range={c.range} setRange={c.setRange} csv={c.csv} full={c.full} setFull={c.setFull} />
+        </div>
+        <div className="an-body">
+          <div className="an-live">
+            <div className="an-gauge">
+              <Gauge value={now} max={max} color={L ? L.color : "--chart-track"} />
+              <div className="an-gauge-center"><div className="an-now">{now == null ? "—" : `${now.toFixed(metric === "temp" ? 0 : 1)}${unit}`}</div>
+                <div className="an-now-sub">{nowSub ?? ""}</div></div>
+            </div>
+            <Pill L={L} />
+            <div className="an-subs">{subs.map(([l, v]) => <div key={l}><span>{l}</span><b>{v}</b></div>)}</div>
+            <Zones metric={metric} unit={unit === "°C" ? "°" : "%"} thr={thr} />
+          </div>
+          <div className="an-trend">
+            <Stats items={h && h.samples ? [
+              { label: "Average", value: `${h.avg?.toFixed(1) ?? "—"}${unit}` },
+              { label: "Peak", value: `${h.max?.value.toFixed(1) ?? "—"}${unit}`, sub: at(h.max ?? null), color: h.max ? `var(${levelOf(metric, h.max.value, thr).color})` : undefined },
+              { label: "Lowest", value: `${h.min?.value.toFixed(1) ?? "—"}${unit}`, sub: at(h.min ?? null) },
+              { label: "Change", value: delta == null ? "—" : `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}${unit}`, sub: "first → last" },
+            ] : []} />
+            <Trend hist={h} err={c.err} empty={empty ?? "No data in this range."} unit={unit} max={unit === "%" ? 100 : undefined}
+                   thr={thr[metric]} s={[series(h, "avg", "Average", color), series(h, "max", "Peak", "--series-8", false, true)]}
+                   legend={[["Average", color.replace("g:", "--g-") + (color.startsWith("g:") ? "-a" : "")], ["Peak", "--series-8"]]} />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function DiskCard({ table, disks, live, thr, global }: { table: string; disks: Disk[]; live: Live | null; thr: Thr; global: Range }) {
+  const primary = disks.find((d) => d.mountpoint === "/") ?? disks[0];
+  const [mount, setMount] = useState<string>("");
+  useEffect(() => { if (!mount && primary) setMount(primary.mountpoint); }, [mount, primary]);
+  const d = disks.find((x) => x.mountpoint === mount) ?? primary;
+  const c = useCard(table, "disk", global, `&mount=${encodeURIComponent(mount || "/")}`);
+  const io = useCard(table, "diskio", c.range);
+  const L = d?.percent == null ? null : levelOf("disk", d.percent, thr);
+  const h = c.hist, ih = io.hist;
+  const mbs = (v: number) => `${v.toFixed(2)} MB/s`;
+  return (
+    <>
+      {c.full && <div className="an-backdrop" onClick={() => c.setFull(false)} />}
+      <div className={`dash-card an-card an-wide${c.full ? " an-full" : ""}`}>
+        <div className="dash-card-header an-head">
+          <span className="dash-card-title">Disk Usage</span>
+          <Tools range={c.range} setRange={c.setRange} csv={c.csv} full={c.full} setFull={c.setFull} select={
+            <select className="an-select" aria-label="Partition" value={mount} onChange={(e) => setMount(e.target.value)}>
+              {disks.map((x) => <option key={x.mountpoint} value={x.mountpoint}>{x.mountpoint}</option>)}
+            </select>} />
+        </div>
+        <div className="an-body">
+          <div className="an-live">
+            <div className="an-gauge">
+              <Gauge value={d?.percent ?? null} max={100} color={L ? L.color : "--chart-track"} />
+              <div className="an-gauge-center"><div className="an-now">{pct(d?.percent)}</div><div className="an-now-sub">{d?.mountpoint ?? ""}</div></div>
+            </div>
+            <Pill L={L} />
+            <div className="an-subs">{[["Used", gb(d?.used_gb)], ["Free", gb(d?.free_gb)], ["Total", gb(d?.total_gb)]].map(([l, v]) => <div key={l}><span>{l}</span><b>{v}</b></div>)}</div>
+            <Zones metric="disk" unit="%" thr={thr} />
+          </div>
+          <div className="an-trend">
+            <Stats items={h && h.samples ? [
+              { label: "Average", value: pct(h.avg) }, { label: "Peak", value: pct(h.max?.value) },
+              { label: "Lowest", value: pct(h.min?.value) },
+              { label: "Growth", value: h.first != null && h.last != null ? `${h.last - h.first >= 0 ? "+" : ""}${(h.last - h.first).toFixed(1)} pts` : "—", sub: "first → last" },
+            ] : []} />
+            <Trend hist={h} err={c.err} empty="No disk data for this partition in this range." unit="%" max={100} thr={thr.disk}
+                   s={[series(h, "avg", "Usage", "g:sunset")]} legend={[["Usage", "--g-sunset-a"]]} />
+          </div>
+        </div>
+        <div className="an-extra">
+          <div>
+            <div className="an-io-head">
+              <span className="an-sub-title">Read / Write speed</span>
+              <span className="an-io-now">Now: read <b>{live?.disk_read_mbs == null ? "—" : mbs(live.disk_read_mbs)}</b> · write <b>{live?.disk_write_mbs == null ? "—" : mbs(live.disk_write_mbs)}</b></span>
+            </div>
+            <Stats items={ih && ih.samples ? [
+              { label: "Avg read", value: mbs(ih.a_avg ?? 0) }, { label: "Peak read", value: mbs(ih.a_peak?.value ?? 0) },
+              { label: "Avg write", value: mbs(ih.b_avg ?? 0) }, { label: "Peak write", value: mbs(ih.b_peak?.value ?? 0) },
+            ] : []} />
+            <div className="an-chart an-chart-sm">
+              {ih && ih.samples === 0 ? <div className="an-empty">No disk I/O data in this range.</div>
+                : <Chart height={150} legend={false} valueFormat={mbs} series={[series(ih, "a", "Read", "g:mint"), series(ih, "b", "Write", "g:sunset")]} />}
+            </div>
+            <div className="an-foot"><span className="an-key"><i style={{ background: "var(--g-mint)" }} />Read</span><span className="an-key"><i style={{ background: "var(--g-sunset)" }} />Write</span></div>
+          </div>
+          <div>
+            <span className="an-sub-title">Partitions</span>
+            <div className="an-part-wrap">
+              <table className="an-part-table">
+                <thead><tr><th>Mount</th><th>Type</th><th>Total</th><th>Used</th><th>Free</th><th>Usage</th></tr></thead>
+                <tbody>{disks.map((x) => {
+                  const lv = levelOf("disk", x.percent, thr);
+                  return (
+                    <tr key={x.mountpoint} onClick={() => setMount(x.mountpoint)} style={{ cursor: "pointer" }}>
+                      <td className="mono">{x.mountpoint}</td><td>{x.fstype}</td><td>{gb(x.total_gb)}</td><td>{gb(x.used_gb)}</td><td>{gb(x.free_gb)}</td>
+                      <td><div className="an-part-bar"><i style={{ width: `${Math.min(x.percent ?? 0, 100)}%`, background: `var(${lv.color})` }} /></div>{pct(x.percent, 0)}</td>
+                    </tr>);
+                })}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function NetCard({ table, live, global }: { table: string; live: Live | null; global: Range }) {
+  const c = useCard(table, "net", global);
+  const h = c.hist;
+  const total = (bytes?: number) => (bytes == null ? "—" : fmtMb(bytes / 1024 / 1024));
+  const busy = (live?.net_recv_kbs ?? 0) + (live?.net_sent_kbs ?? 0);
+  const L = live?.net_recv_kbs == null ? null : busy > 10240 ? { text: "Busy", color: "--yellow" } : busy > 0 ? { text: "Active", color: "--green" } : { text: "Idle", color: "--text-muted" };
+  return (
+    <>
+      {c.full && <div className="an-backdrop" onClick={() => c.setFull(false)} />}
+      <div className={`dash-card an-card an-wide${c.full ? " an-full" : ""}`}>
+        <div className="dash-card-header an-head"><span className="dash-card-title">Net Traffic</span>
+          <Tools range={c.range} setRange={c.setRange} csv={c.csv} full={c.full} setFull={c.setFull} /></div>
+        <div className="an-body">
+          <div className="an-live">
+            <Pill L={L} />
+            <div className="an-net-now"><span className="an-net-arrow down">↓</span><div><div className="an-now">{fmtKbs(live?.net_recv_kbs)}</div><div className="an-now-sub">Download</div></div></div>
+            <div className="an-net-now"><span className="an-net-arrow up">↑</span><div><div className="an-now">{fmtKbs(live?.net_sent_kbs)}</div><div className="an-now-sub">Upload</div></div></div>
+            <div className="an-subs" style={{ gridTemplateColumns: "repeat(2,minmax(0,1fr))" }}>
+              <div><span>Packets ↓/s</span><b>{live?.net_recv_pps?.toFixed(0) ?? "—"}</b></div>
+              <div><span>Packets ↑/s</span><b>{live?.net_sent_pps?.toFixed(0) ?? "—"}</b></div>
+            </div>
+          </div>
+          <div className="an-trend">
+            <Stats items={h && h.samples ? [
+              { label: "Avg download", value: fmtKbs(h.a_avg) }, { label: "Peak download", value: fmtKbs(h.a_peak?.value), sub: h.a_peak ? fmtTs(h.a_peak.t, isLong(c.range)) : "" },
+              { label: "Avg upload", value: fmtKbs(h.b_avg) }, { label: "Peak upload", value: fmtKbs(h.b_peak?.value), sub: h.b_peak ? fmtTs(h.b_peak.t, isLong(c.range)) : "" },
+              { label: "Received", value: total(h.a_total) }, { label: "Sent", value: total(h.b_total) },
+            ] : []} />
+            <Trend hist={h} err={c.err} empty="No network data in this range." fmt={fmtKbs}
+                   s={[series(h, "a", "Download", "--series-1"), series(h, "b", "Upload", "--series-3")]}
+                   legend={[["Download", "--series-1"], ["Upload", "--series-3"]]} />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function CoresCard({ table, cores, thr, global }: { table: string; cores: number[]; thr: Thr; global: Range }) {
+  const [core, setCore] = useState(0);
+  const c = useCard(table, "core", global, `&core=${core}`);
+  const h = c.hist;
+  const avg = cores.length ? cores.reduce((a, b) => a + b, 0) / cores.length : null;
+  const hi = cores.length ? cores.indexOf(Math.max(...cores)) : -1;
+  const hot = cores.filter((v) => v >= (thr.core?.[1] ?? 80)).length;
+  return (
+    <>
+      {c.full && <div className="an-backdrop" onClick={() => c.setFull(false)} />}
+      <div className={`dash-card an-card an-wide an-cores${c.full ? " an-full" : ""}`}>
+        <div className="dash-card-header an-head"><span className="dash-card-title">CPU Cores</span>
+          <Tools range={c.range} setRange={c.setRange} csv={c.csv} full={c.full} setFull={c.setFull} select={
+            <select className="an-select" aria-label="Core" value={core} onChange={(e) => setCore(Number(e.target.value))}>
+              {cores.map((_, i) => <option key={i} value={i}>Core {i}</option>)}
+            </select>} /></div>
+        {cores.length === 0 ? <p style={{ fontSize: 13, color: "var(--text-muted)", margin: 0 }}>Per-core data not reported by this agent yet.</p> : (
+          <div className="an-body">
+            <div className="an-cores-live">
+              <Stats items={[
+                { label: "Average", value: pct(avg) }, { label: "Busiest", value: hi >= 0 ? `C${hi} · ${cores[hi].toFixed(0)}%` : "—" },
+                { label: `≥ ${thr.core?.[1] ?? 80}%`, value: `${hot} core${hot === 1 ? "" : "s"}`, color: hot ? "var(--red)" : undefined },
+              ]} />
+              <div className="an-cores-bars">
+                <EChart height={170} deps={[cores, thr]} build={() => ({
+                  grid: { left: 4, right: 4, top: 8, bottom: 4, containLabel: true },
+                  tooltip: { trigger: "axis", backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text") },
+                    valueFormatter: (v: number) => `${v.toFixed(1)}%` },
+                  xAxis: { type: "category", data: cores.map((_, i) => `C${i}`), axisLabel: { color: token("--chart-text"), fontSize: 10 }, axisTick: { show: false },
+                    axisLine: { lineStyle: { color: token("--chart-grid") } } },
+                  yAxis: { type: "value", max: 100, axisLabel: { color: token("--chart-text") }, splitLine: { lineStyle: { color: token("--chart-grid") } } },
+                  series: [{ type: "bar", barMaxWidth: 26, data: cores.map((v) => ({ value: v, itemStyle: { color: token(levelOf("core", v, thr).color), borderRadius: [4, 4, 0, 0] } })) }],
+                })} />
+              </div>
+              <Zones metric="core" unit="%" thr={thr} />
+            </div>
+            <div className="an-trend">
+              <Stats items={h && h.samples ? [
+                { label: `Core ${core} avg`, value: pct(h.avg) }, { label: "Peak", value: pct(h.max?.value) }, { label: "Lowest", value: pct(h.min?.value) },
+              ] : []} />
+              <Trend hist={h} err={c.err} empty="No per-core data in this range." unit="%" max={100} thr={thr.core}
+                     s={[series(h, "avg", `Core ${core}`, "g:ocean"), series(h, "max", "Peak", "--series-8", false, true)]}
+                     legend={[[`Core ${core}`, "--g-ocean-a"], ["Peak", "--series-8"]]} />
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ── other widgets ──
+function UptimeCard({ table }: { table: string }) {
   const [hours, setHours] = useState(24);
   const [d, err] = usePoll(() => api<Uptime>(`/servers/${table}/uptime?hours=${hours}`), 60000, [table, hours]);
   const span = d ? d.window_end - d.window_start : 1;
+  const multi = hours > 24;
+  const outages = d ? d.segments.filter((s) => s.state === "offline").reverse() : [];
+  const label = { online: "Online", offline: "Offline", nodata: "No data" };
   return (
-    <div className="panel sd-section">
-      <div className="panel-head">
-        <div><div className="panel-title">Online / offline history</div><div className="panel-sub">Gaps in reporting longer than the offline threshold count as down</div></div>
-        <div className="seg-group">
-          {[[24, "24h"], [168, "7d"], [720, "30d"]].map(([h, l]) => (
-            <button key={l} className={`seg${hours === h ? " active" : ""}`} onClick={() => setHours(h as number)}>{l}</button>
-          ))}
-        </div>
+    <div className="dash-card" style={{ marginBottom: 14 }}>
+      <div className="dash-card-header"><span className="dash-card-title">Online / Offline History</span>
+        <div className="history-presets">{[[24, "24h"], [168, "7d"], [720, "30d"]].map(([h, l]) => (
+          <button key={l} type="button" className={`hist-preset-btn${hours === h ? " active" : ""}`} onClick={() => setHours(h as number)}>{l}</button>))}</div></div>
+      <div className="uptime-stats">
+        <div><span className="uptime-stat-lbl">Uptime</span><span className="uptime-stat-val" style={{ color: d?.uptime_pct == null ? undefined : d.uptime_pct >= 99 ? "var(--green)" : d.uptime_pct >= 95 ? "var(--yellow)" : "var(--red)" }}>
+          {d?.uptime_pct == null ? "—" : `${d.uptime_pct.toFixed(2)}%`}</span></div>
+        <div><span className="uptime-stat-lbl">Outages</span><span className="uptime-stat-val">{d ? `${d.outages}${d.truncated ? "+" : ""}` : "—"}</span></div>
+        <div><span className="uptime-stat-lbl">Total downtime</span><span className="uptime-stat-val">{d ? fmtDuration(d.offline_secs) : "—"}</span></div>
+        <div><span className="uptime-stat-lbl">Longest outage</span><span className="uptime-stat-val">{d?.outages ? fmtDuration(d.longest_outage_secs) : "—"}</span></div>
       </div>
-      {err && <div className="flash danger">{err}</div>}
-      <div className="uptime-bar">
+      <div className="uptime-bar" role="img" aria-label="Online and offline timeline">
         {d?.segments.map((s, i) => (
-          <i key={i} className={s.state} style={{ width: `${((s.end - s.start) / span) * 100}%` }}
-             title={`${s.state} · ${fmtDateTime(s.start)} → ${fmtDateTime(s.end)} (${fmtDuration(s.end - s.start)})`} />
+          <div key={i} className={`uptime-seg ${s.state}`} style={{ left: `${((s.start - d.window_start) / span) * 100}%`, width: `${((s.end - s.start) / span) * 100}%` }}
+               title={`${label[s.state]} · ${fmtTs(s.start, true)} → ${fmtTs(s.end, true)} (${fmtDuration(s.end - s.start)})`} />
         ))}
       </div>
-      <div className="uptime-axis"><span>{d ? fmtDateTime(d.window_start) : ""}</span><span>now</span></div>
-      <div className="stat-row">
-        <span><b>{d?.uptime_pct != null ? `${d.uptime_pct}%` : "—"}</b>uptime</span>
-        <span><b>{d?.outages ?? "—"}</b>outages</span>
-        <span><b>{d ? fmtDuration(d.offline_secs) : "—"}</b>total downtime</span>
-        <span><b>{d ? fmtDuration(d.longest_outage_secs) : "—"}</b>longest outage</span>
+      <div className="uptime-axis"><span>{d ? fmtTs(d.window_start, multi) : ""}</span><span>{d ? fmtTs(d.window_start + span / 2, multi) : ""}</span><span>Now</span></div>
+      <div className="uptime-legend">
+        <span><i style={{ background: "var(--green)" }} />Online</span><span><i style={{ background: "var(--red)" }} />Offline</span>
+        <span><i style={{ background: "var(--chart-track)" }} />No data</span>
+        <span className="history-status">{err || [d && d.nodata_secs > 0 ? `${fmtDuration(d.nodata_secs)} before retained data` : "", d?.truncated ? `showing first ${d.outages} outages only` : ""].filter(Boolean).join(" · ")}</span>
+      </div>
+      <div className="uptime-outage-list">
+        {d && (outages.length ? outages.map((s, i) => (
+          <div key={i} className="uptime-outage-row"><span>{fmtTs(s.start, true)} → {d.window_end - s.end < 1 ? <strong>still offline</strong> : fmtTs(s.end, true)}</span>
+            <span className="dur">{fmtDuration(s.end - s.start)}</span></div>
+        )) : <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 4 }}>No outages in this period (gaps over {d.threshold_secs}s between reports count as offline).</p>)}
       </div>
     </div>
   );
 }
 
-function TrendPanel({ table, thresholds, mounts }: { table: string; thresholds: Thresholds; mounts: string[] }) {
-  const [metric, setMetric] = useState<(typeof METRICS)[number]["key"]>("cpu");
-  const [hours, setHours] = useState(1);
-  const [mount, setMount] = useState("/");
-  const mountParam = metric === "disk" ? `&mount=${encodeURIComponent(mount)}` : "";
-  const query = `/servers/${table}/metric-history?metric=${metric}&hours=${hours}${mountParam}`;
-  const [d, err] = usePoll(() => api<History>(query), hours <= 6 ? 30000 : 120000, [query]);
-  const def = METRICS.find((x) => x.key === metric)!;
-  const isRate = metric === "net" || metric === "diskio";
+const PROC_COLORS: Record<string, string> = { running: "--g-ocean-a", sleeping: "--g-sunset-a", idle: "--g-violet-a", "disk-sleep": "--g-mint-a", stopped: "--g-pink-a" };
 
-  const series: Series[] = useMemo(() => {
-    if (!d) return [];
-    const pts = d.points;
-    if (metric === "net") return [
-      { name: "Download", color: "--series-1", area: true, data: pts.map((p) => [p.t * 1000, p.a ?? null]) },
-      { name: "Upload", color: "--series-3", area: true, data: pts.map((p) => [p.t * 1000, p.b ?? null]) },
-    ];
-    if (metric === "diskio") return [
-      { name: "Read", color: "--series-1", area: true, data: pts.map((p) => [p.t * 1000, p.a ?? null]) },
-      { name: "Write", color: "--series-2", area: true, data: pts.map((p) => [p.t * 1000, p.b ?? null]) },
-    ];
-    return [{ name: def.label, color: def.color, area: true, data: pts.map((p) => [p.t * 1000, p.avg ?? null]) }];
-  }, [d, metric, def]);
-
-  const fmtRate = useCallback((v: number) => (metric === "net" ? fmtKbs(v) : `${v.toFixed(2)} MB/s`), [metric]);
-
+function Pm2Card({ pm2 }: { pm2: Pm2[] }) {
+  const groups = useMemo(() => {
+    const g: Record<string, Pm2[]> = {};
+    pm2.forEach((p) => { (g[p.user || "pm2"] ??= []).push(p); });
+    return Object.entries(g).sort(([a], [b]) => a.localeCompare(b));
+  }, [pm2]);
+  const online = pm2.filter((p) => p.status === "online").length;
   return (
-    <div className="panel sd-section">
-      <div className="panel-head">
-        <div><div className="panel-title">System performance</div><div className="panel-sub">Averaged into ~120 points over the selected window</div></div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {metric === "disk" && mounts.length > 0 && (
-            <select className="sd-select" value={mount} onChange={(e) => setMount(e.target.value)} aria-label="Disk">
-              {mounts.map((mp) => <option key={mp} value={mp}>{mp}</option>)}
-            </select>
-          )}
-          <div className="seg-group">
-            {RANGES.map(([h, l]) => (
-              <button key={l} className={`seg${hours === h ? " active" : ""}`} onClick={() => setHours(h)}>{l}</button>
-            ))}
-          </div>
-          <a className="btn btn-ghost btn-sm" href={`/api${query}&format=csv`}>CSV</a>
-        </div>
-      </div>
-      <div className="tabs" style={{ marginBottom: 12 }}>
-        {METRICS.map((x) => (
-          <button key={x.key} className={`tab-btn${metric === x.key ? " active" : ""}`} onClick={() => setMetric(x.key)}>{x.label}</button>
-        ))}
-      </div>
-      {err && <div className="flash danger">{err}</div>}
-      {d && d.samples === 0 ? (
-        <div className="empty-chart" style={{ height: 260 }}><b>No data in this window</b>The agent didn't report during this period.</div>
+    <div className="dash-card" style={{ marginBottom: 14 }}>
+      <div className="dash-card-header"><span className="dash-card-title">PM2 Processes</span>
+        {pm2.length > 0 && <span className="pm2-sum" style={{ color: online === pm2.length ? "var(--green)" : "var(--red)" }}>{online} / {pm2.length} online</span>}</div>
+      {pm2.length === 0 ? (
+        <p className="pm2-empty">No PM2 data from this server. The agent needs to send <span className="mono">pm2_processes</span> (e.g. the output of <span className="mono">pm2 jlist</span>) with each metrics report.</p>
       ) : (
-        <Chart series={series} height={260} unit={def.unit} max={def.unit === "%" ? 100 : undefined}
-               thresholds={isRate ? undefined : thresholds[metric]} valueFormat={isRate ? fmtRate : undefined} />
-      )}
-      {d && d.samples > 0 && (
-        <div className="stat-row">
-          {isRate ? (
-            <>
-              <span><b>{metric === "net" ? fmtKbs(d.a_avg) : `${fmtNum(d.a_avg, 2)} MB/s`}</b>avg {metric === "net" ? "download" : "read"}</span>
-              <span><b>{metric === "net" ? fmtKbs(d.a_peak?.value) : `${fmtNum(d.a_peak?.value, 2)} MB/s`}</b>peak {metric === "net" ? "download" : "read"}</span>
-              <span><b>{metric === "net" ? fmtKbs(d.b_avg) : `${fmtNum(d.b_avg, 2)} MB/s`}</b>avg {metric === "net" ? "upload" : "write"}</span>
-              <span><b>{metric === "net" ? fmtKbs(d.b_peak?.value) : `${fmtNum(d.b_peak?.value, 2)} MB/s`}</b>peak {metric === "net" ? "upload" : "write"}</span>
-            </>
-          ) : (
-            <>
-              <span><b>{fmtNum(d.avg)}{def.unit}</b>average</span>
-              <span><b>{fmtNum(d.min?.value)}{def.unit}</b>lowest</span>
-              <span><b>{fmtNum(d.max?.value)}{def.unit}</b>peak</span>
-              <span><b>{d.samples}</b>samples</span>
-            </>
-          )}
+        <div className={`pm2-groups${groups.length === 1 ? " single" : ""}`}>
+          {groups.map(([u, list]) => {
+            const up = list.filter((p) => p.status === "online").length;
+            return (
+              <div key={u} className="pm2-group">
+                <div className="pm2-group-head"><span className="pm2-group-user">{u}</span>
+                  <span className="pm2-group-count" style={{ color: up === list.length ? "var(--green)" : "var(--red)" }}>{up} / {list.length} online</span></div>
+                <div className="pm2-group-scroll"><table className="pm2-table">
+                  <thead><tr><th className="pm2-sno">S.No</th><th>App</th><th>Status</th><th>CPU</th><th>Memory</th><th>Restarts</th><th>Uptime</th></tr></thead>
+                  <tbody>{list.map((p, i) => (
+                    <tr key={`${p.id}-${p.name}`}>
+                      <td className="num pm2-sno">{i + 1}</td>
+                      <td><span className="pm2-name" title={p.mode ? `Mode: ${p.mode}${p.instances && p.instances > 1 ? ` ×${p.instances}` : ""}` : undefined}>{p.name}</span>{p.id != null && <span className="pm2-id">#{p.id}</span>}</td>
+                      <td><span className={`pm2-st ${p.status.replace(/[^a-z_-]/gi, "")}`}>{p.status}</span></td>
+                      <td className="num">{p.cpu == null ? "—" : `${p.cpu.toFixed(1)}%`}</td>
+                      <td className="num">{fmtMb(p.memory_mb)}</td>
+                      <td className="num"><span className={`pm2-restarts${p.restarts >= 10 ? " many" : ""}`}>{p.restarts || 0}</span></td>
+                      <td className="num">{p.uptime_secs == null ? "—" : fmtDuration(p.uptime_secs)}</td>
+                    </tr>))}</tbody>
+                </table></div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-function AlertsPanel({ table }: { table: string }) {
+function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
+  const [minutes, setMinutes] = useState(60);
+  const [h] = usePoll(() => api<GpuHist>(`/servers/${table}/gpu-history?minutes=${minutes}`), 60000, [table, minutes]);
+  if (!gpus.length) return (
+    <div className="gpu-unavail"><div className="gpu-unavail-icon">🎮</div>
+      <div className="gpu-unavail-text"><strong>GPU — Not Monitored</strong>No GPU metrics collected. Install <span className="mono">gputil</span> or <span className="mono">pynvml</span> on the agent and restart it.</div></div>
+  );
+  const n = (v: unknown) => Number(v ?? 0) || 0;
+  return (
+    <>
+      <div className="gpu-overview-header">
+        <div><div className="gpu-overview-title">GPU Load Overview</div><div className="gpu-overview-sub">Real-time GPU utilization and performance metrics</div></div>
+        <select className="gpu-range-select" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+          <option value={15}>Last 15 minutes</option><option value={60}>Last 60 minutes</option><option value={360}>Last 6 hours</option><option value={1440}>Last 24 hours</option>
+        </select>
+      </div>
+      {gpus.map((g, gi) => {
+        const type = String(g.type ?? "unknown").toLowerCase();
+        const intel = type === "intel";
+        const accent = intel ? "--g-ocean-b" : "--g-violet-b";
+        const load = intel ? n(g.gpu_percent) : n(g.load_percent ?? g.gpu_percent);
+        const temp = n(g.temperature ?? g.temp_c);
+        const vu = n(g.memory_used_mb ?? g.mem_used_mb), vt = n(g.memory_total_mb ?? g.mem_total_mb);
+        const gh = h?.gpus[gi];
+        const labels = (h?.labels ?? []).map((x) => Date.parse(x));
+        const s: Series[] = gh ? [{ name: "Load", color: intel ? "g:ocean" : "g:violet", area: true, data: labels.map((t, i) => [t, gh.load[i]]) },
+          ...(gh.vram_pct ? [{ name: "VRAM", color: "--series-5", dashed: true, data: labels.map((t, i) => [t, gh.vram_pct![i]] as [number, number | null]) }] : [])] : [];
+        return (
+          <div key={gi} className="gpu-card">
+            <div className="gpu-card-left">
+              <div className="gpu-card-badge-row">
+                <span className="gpu-vendor-badge" style={{ background: `color-mix(in srgb,var(${accent}) 16%,transparent)`, color: `var(${accent})` }}>{type[0]?.toUpperCase()}</span>
+                <span className="gpu-card-title-txt">{type.toUpperCase()} GPU {gi + 1}</span>
+              </div>
+              <div className="gpu-card-name">{String(g.name ?? `GPU ${gi + 1}`).split("\n")[0]}</div>
+              <div className="gpu-ring-wrap"><Ring value={load} color={accent} size={140} />
+                <div className="gpu-ring-val"><span className="num">{load.toFixed(0)}%</span><span className="lbl">GPU Load</span></div></div>
+              {intel ? (
+                <div className="gpu-intel-grid">
+                  <div>Compute <b>{n(g.compute_percent).toFixed(0)}%</b></div><div>Render <b>{n(g.render_3d_percent).toFixed(0)}%</b></div>
+                  <div>Video <b>{n(g.video_percent).toFixed(0)}%</b></div><div>RC6 Idle <b>{n(g.rc6_idle_percent).toFixed(0)}%</b></div>
+                  <div>GPU Pwr <b>{n(g.power_gpu_w).toFixed(1)}W</b></div><div>Pkg Pwr <b>{n(g.power_package_w).toFixed(1)}W</b></div>
+                  <div style={{ gridColumn: "1/-1" }}>Freq <b>{n(g.freq_actual_mhz).toFixed(0)} MHz</b></div>
+                </div>
+              ) : (
+                <>
+                  {vt > 0 && (
+                    <div className="gpu-side-metric">
+                      <div className="gpu-side-metric-row"><span>VRAM Usage</span><b>{((vu / vt) * 100).toFixed(0)}%</b></div>
+                      <div className="gpu-side-bar"><div className="gpu-side-bar-fill" style={{ width: `${Math.min((vu / vt) * 100, 100)}%`, background: `var(${intel ? "--g-ocean" : "--g-violet"})` }} /></div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: -4, marginBottom: 8 }}>{fmtMb(vu)} / {fmtMb(vt)}</div>
+                    </div>
+                  )}
+                  <div className="gpu-side-metric-row"><span>Temperature</span><b>{temp.toFixed(0)}°C</b></div>
+                </>
+              )}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div className="gpu-stats-row">
+                {([["Average Load", `${gh?.stats.avg ?? 0}%`], ["Min Load", `${gh?.stats.min ?? 0}%`], ["Max Load", `${gh?.stats.max ?? 0}%`],
+                   ["Time > 50%", gh?.stats.time_above_50 ?? "0m 0s"], ["Time > 80%", gh?.stats.time_above_80 ?? "0m 0s"]] as const).map(([l, v]) => (
+                  <div key={l} className="gpu-stat-pill"><div className="gpu-stat-pill-lbl">{l}</div><div className="gpu-stat-pill-val">{v}</div></div>
+                ))}
+              </div>
+              <div className="dash-card-title" style={{ marginBottom: 8 }}>GPU load (%)</div>
+              <div style={{ height: 220, position: "relative" }}>
+                {s.length && labels.length ? <Chart series={s} height={220} unit="%" max={100} legend={!!gh?.vram_pct} />
+                  : <div className="an-empty">No GPU history in this range.</div>}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function AlertHistory({ table }: { table: string }) {
   const [offset, setOffset] = useState(0);
   const limit = 10;
-  const [d, err] = usePoll(() => api<{ total: number; alerts: AlertRow[] }>(`/servers/${table}/alerts?offset=${offset}&limit=${limit}`), 60000, [table, offset]);
+  const [d] = usePoll(() => api<{ total: number; alerts: AlertRow[] }>(`/servers/${table}/alerts?offset=${offset}&limit=${limit}`), 60000, [table, offset]);
   return (
-    <div className="panel sd-section">
-      <div className="panel-head"><div><div className="panel-title">Recent alerts</div><div className="panel-sub">{d ? `${d.total} alert${d.total === 1 ? "" : "s"} sent for this server` : ""}</div></div></div>
-      {err && <div className="flash danger">{err}</div>}
-      <div className="table-wrap">
-        <table>
-          <thead><tr><th>Type</th><th>Subject</th><th>Sent</th><th>Delivery</th></tr></thead>
-          <tbody>
-            {d?.alerts.map((a, i) => (
-              <tr key={i}>
-                <td><span className="badge badge-info">{a.alert_type}</span></td>
-                <td>{a.subject}</td>
-                <td className="text-muted" style={{ whiteSpace: "nowrap" }}>{fmtDateTime(a.sent_at)}</td>
-                <td>{a.success ? <span className="badge badge-online">Sent</span> : <span className="badge badge-offline">Failed</span>}</td>
-              </tr>
-            ))}
-            {d && d.alerts.length === 0 && <tr><td colSpan={4} className="text-muted">No alerts for this server.</td></tr>}
-          </tbody>
-        </table>
+    <div className="info-card">
+      <div className="card-section-title" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <span>Alert History</span>
+        <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 400 }}>{d && d.total ? `${offset + 1}–${Math.min(offset + limit, d.total)} of ${d.total}` : ""}</span>
       </div>
+      {d?.alerts.length ? d.alerts.map((a, i) => (
+        <div key={i} className="proc-row">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}><span className="badge badge-warning">{a.alert_type}</span><span style={{ fontSize: 12 }}>{a.subject}</span></div>
+          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{a.sent_at ? new Date(a.sent_at).toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"}</span>
+        </div>
+      )) : <p style={{ fontSize: 13, color: "var(--text-muted)" }}>{d ? "No alerts for this machine." : "Loading…"}</p>}
       {d && d.total > limit && (
-        <div className="pager">
-          <span>{offset + 1}–{Math.min(offset + limit, d.total)} of {d.total}</span>
-          <button className="btn btn-ghost btn-sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Newer</button>
-          <button className="btn btn-ghost btn-sm" disabled={offset + limit >= d.total} onClick={() => setOffset(offset + limit)}>Older</button>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>← Prev</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={offset + limit >= d.total} onClick={() => setOffset(offset + limit)}>Next →</button>
         </div>
       )}
     </div>
   );
 }
 
+// ── page ──
 export default function ServerDetail() {
   const { table = "" } = useParams();
   const [info, setInfo] = useState<Info | null>(null);
-  const [infoErr, setInfoErr] = useState<{ status: number; msg: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [live, liveErr] = usePoll(() => api<Live>(`/servers/${table}/live`), 5000, [table]);
-  const [procSort, setProcSort] = useState<"cpu" | "mem">("cpu");
+  const [fatal, setFatal] = useState<{ status: number; msg: string } | null>(null);
+  const [live, liveErr] = usePoll(() => api<Live>(`/servers/${table}/live`), 3000, [table]);
+  const [global, setGlobal] = useState<Range>({ hours: 1 });
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  // Stat-card trends and the temperature sparkline: always the last hour.
+  const [cpuH] = usePoll(() => api<Hist>(`/servers/${table}/metric-history?metric=cpu&hours=1`), 60000, [table]);
+  const [ramH] = usePoll(() => api<Hist>(`/servers/${table}/metric-history?metric=ram&hours=1`), 60000, [table]);
+  const [tempH] = usePoll(() => api<Hist>(`/servers/${table}/metric-history?metric=temp&hours=1`), 60000, [table]);
+  const [recent] = usePoll(() => api<{ alerts: AlertRow[] }>(`/servers/${table}/alerts?limit=5`), 60000, [table]);
 
-  useEffect(() => {
-    setInfo(null); setInfoErr(null);
-    api<Info>(`/servers/${table}`).then(setInfo)
-      .catch((e) => setInfoErr({ status: e instanceof ApiError ? e.status : 0, msg: e.message }));
-  }, [table]);
+  const loadInfo = useCallback(() => api<Info>(`/servers/${table}`).then(setInfo)
+    .catch((e) => setFatal({ status: e instanceof ApiError ? e.status : 0, msg: e.message })), [table]);
+  useEffect(() => { setInfo(null); setFatal(null); loadInfo(); }, [loadInfo]);
 
   async function toggleAlerts() {
     if (!info) return;
-    setBusy(true);
     try {
       const r = await api<{ alerts_enabled: boolean }>(`/servers/${table}/toggle-alerts`, { method: "POST" });
       setInfo({ ...info, server: { ...info.server, alerts_enabled: r.alerts_enabled } });
-    } finally { setBusy(false); }
+    } catch (e) { alert(`Could not change alert setting: ${e instanceof Error ? e.message : e}`); }
   }
 
-  if (infoErr) {
-    return (
-      <div className="panel"><div className="empty-chart">
-        <b>{infoErr.status === 403 ? "No access" : infoErr.status === 404 ? "Server not found" : "Could not load server"}</b>
-        {infoErr.msg}<Link to="/servers" className="btn btn-ghost btn-sm" style={{ marginTop: 10 }}>Back to servers</Link>
-      </div></div>
-    );
-  }
+  if (fatal) return (
+    <div className="panel"><div className="empty-chart">
+      <b>{fatal.status === 403 ? "No access" : fatal.status === 404 ? "Server not found" : "Could not load server"}</b>{fatal.msg}
+      <Link to="/servers" className="btn btn-ghost btn-sm" style={{ marginTop: 10 }}>Back to servers</Link>
+    </div></div>
+  );
   if (!info) return <div className="text-muted">Loading…</div>;
 
-  const s = info.server;
-  const th = info.thresholds;
+  const s = info.server, thr = info.thresholds;
   const status = live?.status ?? s.status;
   const online = status === "online";
-  const disks = live?.disks ?? [];
-  const fullest = disks.reduce<Disk | null>((a, b) => ((b.percent ?? 0) > (a?.percent ?? -1) ? b : a), null);
-  const procs = [...(live?.processes ?? [])].sort((a, b) =>
-    procSort === "cpu" ? (b.cpu_percent ?? 0) - (a.cpu_percent ?? 0) : (b.mem_percent ?? 0) - (a.mem_percent ?? 0)).slice(0, 15);
-  const pm2 = live?.pm2 ?? [];
+  const disks = (live?.disks ?? []).filter((d) => d.fstype !== "squashfs");
+  const primary = disks.find((d) => d.mountpoint === "/") ?? disks[0];
+  const cores = live?.cpu_per_core ?? [];
+  const procs = (live?.processes ?? []).filter((p) => p.pid !== 0 && p.name !== "System Idle Process");
+  const trend = (h: Hist | null, now: number | null | undefined) => (h?.avg != null && now != null ? now - h.avg : null);
+  const tCpu = trend(cpuH, live?.cpu_percent), tRam = trend(ramH, live?.ram_percent);
+  const tempL = live?.cpu_temp ? levelOf("temp", live.cpu_temp, thr) : null;
+  const procCounts = procs.reduce<Record<string, number>>((a, p) => { const k = (p.status || "unknown").toLowerCase(); a[k] = (a[k] ?? 0) + 1; return a; }, {});
+  const busiest = cores.length ? cores.indexOf(Math.max(...cores)) : -1;
+  const custom = !("hours" in global);
 
   return (
-    <>
-      <Link to="/servers" className="sd-back">← All servers</Link>
-      <div className="page-header">
-        <div>
-          <div className="sd-title">
-            <h1>{s.system_name}</h1>
-            <span className={`st-pill ${online ? "online" : "offline"}`}>{online ? "ONLINE" : "OFFLINE"}</span>
-            {!s.alerts_enabled && <span className="badge badge-warning">Alerts muted</span>}
-          </div>
-          <div className="sd-meta">
-            <span>Location <b>{s.location}</b></span>
-            {s.os_type && <span>OS <b>{s.os_type}</b></span>}
-            {s.hostname && <span>Host <b className="mono">{s.hostname}</b></span>}
-            {s.public_ip && <span>IP <b className="mono">{s.public_ip}</b></span>}
-            <span>Last seen <b>{fmtAgo(live?.last_seen ?? s.last_seen)}</b></span>
-            {live?.uptime_seconds != null && <span>Up <b>{fmtDuration(live.uptime_seconds)}</b></span>}
+    <div className="sdl">
+      {!online && (
+        <div style={{ background: "color-mix(in srgb,var(--red) 12%,transparent)", border: "1px solid color-mix(in srgb,var(--red) 35%,transparent)",
+          borderRadius: 12, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
+          <span>This machine is <strong>offline</strong>. Charts and metrics below show the <strong>last recorded data only</strong> and are not live.</span>
+        </div>
+      )}
+
+      {/* Header */}
+      <div className="server-header">
+        <div className="server-title">
+          <Link to="/servers" className="btn btn-ghost btn-sm" aria-label="Back to servers">← Servers</Link>
+          <span className={`srv-hero-ico${online ? "" : " off"}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="2" width="20" height="8" rx="2" /><rect x="2" y="14" width="20" height="8" rx="2" /><line x1="6" y1="6" x2="6.01" y2="6" /><line x1="6" y1="18" x2="6.01" y2="18" /></svg></span>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span className="srv-hero-name">{s.system_name}</span>
+              <span className={`st-pill ${online ? "online" : "offline"}`}>{status}</span>
+            </div>
+            <div className="server-meta">
+              <span className="meta-chip"><b>{s.location}</b></span>
+              {s.os_type && <span className="meta-chip">{s.os_type}</span>}
+              {s.hostname && <span className="meta-chip mono">{s.hostname}</span>}
+              <span className="meta-chip">Last seen <b className="mono">{fmtAgo(live?.last_seen ?? s.last_seen)}</b></span>
+            </div>
           </div>
         </div>
-        {info.can_manage && (
-          <button className={`btn btn-ghost mute-btn${s.alerts_enabled ? "" : " muted"}`} onClick={toggleAlerts} disabled={busy}>
-            <Icon name="bell" size={16} />{s.alerts_enabled ? "Mute alerts" : "Unmute alerts"}
-          </button>
-        )}
+        <div className="hero-actions">
+          {info.can_manage && (
+            <label className="hero-chip" style={{ cursor: "pointer", userSelect: "none", margin: 0 }} onClick={toggleAlerts}>
+              <span>{s.alerts_enabled ? "Alerts on" : "Alerts muted"}</span>
+              <span role="switch" aria-checked={s.alerts_enabled} style={{ position: "relative", width: 36, height: 20, borderRadius: 10, display: "inline-block",
+                background: s.alerts_enabled ? "var(--accent)" : "var(--chart-track)", transition: "background .2s" }}>
+                <span style={{ position: "absolute", top: 2, left: s.alerts_enabled ? 18 : 2, width: 16, height: 16, borderRadius: "50%", transition: "left .2s",
+                  background: s.alerts_enabled ? "var(--on-accent)" : "var(--text-muted)" }} />
+              </span>
+            </label>
+          )}
+          <span className="hero-chip"><span className="pulse" /> Live · updates every 3s</span>
+        </div>
       </div>
-
       {liveErr && <div className="flash-messages"><div className="flash danger">Live data: {liveErr}</div></div>}
 
-      <div className="kpi-grid">
-        <Tile label="CPU" tone="k-ocean" icon="servers" value={<>{fmtNum(live?.cpu_percent)}<small>%</small></>}
-              sub={live?.cpu_freq_mhz ? `${(live.cpu_freq_mhz / 1000).toFixed(2)} GHz` : `${live?.cpu_per_core.length ?? 0} cores`}
-              pct={live?.cpu_percent} lvl={level(live?.cpu_percent, th.cpu)} />
-        <Tile label="Memory" tone="k-violet" icon="database" value={<>{fmtNum(live?.ram_percent)}<small>%</small></>}
-              sub={live?.ram_total_gb ? `${fmtNum(live.ram_used_gb)} / ${fmtNum(live.ram_total_gb)} GB` : undefined}
-              pct={live?.ram_percent} lvl={level(live?.ram_percent, th.ram)} />
-        <Tile label="Swap" tone="k-pink" icon="database" value={<>{fmtNum(live?.swap_percent)}<small>%</small></>}
-              sub={live?.swap_total_gb ? `${fmtNum(live.swap_used_gb)} / ${fmtNum(live.swap_total_gb)} GB` : "no swap"}
-              pct={live?.swap_percent} lvl={level(live?.swap_percent, th.swap)} />
-        <Tile label={`Disk ${fullest?.mountpoint ?? ""}`} tone="k-sunset" icon="database"
-              value={<>{fmtNum(fullest?.percent)}<small>%</small></>}
-              sub={fullest ? `${fmtNum(fullest.free_gb)} GB free` : undefined}
-              pct={fullest?.percent} lvl={level(fullest?.percent, th.disk)} />
-        <Tile label="CPU temperature" tone="k-red" icon="incident"
-              value={live?.cpu_temp ? <>{live.cpu_temp.toFixed(0)}<small>°C</small></> : "—"}
-              sub={live?.cpu_temp ? undefined : "no sensor"} lvl={level(live?.cpu_temp, th.temp)} />
-        <Tile label="Network" tone="k-mint" icon="home" value={<small style={{ fontSize: 15, color: "var(--text)" }}>↓ {fmtKbs(live?.net_recv_kbs)}</small>}
-              sub={`↑ ${fmtKbs(live?.net_sent_kbs)}`} />
+      {/* Machine Info */}
+      <div className="info-card" style={{ marginBottom: 14 }}>
+        <div className="card-section-title">Machine Info</div>
+        <div className="info-grid">
+          {([["System Name", s.system_name], ["Location", s.location], ["Hostname", s.hostname ?? "—"], ["Public IP", s.public_ip ?? "—"],
+             ["OS Type", s.os_type ?? "—"], ["OS Version", s.os_version ?? "—"], ["Table", s.table_name],
+             ["Registered", s.registered_at ? new Date(s.registered_at).toLocaleDateString() : "—"]] as const).map(([l, v]) => (
+            <div key={l} className="info-item"><div className="lbl">{l}</div><div className="val" style={l === "Table" ? { color: "var(--text-muted)", fontSize: 11 } : undefined}>{v}</div></div>
+          ))}
+        </div>
       </div>
 
-      <UptimePanel table={table} />
-      <TrendPanel table={table} thresholds={th} mounts={disks.map((d) => d.mountpoint)} />
-
-      <div className="sd-grid">
-        <div className="panel">
-          <div className="panel-head"><div><div className="panel-title">Disks</div><div className="panel-sub">Mounted filesystems</div></div></div>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Mount</th><th className="hide-mobile">Type</th><th>Used</th><th className="td-num">Free</th></tr></thead>
-              <tbody>
-                {disks.map((d) => (
-                  <tr key={d.mountpoint}>
-                    <td><span className="mono">{d.mountpoint}</span><div className="text-muted" style={{ fontSize: 12 }}>{d.device}</div></td>
-                    <td className="hide-mobile text-muted">{d.fstype}</td>
-                    <td style={{ minWidth: 140 }}>
-                      <div className="meter-top"><span>{fmtNum(d.used_gb)} / {fmtNum(d.total_gb)} GB</span><b>{fmtPct(d.percent)}</b></div>
-                      <Bar value={d.percent} zones={th.disk} />
-                    </td>
-                    <td className="td-num">{fmtNum(d.free_gb)} GB</td>
-                  </tr>
-                ))}
-                {disks.length === 0 && <tr><td colSpan={4} className="text-muted">No disk data.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-          {(live?.disk_read_mbs != null || live?.disk_write_mbs != null) && (
-            <div className="stat-row">
-              <span><b>{fmtNum(live?.disk_read_mbs, 2)} MB/s</b>read</span>
-              <span><b>{fmtNum(live?.disk_write_mbs, 2)} MB/s</b>write</span>
-            </div>
-          )}
+      {/* Stat cards */}
+      <div className="stat-cards-row">
+        <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-ocean)" }}>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-ocean)" }} /><span className="stat-label">CPU Usage</span></div>
+          <div className="stat-card-val"><span>{pct(live?.cpu_percent)}</span>{tCpu != null && <span className="stat-trend" title="vs. the last hour's average">{tCpu >= 0 ? "+" : ""}{tCpu.toFixed(1)}%</span>}</div>
+          <div className="stat-progress"><div className="stat-progress-fill cyan" style={{ width: `${live?.cpu_percent ?? 0}%` }} /></div>
+          <div className="stat-sub">{live?.cpu_freq_mhz ? `${live.cpu_freq_mhz.toFixed(0)} MHz` : "—"}</div>
         </div>
+        <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-violet)" }}>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-violet)" }} /><span className="stat-label">RAM Usage</span></div>
+          <div className="stat-card-val"><span>{pct(live?.ram_percent)}</span>{tRam != null && <span className="stat-trend" title="vs. the last hour's average">{tRam >= 0 ? "+" : ""}{tRam.toFixed(1)}%</span>}</div>
+          <div className="stat-progress"><div className="stat-progress-fill purple" style={{ width: `${live?.ram_percent ?? 0}%` }} /></div>
+          <div className="stat-sub">{live?.ram_used_gb?.toFixed(1) ?? 0} / {live?.ram_total_gb?.toFixed(1) ?? 0} GB</div>
+        </div>
+        {!!live?.swap_total_gb && (
+          <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-mint)" }}>
+            <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }} /><span className="stat-label">Swap Usage</span></div>
+            <div className="stat-card-val"><span>{pct(live.swap_percent)}</span></div>
+            <div className="stat-progress"><div className="stat-progress-fill" style={{ width: `${live.swap_percent ?? 0}%`, background: "var(--g-mint)" }} /></div>
+            <div className="stat-sub">{(live.swap_used_gb ?? 0).toFixed(1)} / {(live.swap_total_gb ?? 0).toFixed(1)} GB</div>
+          </div>
+        )}
+        <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-sunset)" }}>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-sunset)" }} /><span className="stat-label">CPU Temperature</span></div>
+          <div className="stat-card-val"><span>{live?.cpu_temp ? `${live.cpu_temp.toFixed(0)}°C` : "—"}</span></div>
+          <div className="stat-card-row">
+            <span className="stat-status-ok" style={tempL ? { color: `var(${tempL.color})` } : undefined}>{tempL?.text ?? "No sensor"}</span>
+            <div style={{ width: 70, height: 24 }}>{tempH && tempH.samples > 0 && (
+              <EChart height={24} deps={[tempH]} build={() => ({ grid: { left: 0, right: 0, top: 2, bottom: 2 }, xAxis: { type: "category", show: false },
+                yAxis: { type: "value", show: false, scale: true },
+                series: [{ type: "line", showSymbol: false, smooth: true, data: tempH.points.map((p) => p.avg), lineStyle: { width: 1.5, color: token("--g-sunset-a") } }] })} />)}
+            </div>
+          </div>
+        </div>
+        <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-mint)" }}>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }} /><span className="stat-label">Uptime</span></div>
+          <div className="stat-card-val"><span style={{ fontSize: 19 }}>{live?.uptime_seconds ? fmtDuration(live.uptime_seconds) : "—"}</span></div>
+          <div className="stat-status-ok" style={{ color: online ? undefined : "var(--red)" }}>{online ? "ONLINE" : "offline"}</div>
+        </div>
+      </div>
 
-        <div className="panel">
-          <div className="panel-head"><div><div className="panel-title">CPU cores</div><div className="panel-sub">{live?.cpu_per_core.length ?? 0} logical cores, live</div></div></div>
-          <div className="core-grid">
-            {live?.cpu_per_core.map((v, i) => (
-              <div key={i} className="core">#{i}<b>{v.toFixed(0)}%</b><Bar value={v} zones={th.core} /></div>
+      <UptimeCard table={table} />
+
+      {/* System Performance Analytics */}
+      <div className="an-section-head">
+        <div>
+          <h2 className="an-title">System Performance Analytics</h2>
+          <span className="an-subtitle">{custom ? `Showing ${new Date((global as { start: string }).start).toLocaleString()} → ${new Date((global as { end: string }).end).toLocaleString()}` : "Gauges update live · trends refresh automatically"}</span>
+        </div>
+        <div className="an-global">
+          <span className="an-global-lbl">All charts</span>
+          <div className="an-range" role="group" aria-label="Time range for all charts">
+            {RANGES.map(([h, l]) => (
+              <button key={h} type="button" className={`an-range-btn${"hours" in global && global.hours === h ? " active" : ""}`} onClick={() => setGlobal({ hours: h })}>{l}</button>
             ))}
           </div>
-          {!live?.cpu_per_core.length && <div className="text-muted">No per-core data.</div>}
+          <div className="an-custom">
+            <input type="datetime-local" aria-label="From" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <span>→</span>
+            <input type="datetime-local" aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} />
+            <button type="button" className="btn btn-primary btn-sm" disabled={!from || !to}
+                    onClick={() => setGlobal({ start: new Date(from).toISOString(), end: new Date(to).toISOString() })}>View range</button>
+            {custom && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGlobal({ hours: 1 })}>← Back to live</button>}
+          </div>
         </div>
       </div>
 
-      {pm2.length > 0 && (
-        <div className="panel sd-section">
-          <div className="panel-head">
-            <div><div className="panel-title">PM2 processes</div>
-              <div className="panel-sub">{pm2.filter((p) => p.status === "online").length} of {pm2.length} online</div></div>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>App</th><th>Status</th><th className="td-num">CPU</th><th className="td-num">Memory</th>
-                <th className="td-num">Restarts</th><th className="td-num hide-mobile">Uptime</th><th className="hide-mobile">Mode</th></tr></thead>
-              <tbody>
-                {pm2.map((p) => (
-                  <tr key={`${p.user ?? ""}-${p.id ?? p.name}`}>
-                    <td><b>{p.name}</b><div className="text-muted" style={{ fontSize: 12 }}>id {p.id ?? "?"}{p.user ? ` · ${p.user}` : ""}</div></td>
-                    <td><span className={`badge ${p.status === "online" ? "badge-online" : "badge-offline"}`}>{p.status}</span></td>
-                    <td className="td-num">{fmtPct(p.cpu, 1)}</td>
-                    <td className="td-num">{fmtMb(p.memory_mb)}</td>
-                    <td className="td-num" style={p.restarts > 10 ? { color: "var(--yellow)", fontWeight: 700 } : undefined}>{p.restarts}</td>
-                    <td className="td-num hide-mobile">{fmtDuration(p.uptime_secs)}</td>
-                    <td className="hide-mobile text-muted">{p.mode || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      <div className="an-grid" key={rangeKey(global)}>
+        <GaugeCard table={table} metric="cpu" title="CPU Usage" unit="%" max={100} now={live?.cpu_percent ?? null} thr={thr} global={global} color="g:ocean"
+                   nowSub={live?.cpu_freq_mhz ? `${(live.cpu_freq_mhz / 1000).toFixed(2)} GHz` : ""}
+                   subs={[["Frequency", live?.cpu_freq_mhz ? `${live.cpu_freq_mhz.toFixed(0)} MHz` : "—"], ["Logical CPUs", String(cores.length || "—")],
+                          ["Busiest core", busiest >= 0 ? `C${busiest} · ${cores[busiest].toFixed(0)}%` : "—"]]} />
+        <GaugeCard table={table} metric="ram" title="RAM Usage" unit="%" max={100} now={live?.ram_percent ?? null} thr={thr} global={global} color="g:violet"
+                   nowSub={live?.ram_total_gb ? `of ${live.ram_total_gb.toFixed(1)} GB` : ""}
+                   subs={[["Used", gb(live?.ram_used_gb)], ["Free", live?.ram_total_gb != null && live.ram_used_gb != null ? gb(live.ram_total_gb - live.ram_used_gb) : "—"], ["Total", gb(live?.ram_total_gb)]]} />
+        <GaugeCard table={table} metric="swap" title="Swap Usage" unit="%" max={100} now={live?.swap_total_gb ? live.swap_percent : null} thr={thr} global={global} color="g:pink"
+                   nowSub={live?.swap_total_gb ? `of ${live.swap_total_gb.toFixed(1)} GB` : "no swap"}
+                   subs={[["Used", gb(live?.swap_used_gb)], ["Free", live?.swap_total_gb != null && live.swap_used_gb != null ? gb(live.swap_total_gb - live.swap_used_gb) : "—"], ["Total", gb(live?.swap_total_gb)]]} />
+        <GaugeCard table={table} metric="temp" title="CPU Temperature" unit="°C" max={110} now={live?.cpu_temp || null} thr={thr} global={global} color="g:sunset"
+                   empty="No temperature readings in this range."
+                   subs={[["Warning at", `${thr.temp?.[0] ?? "—"}°C`], ["Critical at", `${thr.temp?.[1] ?? "—"}°C`],
+                          ["Headroom", live?.cpu_temp && thr.temp?.[1] != null ? (thr.temp[1] - live.cpu_temp > 0 ? `${(thr.temp[1] - live.cpu_temp).toFixed(0)}°C` : "none") : "—"]]} />
+        <DiskCard table={table} disks={disks} live={live} thr={thr} global={global} />
+        <NetCard table={table} live={live} global={global} />
+        <CoresCard table={table} cores={cores} thr={thr} global={global} />
+      </div>
 
-      {(live?.gpus.length ?? 0) > 0 && (
-        <div className="panel sd-section">
-          <div className="panel-head"><div><div className="panel-title">GPUs</div><div className="panel-sub">Live utilisation</div></div></div>
-          <div className="gpu-cards">
-            {live!.gpus.map((g, i) => {
-              const load = Number(g.gpu_percent ?? g.load_percent ?? 0);
-              const used = Number(g.mem_used_mb ?? g.memory_used_mb ?? 0), total = Number(g.mem_total_mb ?? g.memory_total_mb ?? 0);
-              return (
-                <div key={i} className="gpu-card">
-                  <h4>{String(g.type ?? "").toUpperCase()} GPU {i}</h4>
-                  <div className="text-muted">{String(g.name ?? "")}</div>
-                  <div className="gpu-big">{load.toFixed(0)}%</div>
-                  <Bar value={load} zones={th.cpu} />
-                  <div className="stat-row" style={{ marginTop: 10 }}>
-                    {total > 0 && <span><b>{fmtMb(used)}</b>of {fmtMb(total)} VRAM</span>}
-                    {Number(g.temp_c) > 0 && <span><b>{Number(g.temp_c).toFixed(0)}°C</b>temp</span>}
-                    {g.power_gpu_w != null && <span><b>{Number(g.power_gpu_w).toFixed(1)} W</b>GPU power</span>}
-                    {g.freq_actual_mhz != null && <span><b>{Number(g.freq_actual_mhz).toFixed(0)} MHz</b>clock</span>}
-                  </div>
-                </div>
-              );
-            })}
+      {/* System overview / Recent alerts / Process status */}
+      <div className="dash-grid-3">
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">System Overview</span></div>
+          <div className="rings-row">
+            {([["CPU", live?.cpu_percent, "--g-ocean-a"], ["RAM", live?.ram_percent, "--g-violet-a"], ["Swap", live?.swap_total_gb ? live.swap_percent : 0, "--g-mint-a"],
+               ...(primary ? [[`Disk ${primary.mountpoint}`, primary.percent, "--g-sunset-a"]] : [])] as [string, number | null | undefined, string][]).map(([l, v, c]) => (
+              <div key={l} className="ring-item">
+                <div style={{ height: 84, width: 84, position: "relative" }}><Ring value={v ?? 0} color={c} /><div className="ring-val">{(v ?? 0).toFixed(0)}%</div></div>
+                <div className="ring-lbl"><i className="key" style={{ background: `var(${c})` }} />{l}</div>
+              </div>
+            ))}
           </div>
         </div>
-      )}
-
-      <div className="panel sd-section">
-        <div className="panel-head">
-          <div><div className="panel-title">Top processes</div><div className="panel-sub">Sample of the busiest processes reported by the agent</div></div>
-          <div className="seg-group">
-            <button className={`seg${procSort === "cpu" ? " active" : ""}`} onClick={() => setProcSort("cpu")}>By CPU</button>
-            <button className={`seg${procSort === "mem" ? " active" : ""}`} onClick={() => setProcSort("mem")}>By memory</button>
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">Recent Alerts</span></div>
+          <div className="alerts-list">
+            {recent?.alerts.length ? recent.alerts.map((a, i) => (
+              <div key={i} className="alert-row">
+                <div className="alert-row-left"><span className={a.success ? "alert-ok" : "alert-warn"}>{a.success ? "✅" : "⚠️"}</span><span className="alert-text">{a.subject}</span></div>
+                <span className="alert-time">{a.sent_at ? new Date(a.sent_at).toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"}</span>
+              </div>
+            )) : <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No alerts for this machine.</p>}
           </div>
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>Process</th><th className="td-num">PID</th><th className="td-num">CPU</th><th className="td-num">Memory</th><th className="hide-mobile">Status</th></tr></thead>
-            <tbody>
-              {procs.map((p) => (
-                <tr key={p.pid}>
-                  <td className="mono">{p.name}</td>
-                  <td className="td-num text-muted">{p.pid}</td>
-                  <td className="td-num">{fmtPct(p.cpu_percent, 1)}</td>
-                  <td className="td-num">{fmtPct(p.mem_percent, 1)}</td>
-                  <td className="hide-mobile text-muted">{p.status ?? "—"}</td>
-                </tr>
-              ))}
-              {procs.length === 0 && <tr><td colSpan={5} className="text-muted">No process data.</td></tr>}
-            </tbody>
-          </table>
+        <div className="dash-card">
+          <div className="dash-card-header"><span className="dash-card-title">Process Status</span><span className="dash-card-sub-note">(sampled top processes only)</span></div>
+          <div className="donut-row">
+            <div style={{ height: 120, width: 120, position: "relative", flexShrink: 0 }}>
+              <EChart height={120} deps={[procCounts]} build={() => ({ series: [{ type: "pie", radius: ["66%", "92%"], silent: true, label: { show: false },
+                data: Object.entries(procCounts).map(([k, v]) => ({ value: v, itemStyle: { color: token(PROC_COLORS[k] ?? "--text-muted") } })) }] })} />
+              <div className="donut-center">{procs.length}</div>
+            </div>
+            <div className="donut-legend">
+              {Object.keys(procCounts).length ? Object.entries(procCounts).map(([k, v]) => (
+                <div key={k} className="donut-legend-item"><span className="dot" style={{ background: `var(${PROC_COLORS[k] ?? "--text-muted"})` }} />{k[0].toUpperCase() + k.slice(1)} <b>{v}</b></div>
+              )) : <span className="text-muted" style={{ fontSize: 12 }}>No process data.</span>}
+            </div>
+          </div>
         </div>
       </div>
 
-      <AlertsPanel table={table} />
-    </>
+      {/* Top processes (detail list) */}
+      {procs.length > 0 && (
+        <div className="dash-card" style={{ marginBottom: 14 }}>
+          <div className="dash-card-header"><span className="dash-card-title">Top Processes</span><span className="dash-card-sub-note">by CPU</span></div>
+          {[...procs].sort((a, b) => (b.cpu_percent ?? 0) - (a.cpu_percent ?? 0)).slice(0, 10).map((p) => (
+            <div key={p.pid} className="proc-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}><span className="mono" style={{ fontSize: 12 }}>{p.name}</span><span style={{ fontSize: 11, color: "var(--text-muted)" }}>#{p.pid} · {p.status}</span></div>
+              <span style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}>CPU <b>{pct(p.cpu_percent)}</b> · MEM <b>{pct(p.mem_percent)}</b></span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Pm2Card pm2={live?.pm2 ?? []} />
+      <GpuSection table={table} gpus={live?.gpus ?? []} />
+      <AlertHistory table={table} />
+    </div>
   );
 }

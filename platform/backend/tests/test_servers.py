@@ -106,3 +106,13 @@ def test_timeline_no_data():
     tl = m.build_timeline(0.0, 100.0, first=None, last=None, prev=None, gaps=[])
     assert tl["segments"] == [{"state": "nodata", "start": 0.0, "end": 100.0}]
     assert tl["uptime_pct"] is None
+
+
+def test_status_comes_from_last_seen_not_the_stored_flag():
+    """A disconnected agent must not stay "online" just because the stored flag says so."""
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    assert m.effective_status(now - timedelta(seconds=20), now) == "online"
+    assert m.effective_status(now - timedelta(seconds=m.OFFLINE_AFTER_SECS + 1), now) == "offline"
+    assert m.effective_status(None, now) == "offline"                          # never reported
+    assert m.effective_status((now - timedelta(seconds=5)).isoformat(), now) == "online"
+    assert m.effective_status(datetime(2026, 12, 1, 11, 59, 50), now) == "online"   # naive = UTC

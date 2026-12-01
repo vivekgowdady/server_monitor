@@ -9,7 +9,7 @@ TABLE_RE and passed as sql.Identifier, never formatted in raw.
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from psycopg2 import sql
 
@@ -47,6 +47,25 @@ RATE_METRICS = {
 }
 
 _PSEUDO_MOUNTS = ("/snap/", "/proc", "/sys", "/dev", "/run")
+
+
+def effective_status(last_seen, now: datetime | None = None) -> str:
+    """Online only if the agent reported within OFFLINE_AFTER_SECS.
+
+    machine_registry.status is only updated by the legacy checker; when that
+    isn't running a disconnected agent stayed "online" forever. Deciding from
+    last_seen makes the platform correct on its own."""
+    if last_seen is None:
+        return "offline"
+    if isinstance(last_seen, str):
+        try:
+            last_seen = datetime.fromisoformat(last_seen)
+        except ValueError:
+            return "offline"
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return "online" if (now - last_seen).total_seconds() <= OFFLINE_AFTER_SECS else "offline"
 
 
 def num(v):

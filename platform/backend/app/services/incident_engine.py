@@ -4,7 +4,7 @@ Incident engine (M1).
 Every cycle (ENGINE_INTERVAL seconds):
 
   1. collect()   reads current state the legacy checker keeps up to date
-                 (machine_registry.status, dvr_devices.status, dbmon last_check)
+                 (server last_seen, dvr_devices.status, dbmon last_check)
                  plus each server's latest metrics, and turns it into
                  Conditions: key → active True / False / None (unknown).
   2. run_cycle() opens incidents for conditions that stayed active for the
@@ -35,7 +35,7 @@ from app.models.incident import (
 )
 from app.services import app_settings as settings_store
 from app.services import notify
-from app.services.metrics import as_json, json_list, num as _num
+from app.services.metrics import as_json, effective_status, json_list, num as _num
 
 log = logging.getLogger("incident_engine")
 
@@ -322,8 +322,8 @@ def _collect_servers(cur, rules, open_keys):
     cur.execute("SELECT table_name, alert_type FROM machine_alert_overrides WHERE NOT enabled")
     disabled = {(r["table_name"], r["alert_type"]) for r in cur.fetchall()}
     cur.execute("SELECT table_name, system_name, location, status, alerts_enabled, last_seen FROM machine_registry")
-    machines = cur.fetchall()
     now = utcnow()
+    machines = [{**r, "status": effective_status(r["last_seen"], now)} for r in cur.fetchall()]
     for m in machines:
         t, name = m["table_name"], f"{m['system_name']} ({m['location']})"
         base = dict(source="server", server_table=t, muted=not m["alerts_enabled"])

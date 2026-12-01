@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user
 from app.core.db import get_db
 from app.models.user import User
+from app.services.metrics import effective_status
 
 router = APIRouter(prefix="/overview", tags=["overview"])
 
@@ -21,11 +22,7 @@ class OverviewOut(BaseModel):
 def overview(db: Session = Depends(get_db), user: User = Depends(current_user)):
     if not db.scalar(text("SELECT to_regclass('machine_registry') IS NOT NULL")):
         return OverviewOut(servers_total=0, servers_online=0, servers_offline=0)
-    sql = """
-        SELECT COUNT(*) AS total,
-               COUNT(*) FILTER (WHERE status = 'online') AS online
-        FROM machine_registry
-    """
+    sql = "SELECT last_seen FROM machine_registry"
     params = {}
     if not user.is_admin:
         # Same rule as the legacy app (User.allowed_servers): a non-admin sees
@@ -34,6 +31,6 @@ def overview(db: Session = Depends(get_db), user: User = Depends(current_user)):
             return OverviewOut(servers_total=0, servers_online=0, servers_offline=0)
         sql += " WHERE table_name IN (SELECT table_name FROM user_server_access WHERE user_id = :uid)"
         params["uid"] = user.id
-    row = db.execute(text(sql), params).one()
-    return OverviewOut(servers_total=row.total, servers_online=row.online,
-                       servers_offline=row.total - row.online)
+    seen = [r[0] for r in db.execute(text(sql), params)]
+    online = sum(effective_status(s) == "online" for s in seen)
+    return OverviewOut(servers_total=len(seen), servers_online=online, servers_offline=len(seen) - online)

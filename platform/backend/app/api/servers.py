@@ -70,7 +70,7 @@ def _registry_row(cur, table_name: str) -> dict:
     row = cur.fetchone()
     if not row:
         raise HTTPException(404, "Server not found")
-    return {k: _iso(v) for k, v in row.items()}
+    return {**{k: _iso(v) for k, v in row.items()}, "status": m.effective_status(row["last_seen"])}
 
 
 @router.get("")
@@ -88,7 +88,8 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
     else:
         cur.execute(f"SELECT {_REGISTRY_COLS} FROM machine_registry WHERE table_name = ANY(%s) "
                     "ORDER BY system_name, location", (list(allowed),))
-    servers = [{k: _iso(v) for k, v in r.items()} for r in cur.fetchall()]
+    servers = [{**{k: _iso(v) for k, v in r.items()}, "status": m.effective_status(r["last_seen"])}
+               for r in cur.fetchall()]
 
     for s in servers:
         s.update(cpu=None, ram=None, disk=None, pm2=None, hot=False)

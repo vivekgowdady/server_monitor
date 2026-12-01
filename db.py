@@ -87,11 +87,26 @@ def init_db():
     with get_db() as conn:
         cur = conn.cursor()
 
-        # machine_registry itself is created by the ingestion API (server/main.py)
-        # — this guard just makes sure the alerts_enabled column exists regardless
-        # of which service (webapp or api) happens to start first. Wrapped since
-        # the table itself may not exist yet on a brand-new DB if webapp starts
-        # before the API's own migration has run.
+        # machine_registry is also created by the ingestion API (server/main.py),
+        # but the dashboard queries it on every page, so create it here too —
+        # otherwise a webapp started before the API crashes with UndefinedTable.
+        # Keep this definition in sync with server/main.py.
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS machine_registry (
+                id SERIAL PRIMARY KEY,
+                system_name TEXT,
+                location TEXT,
+                table_name TEXT UNIQUE,
+                os_type TEXT,
+                hostname TEXT,
+                public_ip TEXT,
+                registered_at TIMESTAMPTZ DEFAULT NOW(),
+                last_seen TIMESTAMPTZ,
+                status TEXT DEFAULT 'offline',
+                alerts_enabled BOOLEAN NOT NULL DEFAULT TRUE
+            )
+        """)
+        # Older DBs created before alerts_enabled existed.
         try:
             cur.execute("""
                 ALTER TABLE machine_registry
@@ -295,7 +310,41 @@ def init_db():
                 log.warning("Created first admin user 'admin' with password: %s "
                             "— change it after logging in.", initial_pw)
 
+        # Agent API key (X-API-Key the agents send to the ingest API). Lives in
+        # app_settings so admins can copy / rotate it from the Settings page.
+        # Seeded from API_SECRET when set, so existing agents keep working.
+        cur.execute("SELECT 1 FROM app_settings WHERE key=%s", (AGENT_API_KEY_SETTING,))
+        if cur.fetchone() is None:
+            import secrets
+            seed = os.getenv("API_SECRET", "").strip()
+            if seed in ("", "your_random_secret_key_here"):
+                seed = secrets.token_urlsafe(32)
+            cur.execute("""
+                INSERT INTO app_settings (key, value) VALUES (%s, %s)
+                ON CONFLICT (key) DO NOTHING
+            """, (AGENT_API_KEY_SETTING, seed))
+
         log.info("✅ Webapp DB tables ready")
+
+
+AGENT_API_KEY_SETTING = "agent_api_key"
+
+
+def get_agent_api_key():
+    """The key agents must send as X-API-Key (shown on the Settings page)."""
+    return get_setting(AGENT_API_KEY_SETTING, "")
+
+
+def regenerate_agent_api_key():
+    """Replace the agent API key. Every agent must be updated afterwards."""
+    import secrets
+    key = secrets.token_urlsafe(32)
+    with get_db() as conn:
+        conn.cursor().execute("""
+            INSERT INTO app_settings (key, value) VALUES (%s, %s)
+            ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
+        """, (AGENT_API_KEY_SETTING, key))
+    return key
 
 
 def get_setting(key, default=""):

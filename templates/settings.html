@@ -55,7 +55,63 @@
   <button class="tab-btn" data-tabgroup="settings" data-tabid="data" onclick="showTab('settings','data')">Data retention</button>
   <button class="tab-btn" data-tabgroup="settings" data-tabid="email" onclick="showTab('settings','email')">Email / SMTP</button>
   <button class="tab-btn" data-tabgroup="settings" data-tabid="recipients" onclick="showTab('settings','recipients')">Alert recipients</button>
+  <button class="tab-btn" data-tabgroup="settings" data-tabid="agentkey" onclick="showTab('settings','agentkey')">Agent API key</button>
 </div>
+
+<!-- ── AGENT API KEY ── -->
+<div class="tab-panel" data-tabpanel="settings" data-panelid="agentkey">
+  <div class="st-grid">
+    <div class="st-col">
+      <div class="panel">
+        <div class="panel-head">
+          <div><div class="panel-title">Agent API key</div><div class="panel-sub">Every monitoring agent sends this key to the ingest API</div></div>
+        </div>
+        {% if agent_api_key %}
+        <div class="form-group">
+          <label for="ak-value">API key</label>
+          <div style="display:flex;gap:8px;">
+            <input type="password" id="ak-value" value="{{ agent_api_key }}" readonly style="flex:1;font-family:var(--mono);">
+            <button type="button" class="btn" id="ak-show">Show</button>
+            <button type="button" class="btn btn-primary" id="ak-copy">Copy</button>
+          </div>
+          <div class="field-hint">Set this as <code>REFORMMED_API_SECRET</code> on each agent machine.</div>
+        </div>
+        {% else %}
+        <div class="empty-chart" style="min-height:100px;"><b>No key yet</b>Restart the webapp or press Regenerate.</div>
+        {% endif %}
+        <form method="POST" action="{{ url_for('settings.regenerate_api_key') }}"
+              onsubmit="return confirm('Create a new key? Every agent using the current key will stop sending data until you update it.')">
+          <div class="panel-actions"><button type="submit" class="btn btn-danger">Regenerate key</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="st-col">
+      <div class="panel">
+        <div class="panel-head"><div><div class="panel-title">Agent setup</div></div></div>
+        <div class="info-list">
+          <div class="info-item"><span class="dotx" style="background:var(--g-ocean)">1</span><div><b>REFORMMED_API_URL</b><span>http://&lt;this server&gt;:8000</span></div></div>
+          <div class="info-item"><span class="dotx" style="background:var(--g-violet)">2</span><div><b>REFORMMED_API_SECRET</b><span>The key on the left.</span></div></div>
+          <div class="info-item"><span class="dotx" style="background:var(--g-sunset)">!</span><div><b>Keep it private</b><span>Anyone with this key can send data as an agent. Regenerate it if it leaks.</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var inp=document.getElementById('ak-value'); if(!inp) return;
+  var show=document.getElementById('ak-show'), copy=document.getElementById('ak-copy');
+  show.addEventListener('click',function(){
+    var hidden=inp.type==='password'; inp.type=hidden?'text':'password'; show.textContent=hidden?'Hide':'Show';
+  });
+  copy.addEventListener('click',function(){
+    var done=function(){copy.textContent='Copied';setTimeout(function(){copy.textContent='Copy';},1500);};
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(inp.value).then(done);return;}
+    var t=inp.type; inp.type='text'; inp.select(); try{document.execCommand('copy');done();}catch(e){} inp.type=t;
+    window.getSelection().removeAllRanges();
+  });
+})();
+</script>
 
 <!-- ── GENERAL ── -->
 <div class="tab-panel active" data-tabpanel="settings" data-panelid="general">

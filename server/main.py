@@ -126,9 +126,36 @@ async def _read_json(request: Request) -> dict:
     return data
 
 # ── auth helper ──────────────────────────────────────────────────────────────
-def _check_auth(x_api_key: str):
+_KEY_CACHE_SECS = 30
+_key_cache: dict = {"value": None, "at": 0.0}
+
+
+async def _current_api_key() -> str:
+    """The agent key is managed from the webapp's Settings page (app_settings
+    'agent_api_key'). Cached briefly so a rotation takes effect within
+    _KEY_CACHE_SECS without a DB hit per request. Falls back to the
+    API_SECRET env var if the setting doesn't exist yet."""
+    import time
+    now = time.monotonic()
+    if _key_cache["value"] is not None and now - _key_cache["at"] < _KEY_CACHE_SECS:
+        return _key_cache["value"]
+    value = None
+    try:
+        async with pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT value FROM app_settings WHERE key='agent_api_key'")
+    except Exception as e:  # pool not open / app_settings not created yet
+        log.debug("agent_api_key lookup failed: %s", e)
+    if not value:
+        return API_SECRET or ""
+    _key_cache.update(value=value, at=now)
+    return value
+
+
+async def _check_auth(x_api_key: str):
     # Constant-time compare, and never accept anything when no secret is set.
-    if not API_SECRET or not hmac.compare_digest((x_api_key or "").encode(), API_SECRET.encode()):
+    key = await _current_api_key()
+    if not key or not hmac.compare_digest((x_api_key or "").encode(), key.encode()):
         raise HTTPException(401, "Invalid API key")
 
 
@@ -155,7 +182,7 @@ async def health():
 @app.get("/machines")
 async def list_machines(x_api_key: str = Header(...)):
     """Return all registered machines with their current status."""
-    _check_auth(x_api_key)
+    await _check_auth(x_api_key)
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT system_name, location, table_name, os_type, hostname,
@@ -169,7 +196,7 @@ async def list_machines(x_api_key: str = Header(...)):
 @app.get("/machines/{table_name}/status")
 async def machine_status(table_name: str, x_api_key: str = Header(...)):
     """Return the latest metrics snapshot for a specific machine."""
-    _check_auth(x_api_key)
+    await _check_auth(x_api_key)
     await _ensure_known_table(table_name)
 
     async with pool.acquire() as conn:
@@ -191,7 +218,7 @@ async def machine_status(table_name: str, x_api_key: str = Header(...)):
 
 @app.post("/register")
 async def register(request: Request, x_api_key: str = Header(...)):
-    _check_auth(x_api_key)
+    await _check_auth(x_api_key)
 
     data = await _read_json(request)
     system_name = data.get("system_name")
@@ -277,7 +304,7 @@ async def register(request: Request, x_api_key: str = Header(...)):
 
 @app.post("/metrics")
 async def metrics(request: Request, x_api_key: str = Header(...)):
-    _check_auth(x_api_key)
+    await _check_auth(x_api_key)
 
     data = await _read_json(request)
     table_name = data.get("table_name")

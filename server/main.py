@@ -152,10 +152,19 @@ async def _current_api_key() -> str:
     return value
 
 
+def _key_matches(given: str, key: str | None) -> bool:
+    return bool(key) and hmac.compare_digest(given.encode(), key.encode())
+
+
 async def _check_auth(x_api_key: str):
-    # Constant-time compare, and never accept anything when no secret is set.
-    key = await _current_api_key()
-    if not key or not hmac.compare_digest((x_api_key or "").encode(), key.encode()):
+    # Accept the key from Settings (app_settings) AND the API_SECRET this
+    # container was started with. Agents installed before the Settings key
+    # existed send API_SECRET; if the webapp seeded a different key (it is not
+    # given API_SECRET in docker-compose) they must keep working. To retire
+    # API_SECRET fully, change it in .env as well as regenerating in Settings.
+    given = x_api_key or ""
+    db_key = await _current_api_key()
+    if not (_key_matches(given, db_key) or _key_matches(given, API_SECRET)):
         raise HTTPException(401, "Invalid API key")
 
 

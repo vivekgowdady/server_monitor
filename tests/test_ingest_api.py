@@ -52,3 +52,16 @@ def test_bad_table_name_rejected():
 def test_docs_disabled():
     for p in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(p).status_code == 404
+
+
+def test_env_secret_and_settings_key_both_accepted(monkeypatch):
+    """Agents keep the original API_SECRET even when Settings holds another key
+    (the webapp container used to seed a random one)."""
+    async def db_key():
+        return "settings-key"
+    monkeypatch.setattr(main, "_current_api_key", db_key)
+    monkeypatch.setattr(main, "API_SECRET", "env-secret")
+    for good in ("settings-key", "env-secret"):
+        r = client.post("/metrics", content=b"[]", headers={"X-Api-Key": good, "Content-Type": "application/json"})
+        assert r.status_code == 400  # past auth: rejected only for the body
+    assert client.post("/metrics", json={}, headers={"X-Api-Key": "nope"}).status_code == 401

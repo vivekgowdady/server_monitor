@@ -47,6 +47,8 @@ services:
       POSTGRES_PORT:     ${POSTGRES_PORT:-5432}
       FLASK_SECRET:      ${FLASK_SECRET}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      # Seeds the agent key shown in Settings, so it matches what agents send.
+      API_SECRET:        ${API_SECRET}
       ALERT_TO:          ${ALERT_TO}
       FLASK_DEBUG:       "0"
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}

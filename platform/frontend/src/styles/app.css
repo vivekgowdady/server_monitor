@@ -274,7 +274,7 @@ tbody tr:hover td{background:var(--bg-hover);}
 .btn-sm{height:32px;padding:0 14px;font-size:13px;}
 .form-group{margin-bottom:16px;}
 label{display:block;font-size:12px;font-weight:600;color:var(--text-muted);margin-bottom:6px;}
-input[type=text],input[type=email],input[type=password],input[type=number],input[type=datetime-local],input[type=date],input[type=time],input[type=url],input[type=search],input[type=tel],select,textarea{width:100%;padding:10px 14px;background:var(--bg2);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-size:14px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s;}
+input:not([type]),input[type=text],input[type=email],input[type=password],input[type=number],input[type=datetime-local],input[type=date],input[type=time],input[type=url],input[type=search],input[type=tel],select,textarea{width:100%;padding:10px 14px;background:var(--bg2);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-size:14px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s;}
 input:hover,select:hover,textarea:hover{border-color:var(--text-muted);}
 input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);}
 select option{background:var(--bg2);color:var(--text);}

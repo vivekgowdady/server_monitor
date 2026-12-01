@@ -21,6 +21,16 @@ from fastapi import FastAPI, HTTPException, Header, Request
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("api")
 
+# Settings come from the environment (Docker) or the repo's .env (local runs:
+# run_all.py, platform/run_dev.py, plain uvicorn). Real env vars win.
+try:
+    from pathlib import Path
+
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+except ImportError:
+    pass
+
 DB_HOST = os.getenv("POSTGRES_HOST")
 DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
 DB_NAME = os.getenv("POSTGRES_DB")

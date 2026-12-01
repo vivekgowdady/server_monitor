@@ -1,0 +1,103 @@
+import type { User } from "./auth";
+
+/** Milestone a page ships in. "live" pages are built; the rest show a placeholder. */
+export type Milestone = "live" | "M1" | "M2" | "M3" | "M4" | "Later";
+
+export type NavItem = {
+  label: string;
+  path: string;
+  milestone: Milestone;
+  icon: string;
+  /** Shown as a top tab (like the legacy app). Otherwise listed under "More". */
+  tab?: "main" | "admin";
+  visible?: (u: User) => boolean;
+  hint?: string;
+};
+
+export type NavGroup = { label: string; items: NavItem[] };
+
+const admin = (u: User) => u.is_admin;
+const servers = (u: User) => u.permissions.servers;
+
+// Top tabs mirror the legacy app; the rest of the product spec (§21) is
+// grouped under "More". Billing is omitted: internal-first.
+export const NAV: NavGroup[] = [
+  {
+    label: "Main",
+    items: [
+      { label: "Home", path: "/", milestone: "live", icon: "home", tab: "main" },
+      { label: "Incidents", path: "/incidents", milestone: "live", icon: "incident", tab: "main" },
+      { label: "Servers", path: "/servers", milestone: "live", icon: "servers", tab: "main", visible: servers },
+      { label: "DB Monitor", path: "/databases", milestone: "live", icon: "database", tab: "main", visible: (u) => u.permissions.dbmon },
+      { label: "Reports", path: "/reports", milestone: "live", icon: "reports", tab: "main", visible: servers },
+      { label: "Alerts", path: "/alerts", milestone: "live", icon: "bell", tab: "main", visible: admin },
+      { label: "Users", path: "/users", milestone: "live", icon: "users", tab: "admin", visible: admin },
+      { label: "Settings", path: "/settings", milestone: "live", icon: "settings", tab: "admin", visible: admin },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { label: "Maintenance windows", path: "/alerts/maintenance", milestone: "live", icon: "dot", visible: admin, hint: "Silence alerts during planned work" },
+      { label: "Notification channels", path: "/alerts/channels", milestone: "live", icon: "dot", visible: admin, hint: "Telegram, Slack, Teams, email, webhooks" },
+      { label: "Automation", path: "/automation", milestone: "Later", icon: "dot", visible: admin, hint: "Approved recovery actions" },
+    ],
+  },
+  {
+    label: "Infrastructure",
+    items: [
+      { label: "CCTV / DVR", path: "/dvr", milestone: "live", icon: "dot", visible: (u) => u.permissions.dvr, hint: "NVR connectivity per hospital" },
+      { label: "Virtual machines", path: "/vms", milestone: "Later", icon: "dot" },
+      { label: "Cloud resources", path: "/cloud", milestone: "Later", icon: "dot", hint: "AWS EC2, RDS, S3" },
+      { label: "Hardware inventory", path: "/inventory", milestone: "Later", icon: "dot" },
+    ],
+  },
+  {
+    label: "Network",
+    items: [
+      { label: "Endpoints", path: "/network/endpoints", milestone: "M4", icon: "dot", hint: "HTTP, TCP, SSL, RTSP checks" },
+      { label: "Network devices", path: "/network/devices", milestone: "Later", icon: "dot" },
+      { label: "VPN", path: "/network/vpn", milestone: "Later", icon: "dot" },
+      { label: "Topology", path: "/network/topology", milestone: "Later", icon: "dot" },
+    ],
+  },
+  {
+    label: "Applications",
+    items: [
+      { label: "PM2", path: "/apps/pm2", milestone: "M2", icon: "dot", visible: servers },
+      { label: "Docker", path: "/apps/docker", milestone: "M3", icon: "dot" },
+      { label: "Systemd", path: "/apps/systemd", milestone: "M3", icon: "dot" },
+      { label: "Processes", path: "/apps/processes", milestone: "M3", icon: "dot" },
+    ],
+  },
+  {
+    label: "Insights",
+    items: [
+      { label: "Logs", path: "/logs", milestone: "Later", icon: "dot" },
+      { label: "Security", path: "/security", milestone: "Later", icon: "dot", visible: admin },
+      { label: "Backups", path: "/backups", milestone: "Later", icon: "dot" },
+      { label: "Analytics", path: "/analytics", milestone: "Later", icon: "dot" },
+    ],
+  },
+];
+
+const allowed = (u: User) => (i: NavItem) => !i.visible || i.visible(u);
+
+export function tabsFor(user: User, kind: "main" | "admin"): NavItem[] {
+  return NAV.flatMap((g) => g.items).filter((i) => i.tab === kind && allowed(user)(i));
+}
+
+export function moreFor(user: User): NavGroup[] {
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.tab && allowed(user)(i)) }))
+    .filter((g) => g.items.length > 0);
+}
+
+export function allNavItems(): NavItem[] {
+  return NAV.flatMap((g) => g.items);
+}
+
+export function findNavItem(path: string): NavItem | undefined {
+  const items = allNavItems();
+  return items.find((i) => i.path === path)
+    ?? items.find((i) => i.path !== "/" && path.startsWith(i.path + "/"));
+}

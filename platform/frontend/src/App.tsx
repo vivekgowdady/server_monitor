@@ -1,0 +1,72 @@
+import { lazy, Suspense } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import Layout from "./components/Layout";
+import { useAuth } from "./lib/auth";
+import { allNavItems } from "./lib/nav";
+import Alerts from "./pages/Alerts";
+import DbMonitor from "./pages/DbMonitor";
+import Dvr from "./pages/Dvr";
+import DvrHospital from "./pages/DvrHospital";
+import IncidentDetail from "./pages/IncidentDetail";
+import Incidents from "./pages/Incidents";
+import Login from "./pages/Login";
+import Overview from "./pages/Overview";
+import Placeholder from "./pages/Placeholder";
+import Servers from "./pages/Servers";
+import Settings from "./pages/Settings";
+import TwoFactorSetup from "./pages/TwoFactorSetup";
+import Users from "./pages/Users";
+
+// Charts (ECharts) load only when a server is opened.
+const ServerDetail = lazy(() => import("./pages/ServerDetail"));
+const Reports = lazy(() => import("./pages/Reports"));
+
+function RequireAuth({ children }: { children: JSX.Element }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <div className="auth-page"><span className="text-muted">Loading…</span></div>;
+  if (!user) return <Navigate to="/login" replace state={{ from: location }} />;
+  // Admin requires 2FA on this account and it isn't set up yet.
+  if (user.totp_required && !user.totp_enabled) return <TwoFactorSetup />;
+  return children;
+}
+
+/** Hide a page from users without the matching permission (the API enforces it too). */
+function Gate({ allow, children }: { allow: boolean; children: JSX.Element }) {
+  return allow ? children : <Navigate to="/" replace />;
+}
+
+export default function App() {
+  const { user } = useAuth();
+  const pending = allNavItems().filter((i) => i.milestone !== "live");
+  const canServers = !!user?.permissions.servers;
+  const isAdmin = !!user?.is_admin;
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route element={<RequireAuth><Layout /></RequireAuth>}>
+        <Route index element={<Overview />} />
+        <Route path="/servers" element={<Gate allow={canServers}><Servers /></Gate>} />
+        <Route path="/servers/:table" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
+        <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />
+        <Route path="/dvr" element={<Gate allow={!!user?.permissions.dvr}><Dvr /></Gate>} />
+        <Route path="/dvr/:hid" element={<Gate allow={!!user?.permissions.dvr}><DvrHospital /></Gate>} />
+        <Route path="/reports" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Reports /></Suspense></Gate>} />
+        <Route path="/incidents" element={<Incidents />} />
+        <Route path="/incidents/:id" element={<IncidentDetail />} />
+        <Route path="/alerts" element={<Gate allow={isAdmin}><Alerts /></Gate>} />
+        <Route path="/alerts/:tab" element={<Gate allow={isAdmin}><Alerts /></Gate>} />
+        <Route path="/users" element={<Gate allow={isAdmin}><Users /></Gate>} />
+        <Route path="/settings" element={<Gate allow={isAdmin}><Settings /></Gate>} />
+        {pending.map((item) => (
+          <Route
+            key={item.path}
+            path={item.path}
+            element={<Gate allow={!item.visible || (!!user && item.visible(user))}><Placeholder item={item} /></Gate>}
+          />
+        ))}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}

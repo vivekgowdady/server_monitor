@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { api } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import type { Summary } from "../lib/incidents";
+import { findNavItem, moreFor, tabsFor, type NavItem } from "../lib/nav";
+import { useTheme } from "../lib/theme";
+import Icon from "./Icon";
+
+function useClickOutside(ref: React.RefObject<HTMLElement>, onOutside: () => void, active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const click = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onOutside(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onOutside(); };
+    document.addEventListener("mousedown", click);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", click); document.removeEventListener("keydown", key); };
+  }, [ref, onOutside, active]);
+}
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
+  return <div className="live-badge" title="Local time"><span className="pulse" /><span>{now.toLocaleTimeString()}</span></div>;
+}
+
+function Avatar({ name, size }: { name: string; size: number }) {
+  return (
+    <span className="avatar avatar-initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }}>
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function useUrgentIncidents(): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api<Summary>("/incidents/summary")
+      .then((s) => { if (alive) setN(s.by_severity.critical + s.by_severity.high); }).catch(() => undefined);
+    load();
+    const t = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return n;
+}
+
+function Tab({ item, badge }: { item: NavItem; badge?: number }) {
+  return (
+    <NavLink to={item.path} end={item.path === "/"} className={({ isActive }) => `navtab${isActive ? " active" : ""}`}>
+      <Icon name={item.icon} />
+      {item.label}
+      {item.milestone !== "live" && <span className="ms-tag">{item.milestone}</span>}
+      {!!badge && <span className="nav-count" title={`${badge} active critical/high incident${badge === 1 ? "" : "s"}`}>{badge}</span>}
+    </NavLink>
+  );
+}
+
+function MoreTab() {
+  const { user } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const ref = useRef<HTMLDivElement>(null);
+  const location = useLocation();
+  useClickOutside(ref, () => setOpen(false), open);
+  useEffect(() => setOpen(false), [location.pathname]);
+  if (!user) return null;
+  const groups = moreFor(user);
+  const active = groups.some((g) => g.items.some((i) => i.path === location.pathname));
+
+  function toggle(e: React.MouseEvent<HTMLButtonElement>) {
+    // The tab strip scrolls horizontally, so place the menu with fixed
+    // coordinates instead of letting the strip clip it.
+    const r = e.currentTarget.getBoundingClientRect();
+    setPos({ top: r.bottom + 4, left: Math.max(12, Math.min(r.left, window.innerWidth - 312)) });
+    setOpen((o) => !o);
+  }
+
+  return (
+    <div className="navtab-more" ref={ref}>
+      <button type="button" className={`navtab${active ? " active" : ""}`} aria-haspopup="true" aria-expanded={open} onClick={toggle}>
+        <Icon name="grid" />More
+      </button>
+      {open && (
+        <div className="more-menu" role="menu" style={{ top: pos.top, left: pos.left }}>
+          {groups.map((g) => (
+            <div key={g.label}>
+              <div className="gs-group">{g.label}</div>
+              {g.items.map((i) => (
+                <Link key={i.path} to={i.path} role="menuitem" className="gs-item">
+                  <span className="gs-txt"><b>{i.label}</b>{i.hint && <small>{i.hint}</small>}</span>
+                  {i.milestone !== "live" && <span className="ms-tag">{i.milestone}</span>}
+                </Link>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AccountMenu() {
+  const { user, logout } = useAuth();
+  const [theme, toggleTheme] = useTheme();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useClickOutside(ref, () => setOpen(false), open);
+  if (!user) return null;
+  return (
+    <>
+      <button className="icon-btn" type="button" onClick={toggleTheme} title="Switch light / dark theme"
+              aria-label="Switch light or dark theme">
+        <Icon name={theme === "dark" ? "sun" : "moon"} />
+      </button>
+      <div className="account" ref={ref}>
+        <button className="avatar-btn" type="button" aria-haspopup="true" aria-expanded={open}
+                title={user.username} onClick={() => setOpen((o) => !o)}>
+          <Avatar name={user.username} size={36} />
+        </button>
+        <div className={`account-menu${open ? " open" : ""}`} role="menu">
+          <div className="acc-hero">
+            <div className="acc-hero-bg" />
+            <div className="acc-hero-row">
+              <span className="acc-avatar"><Avatar name={user.username} size={56} /></span>
+              <div className="acc-id">
+                <div className="acc-name">{user.username}</div>
+                <div className="acc-email">{user.email}</div>
+              </div>
+            </div>
+            <div className="acc-badges">
+              <span className={`badge ${user.is_admin ? "badge-admin" : "badge-info"}`}>{user.is_admin ? "Administrator" : "User"}</span>
+              {user.totp_enabled ? <span className="badge badge-online">2FA on</span> : <span className="badge badge-warning">2FA off</span>}
+            </div>
+          </div>
+          <div className="acc-list">
+            <button type="button" className="menu-item" role="menuitem" onClick={toggleTheme}>
+              <span className="mi-ico"><Icon name={theme === "dark" ? "sun" : "moon"} /></span>
+              <span className="mi-txt"><b>{theme === "dark" ? "Light mode" : "Dark mode"}</b><small>Switch the colour theme</small></span>
+            </button>
+          </div>
+          <div className="acc-foot">
+            <button type="button" className="btn btn-ghost acc-signout" onClick={logout}>
+              <Icon name="signout" size={16} />Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+export default function Layout() {
+  const { user } = useAuth();
+  const location = useLocation();
+  if (!user) return null;
+  const pageTitle = findNavItem(location.pathname)?.label ?? "Dashboard";
+  const adminTabs = tabsFor(user, "admin");
+  const urgent = useUrgentIncidents();
+
+  return (
+    <>
+      <header id="appbar">
+        <div className="appbar-row">
+          <Link className="logo-brand" to="/">
+            <img className="logo-icon" src="/logo.png" alt="Reformmed logo" />
+            <span className="brand">
+              <span><b>Reformmed</b> <span className="brand-accent">INFRA</span> Monitor</span>
+              <small>Infrastructure observability</small>
+            </span>
+            <span className="brand-page">{pageTitle === "Home" ? "Dashboard" : pageTitle}</span>
+          </Link>
+          <div className="appbar-spacer" />
+          <div className="appbar-actions">
+            <Clock />
+            <AccountMenu />
+          </div>
+        </div>
+        <nav className="navtabs" aria-label="Main">
+          {tabsFor(user, "main").map((i) => <Tab key={i.path} item={i} badge={i.path === "/incidents" ? urgent : 0} />)}
+          <MoreTab />
+          {adminTabs.length > 0 && <span className="navtab-sep" aria-hidden="true" />}
+          {adminTabs.map((i) => <Tab key={i.path} item={i} />)}
+        </nav>
+      </header>
+      <main id="main">
+        <div id="content">
+          <Outlet />
+        </div>
+      </main>
+    </>
+  );
+}

@@ -1,0 +1,45 @@
+"""
+Maps the legacy `webapp_users` table so the new platform logs in with the
+same accounts, passwords and 2FA. The legacy app still owns this table's
+schema (db.py); Alembic here is told to ignore it (see migrations/env.py).
+"""
+import hashlib
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, Integer, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+
+
+class User(Base):
+    __tablename__ = "webapp_users"
+    __table_args__ = {"info": {"legacy": True}}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(Text, unique=True)
+    email: Mapped[str] = mapped_column(Text, unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    can_view_dvr: Mapped[bool] = mapped_column(Boolean, default=True)
+    can_view_dbmon: Mapped[bool] = mapped_column(Boolean, default=False)
+    can_view_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
+    can_view_servers: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    totp_secret: Mapped[str | None] = mapped_column(Text)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Admin-set: user must set up 2FA before using the app
+    totp_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+    def fingerprint(self) -> str:
+        """Same as the legacy app: changes when the password does, which
+        invalidates every session issued before the change."""
+        return hashlib.sha256((self.password_hash or "").encode()).hexdigest()[:16]

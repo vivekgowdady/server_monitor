@@ -510,9 +510,12 @@ function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
       {gpus.map((g, gi) => {
         const type = String(g.type ?? "unknown").toLowerCase();
         const intel = type === "intel";
+        const intelTop = intel && g.compute_percent != null;          // Linux intel_gpu_top breakdown
         const accent = intel ? "--g-ocean-b" : "--g-violet-b";
         const load = intel ? n(g.gpu_percent) : n(g.load_percent ?? g.gpu_percent);
-        const temp = n(g.temperature ?? g.temp_c);
+        const rawTemp = g.temperature ?? g.temp_c;
+        const temp = rawTemp == null || Number(rawTemp) <= 0 ? null : Number(rawTemp);
+        const power = g.power_w ?? null, freq = g.freq_mhz ?? g.freq_actual_mhz ?? null;
         const vu = n(g.memory_used_mb ?? g.mem_used_mb), vt = n(g.memory_total_mb ?? g.mem_total_mb);
         const gh = h?.gpus[gi];
         const labels = (h?.labels ?? []).map((x) => Date.parse(x));
@@ -528,7 +531,7 @@ function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
               <div className="gpu-card-name">{String(g.name ?? `GPU ${gi + 1}`).split("\n")[0]}</div>
               <div className="gpu-ring-wrap"><Ring value={load} color={accent} size={140} />
                 <div className="gpu-ring-val"><span className="num">{load.toFixed(0)}%</span><span className="lbl">GPU Load</span></div></div>
-              {intel ? (
+              {intelTop ? (
                 <div className="gpu-intel-grid">
                   <div>Compute <b>{n(g.compute_percent).toFixed(0)}%</b></div><div>Render <b>{n(g.render_3d_percent).toFixed(0)}%</b></div>
                   <div>Video <b>{n(g.video_percent).toFixed(0)}%</b></div><div>RC6 Idle <b>{n(g.rc6_idle_percent).toFixed(0)}%</b></div>
@@ -544,7 +547,9 @@ function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
                       <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: -4, marginBottom: 8 }}>{fmtMb(vu)} / {fmtMb(vt)}</div>
                     </div>
                   )}
-                  <div className="gpu-side-metric-row"><span>Temperature</span><b>{temp.toFixed(0)}°C</b></div>
+                  <div className="gpu-side-metric-row"><span>Temperature</span><b>{temp == null ? "—" : `${temp.toFixed(0)}°C`}</b></div>
+                  {power != null && <div className="gpu-side-metric-row"><span>Power</span><b>{n(power).toFixed(1)} W</b></div>}
+                  {freq != null && n(freq) > 0 && <div className="gpu-side-metric-row"><span>Clock</span><b>{n(freq).toFixed(0)} MHz</b></div>}
                 </>
               )}
             </div>

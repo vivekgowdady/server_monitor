@@ -194,8 +194,14 @@ if ! limit 600 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 
   fi
   limit 900 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 psutil requests python-dotenv || die "Could not install the agent's Python packages (psutil, requests, python-dotenv). Is PyPI reachable from this server?"
 fi
+if [ -e /proc/driver/nvidia/version ] || has nvidia-smi; then
+  limit 300 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 nvidia-ml-py >/dev/null 2>&1 \
+    || warn "Couldn't install nvidia-ml-py; NVIDIA data will come from nvidia-smi instead."
+fi
 curl -fsSL --max-time 60 "$URL/api/agent/agent.py" -o "$INSTALL_DIR/agent.py.new" || die "Could not download the agent from $URL"
 mv "$INSTALL_DIR/agent.py.new" "$INSTALL_DIR/agent.py"
+curl -fsSL --max-time 60 "$URL/api/agent/hwinfo.py" -o "$INSTALL_DIR/hwinfo.py.new" || die "Could not download the agent from $URL"
+mv "$INSTALL_DIR/hwinfo.py.new" "$INSTALL_DIR/hwinfo.py"
 
 # ── 3. Settings (readable by root only) ─────────────────────────────────────
 "$PY" - "$SERVER" "$NAME" "$LOCATION" "$INTERVAL" "$INSTALL_DIR/.env" <<'SETTINGS'

@@ -38,28 +38,13 @@ SYSTEM_NAME = _setting("SYSTEM_NAME", "unknown")
 LOCATION = _setting("LOCATION", "unknown")
 INTERVAL = int(_setting("INTERVAL", "15"))
 
-# GPU detection
-GPU_TYPE = None
-HAS_NVIDIA = False
-HAS_INTEL = False
-
+# CPU temperature and GPUs (NVIDIA / AMD / Intel, Linux and Windows): hwinfo.py,
+# installed next to this file.
 try:
-    import pynvml
-    pynvml.nvmlInit()
-    GPU_TYPE = "NVIDIA"
-    HAS_NVIDIA = True
-    log.info(f"✅ NVIDIA GPU detected ({pynvml.nvmlDeviceGetCount()} device(s))")
-except:
-    pass
-
-try:
-    result = os.popen("lspci | grep -i vga").read().lower()
-    if "intel" in result:
-        GPU_TYPE = "Intel" if not GPU_TYPE else f"{GPU_TYPE} Intel"
-        HAS_INTEL = True
-        log.info(f"✅ Intel GPU detected: {result.strip()}")
-except:
-    pass
+    import hwinfo
+except ImportError:                                   # older install without hwinfo.py
+    hwinfo = None
+    log.warning("hwinfo.py not found next to agent.py: no GPU or CPU temperature data. Re-run the installer.")
 
 try:
     import pwd
@@ -578,128 +563,13 @@ def get_pm2_processes():
     _pm2_result_cache.update(ts=now, procs=out)
     return out
 
-def get_intel_gpu_stats():
-    """Get Intel GPU stats using intel_gpu_top"""
-    try:
-        result = subprocess.run(
-            ['timeout', '2', 'intel_gpu_top', '-l', '1', '-J'],
-            capture_output=True,
-            text=True,
-            timeout=3
-        )
-
-        # timeout command returns 124 when it kills the process after 2 seconds
-        if result.returncode in [0, 124] and result.stdout:
-            output = result.stdout.strip()
-
-            # Find the last complete JSON object
-            last_brace = output.rfind('}')
-            if last_brace == -1:
-                return None
-
-            # Find matching opening brace
-            brace_count = 0
-            start_pos = last_brace
-            for i in range(last_brace, -1, -1):
-                if output[i] == '}':
-                    brace_count += 1
-                elif output[i] == '{':
-                    brace_count -= 1
-                    if brace_count == 0:
-                        start_pos = i
-                        break
-
-            last_json = output[start_pos:last_brace+1]
-            sample = json.loads(last_json)
-
-            engines = sample.get('engines', {})
-            total_usage = sum([
-                engines.get('Render/3D', {}).get('busy', 0),
-                engines.get('Compute', {}).get('busy', 0),
-                engines.get('Video', {}).get('busy', 0)
-            ])
-
-            return {
-                'freq_actual': round(sample.get('frequency', {}).get('actual', 0), 2),
-                'freq_requested': round(sample.get('frequency', {}).get('requested', 0), 2),
-                'power_gpu': round(sample.get('power', {}).get('GPU', 0), 2),
-                'power_package': round(sample.get('power', {}).get('Package', 0), 2),
-                'usage_total': round(total_usage, 2),
-                'render_3d': round(engines.get('Render/3D', {}).get('busy', 0), 2),
-                'compute': round(engines.get('Compute', {}).get('busy', 0), 2),
-                'video': round(engines.get('Video', {}).get('busy', 0), 2),
-                'rc6_idle': round(sample.get('rc6', {}).get('value', 0), 2)
-            }
-    except Exception as e:
-        log.debug(f"Intel GPU stats error: {e}")
-
-    return None
-
 def get_gpu_info():
-    gpus = []
+    return hwinfo.gpus() if hwinfo else []
 
-    # NVIDIA GPUs
-    if HAS_NVIDIA:
-        try:
-            import pynvml
-            for i in range(pynvml.nvmlDeviceGetCount()):
-                h = pynvml.nvmlDeviceGetHandleByIndex(i)
-                gpus.append({
-                    "name": pynvml.nvmlDeviceGetName(h),
-                    "type": "nvidia",
-                    "index": i,
-                    "temp_c": pynvml.nvmlDeviceGetTemperature(h, 0),
-                    "gpu_percent": pynvml.nvmlDeviceGetUtilizationRates(h).gpu,
-                    "mem_percent": pynvml.nvmlDeviceGetUtilizationRates(h).memory,
-                    "mem_used_mb": pynvml.nvmlDeviceGetMemoryInfo(h).used // 1024**2,
-                    "mem_total_mb": pynvml.nvmlDeviceGetMemoryInfo(h).total // 1024**2
-                })
-        except Exception as e:
-            log.debug(f"NVIDIA GPU error: {e}")
 
-    # Intel GPU
-    if HAS_INTEL:
-        try:
-            result = os.popen("lspci | grep -i vga | grep -i intel").read().strip()
-            gpu_name = result.split(": ")[1] if ": " in result else result
+IS_WINDOWS = sys.platform == "win32"
+_MEM_TOTAL = psutil.virtual_memory().total or 1
 
-            # Get Intel GPU stats
-            intel_stats = get_intel_gpu_stats()
-
-            if intel_stats:
-                gpus.append({
-                    "name": gpu_name,
-                    "type": "intel",
-                    "index": len(gpus),
-                    "temp_c": 0,
-                    "gpu_percent": intel_stats['usage_total'],
-                    "mem_percent": 0,
-                    "mem_used_mb": 0,
-                    "mem_total_mb": 0,
-                    "freq_actual_mhz": intel_stats['freq_actual'],
-                    "freq_requested_mhz": intel_stats['freq_requested'],
-                    "power_gpu_w": intel_stats['power_gpu'],
-                    "power_package_w": intel_stats['power_package'],
-                    "render_3d_percent": intel_stats['render_3d'],
-                    "compute_percent": intel_stats['compute'],
-                    "video_percent": intel_stats['video'],
-                    "rc6_idle_percent": intel_stats['rc6_idle']
-                })
-            else:
-                gpus.append({
-                    "name": gpu_name,
-                    "type": "intel",
-                    "index": len(gpus),
-                    "temp_c": 0,
-                    "gpu_percent": 0,
-                    "mem_percent": 0,
-                    "mem_used_mb": 0,
-                    "mem_total_mb": 0
-                })
-        except Exception as e:
-            log.debug(f"Intel GPU error: {e}")
-
-    return gpus
 
 def get_top_processes(limit=20):
     """
@@ -724,13 +594,16 @@ def get_top_processes(limit=20):
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
         try:
-            procs.append({
-                "pid": pid,
-                "name": cached.name(),
-                "cpu_percent": round(cached.cpu_percent(interval=None), 2),
-                "mem_percent": round(cached.memory_percent(), 2),
-                "status": cached.status(),
-            })
+            with cached.oneshot():                     # one system call for CPU + memory
+                procs.append({
+                    "pid": pid,
+                    "name": cached.name(),
+                    "cpu_percent": round(cached.cpu_percent(interval=None), 2),
+                    "mem_percent": round(cached.memory_info().rss / _MEM_TOTAL * 100, 2),
+                    # status() on Windows walks every thread (seconds for 300+ processes)
+                    # and is "running" for practically everything there.
+                    "status": "running" if IS_WINDOWS else cached.status(),
+                })
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             _proc_cache.pop(pid, None)
 
@@ -744,13 +617,7 @@ def get_top_processes(limit=20):
 
 
 def collect_metrics():
-    cpu_temp = None
-    try:
-        temps = psutil.sensors_temperatures()
-        if "coretemp" in temps:
-            cpu_temp = max([t.current for t in temps["coretemp"]])
-    except:
-        pass
+    cpu_temp = hwinfo.cpu_temperature() if hwinfo else None
 
     disk_partitions = []
     for p in psutil.disk_partitions():
@@ -843,7 +710,7 @@ def startup_banner():
     log.info(f"  System   : {SYSTEM_NAME}")
     log.info(f"  Location : {LOCATION}")
     log.info(f"  Server   : {API_URL}")
-    log.info(f"  GPU      : {GPU_TYPE or 'None'}")
+    log.info(f"  Hardware : {hwinfo.summary() if hwinfo else 'hwinfo.py missing'}")
     log.info(f"  PM2      : {', '.join(h['user'] for h in homes) or ('installed, no daemon running' if has_pm2 else 'No')} (read-only)")
     log.info(f"  Run as   : {_AGENT_USER}")
     log.info("=======================================================")

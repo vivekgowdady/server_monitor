@@ -10,7 +10,7 @@ import DvrHospital from "./pages/DvrHospital";
 import IncidentDetail from "./pages/IncidentDetail";
 import Incidents from "./pages/Incidents";
 import Login from "./pages/Login";
-import Overview from "./pages/Overview";
+import Profile from "./pages/Profile";
 import Placeholder from "./pages/Placeholder";
 import Servers from "./pages/Servers";
 import Settings from "./pages/Settings";
@@ -20,6 +20,8 @@ import Users from "./pages/Users";
 // Charts (ECharts) load only when a server is opened.
 const ServerDetail = lazy(() => import("./pages/ServerDetail"));
 const Reports = lazy(() => import("./pages/Reports"));
+const Overview = lazy(() => import("./pages/Overview"));
+const Agents = lazy(() => import("./pages/Agents"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -45,7 +47,9 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
-        <Route index element={<Overview />} />
+        <Route index element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Overview /></Suspense>} />
+        <Route path="/profile" element={<Profile />} />
+        <Route path="/agents" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Agents /></Suspense></Gate>} />
         <Route path="/servers" element={<Gate allow={canServers}><Servers /></Gate>} />
         <Route path="/servers/:table" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />

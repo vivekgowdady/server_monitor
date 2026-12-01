@@ -802,7 +802,7 @@ def register():
                 json={
                     "system_name": SYSTEM_NAME,
                     "location": LOCATION,
-                    "os_type": "linux",
+                    "os_type": platform.system().lower() or "linux",
                     "hostname": socket.gethostname(),
                     "public_ip": get_public_ip()
                 },

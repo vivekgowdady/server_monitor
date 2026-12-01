@@ -15,7 +15,8 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app.core import security  # noqa: E402
 from app.core.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import incident as _incident_models  # noqa: E402,F401  (create incident tables in SQLite)
+from app.models import agent as _agent_models  # noqa: E402,F401  (create platform tables in SQLite)
+from app.models import incident as _incident_models  # noqa: E402,F401
 from app.models.user import User  # noqa: E402
 
 HDR = {"X-Requested-With": "XMLHttpRequest"}
@@ -31,7 +32,8 @@ def db_session():
         for ddl in (
             "CREATE TABLE user_server_access (user_id INTEGER, table_name TEXT)",
             "CREATE TABLE user_hospital_access (user_id INTEGER, hospital_id INTEGER)",
-            "CREATE TABLE machine_registry (table_name TEXT, system_name TEXT, location TEXT)",
+            """CREATE TABLE machine_registry (table_name TEXT, system_name TEXT, location TEXT, os_type TEXT,
+                   hostname TEXT, public_ip TEXT, registered_at TIMESTAMP, last_seen TIMESTAMP, status TEXT)""",
             "CREATE TABLE dvr_hospitals (id INTEGER PRIMARY KEY, name TEXT UNIQUE)",
             "CREATE TABLE dvr_locations (id INTEGER PRIMARY KEY, hospital_id INTEGER, name TEXT, UNIQUE (hospital_id, name))",
             """CREATE TABLE dvr_devices (id INTEGER PRIMARY KEY, location_id INTEGER, name TEXT, ip TEXT,
@@ -40,9 +42,10 @@ def db_session():
             "CREATE TABLE dvr_settings (key TEXT PRIMARY KEY, value TEXT)",
             "INSERT INTO dvr_settings VALUES ('ping_interval_sec', '30'), ('alerts_enabled', '1'), ('alert_emails', 'cctv@x.com')",
             "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)",
+            "CREATE TABLE user_avatars (user_id INTEGER PRIMARY KEY, image BLOB, updated_at TIMESTAMP)",
             "CREATE TABLE alert_recipients (id INTEGER PRIMARY KEY, email TEXT UNIQUE, label TEXT)",
             "INSERT INTO user_server_access VALUES (2, 'machine_allowed_one')",
-            "INSERT INTO machine_registry VALUES ('machine_allowed_one', 'srv1', 'site1')",
+            "INSERT INTO machine_registry (table_name, system_name, location, status) VALUES ('machine_allowed_one', 'srv1', 'site1', 'online')",
             "INSERT INTO dvr_hospitals VALUES (7, 'City Hospital')",
             "INSERT INTO dvr_locations VALUES (70, 7, 'Ground Floor')",
             "INSERT INTO dvr_devices VALUES (700, 70, 'DVR-01', '10.1.1.5', 80, 'online', NULL, NULL, 0, 0)",

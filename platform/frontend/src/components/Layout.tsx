@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { Summary } from "../lib/incidents";
+import { avatarUrl } from "../pages/Profile";
 import { findNavItem, moreFor, tabsFor, type NavItem } from "../lib/nav";
 import { useTheme } from "../lib/theme";
 import Icon from "./Icon";
@@ -24,7 +25,8 @@ function Clock() {
   return <div className="live-badge" title="Local time"><span className="pulse" /><span>{now.toLocaleTimeString()}</span></div>;
 }
 
-function Avatar({ name, size }: { name: string; size: number }) {
+function Avatar({ name, size, photo }: { name: string; size: number; photo?: string | null }) {
+  if (photo) return <img className="avatar" src={photo} alt="" width={size} height={size} style={{ width: size, height: size }} />;
   return (
     <span className="avatar avatar-initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }}>
       {name.slice(0, 1).toUpperCase()}
@@ -116,13 +118,13 @@ function AccountMenu() {
       <div className="account" ref={ref}>
         <button className="avatar-btn" type="button" aria-haspopup="true" aria-expanded={open}
                 title={user.username} onClick={() => setOpen((o) => !o)}>
-          <Avatar name={user.username} size={36} />
+          <Avatar name={user.username} size={36} photo={avatarUrl(user)} />
         </button>
         <div className={`account-menu${open ? " open" : ""}`} role="menu">
           <div className="acc-hero">
             <div className="acc-hero-bg" />
             <div className="acc-hero-row">
-              <span className="acc-avatar"><Avatar name={user.username} size={56} /></span>
+              <span className="acc-avatar"><Avatar name={user.username} size={56} photo={avatarUrl(user)} /></span>
               <div className="acc-id">
                 <div className="acc-name">{user.username}</div>
                 <div className="acc-email">{user.email}</div>
@@ -134,6 +136,16 @@ function AccountMenu() {
             </div>
           </div>
           <div className="acc-list">
+            <Link to="/profile" className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
+              <span className="mi-ico"><Icon name="user" /></span>
+              <span className="mi-txt"><b>My profile</b><small>Photo, email, password, 2FA</small></span>
+            </Link>
+            {user.is_admin && (
+              <Link to="/agents" className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
+                <span className="mi-ico"><Icon name="servers" /></span>
+                <span className="mi-txt"><b>Agents</b><small>Install on Linux or Windows</small></span>
+              </Link>
+            )}
             <button type="button" className="menu-item" role="menuitem" onClick={toggleTheme}>
               <span className="mi-ico"><Icon name={theme === "dark" ? "sun" : "moon"} /></span>
               <span className="mi-txt"><b>{theme === "dark" ? "Light mode" : "Dark mode"}</b><small>Switch the colour theme</small></span>

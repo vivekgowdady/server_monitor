@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
 
@@ -14,7 +14,7 @@ type SettingsOut = {
 };
 
 const TABS = [["general", "General"], ["data", "Data retention"], ["email", "Email / SMTP"],
-  ["recipients", "Alert recipients"], ["agentkey", "Agent API key"]] as const;
+  ["recipients", "Alert recipients"], ["agentkey", "Agents"]] as const;
 type Tab = (typeof TABS)[number][0];
 type Flash = { kind: "success" | "danger" | "warning"; msg: string } | null;
 
@@ -250,6 +250,11 @@ function AgentKeyTab({ s, run, busy }: { s: SettingsOut; run: ReturnType<typeof 
   return (
     <div className="st-grid">
       <div className="st-col">
+        <div className="panel" style={{ borderColor: "color-mix(in srgb,var(--accent) 45%,transparent)" }}>
+          <div className="panel-head"><div><div className="panel-title">Install agents</div>
+            <div className="panel-sub">One-line install for any Linux, and a Windows app (.exe) with setup and live status.</div></div>
+            <Link to="/agents" className="btn btn-primary btn-sm">Open Agents</Link></div>
+        </div>
         <div className="panel">
           <div className="panel-head"><div><div className="panel-title">Agent API key</div><div className="panel-sub">Every monitoring agent sends this key to the ingest API</div></div></div>
           {s.agent_api_key ? (

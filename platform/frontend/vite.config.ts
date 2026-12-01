@@ -8,6 +8,9 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Listen on the network too, so agents on other machines (and WSL) can
+    // download the installer. PLATFORM_HOST=127.0.0.1 keeps it local-only.
+    host: process.env.PLATFORM_HOST ?? true,
     // Same origin for the browser → session cookie works without CORS.
     proxy: { "/api": { target: backend, changeOrigin: false } },
   },

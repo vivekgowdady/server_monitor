@@ -19,7 +19,9 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/connect-info     the server address, so an installer given the
                                    dashboard address can find where to send data
 """
+import ipaddress
 import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -66,6 +68,20 @@ def default_interval(db: Session) -> int:
     return v if v in INTERVALS else DEFAULT_INTERVAL
 
 
+def lan_addresses() -> list[str]:
+    """This server's IPv4 addresses other machines may reach (for install commands)."""
+    found = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ipaddress.ip_address(ip).is_loopback and not ip.startswith("169.254.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    # private LAN ranges first (192.168 / 10 / 172.16-31), then the rest
+    return sorted(found, key=lambda ip: (not ipaddress.ip_address(ip).is_private, not ip.startswith("192.168."), ip))
+
+
 # ── admin ──
 
 class AgentSettingsIn(BaseModel):
@@ -103,6 +119,7 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
         "secret_key": settings_store.get(db, settings_store.AGENT_API_KEY, ""),
         "default_interval": default_interval(db),
         "intervals": list(INTERVALS),
+        "lan_addresses": lan_addresses(),
         "windows_build": WINDOWS_EXE.exists(),
         "windows_size_mb": round(WINDOWS_EXE.stat().st_size / 1e6, 1) if WINDOWS_EXE.exists() else None,
     }

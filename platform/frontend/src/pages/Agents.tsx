@@ -7,7 +7,7 @@ import { fmtAgo, fmtDateTime } from "../lib/format";
 type Agent = { table_name: string; system_name: string; location: string; os_type: string | null; hostname: string | null;
   public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string };
 type Data = { agents: Agent[]; ingest_url: string; ingest_url_saved: string; access_key: string; secret_key: string;
-  default_interval: number; intervals: number[]; windows_build: boolean; windows_size_mb: number | null };
+  default_interval: number; intervals: number[]; lan_addresses: string[]; windows_build: boolean; windows_size_mb: number | null };
 
 export const intervalLabel = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
 const clean = (v: string) => v.trim().replace(/["'`$\\]/g, "");
@@ -21,13 +21,14 @@ export default function Agents() {
   const [defInterval, setDefInterval] = useState(10);
   const [form, setForm] = useState({ name: "", location: "", interval: 10, withSecret: false, accept: true });
   const [privacy, setPrivacy] = useState("");
+  const [host, setHost] = useState("");
 
   const load = useCallback(() => api<Data>("/agents").then((x) => { setD(x); return x; })
     .catch((e) => { setFlash({ kind: "danger", msg: e.message }); return null; }), []);
   useEffect(() => {
     load().then((x) => {
       if (!x) return;
-      setIngest(x.ingest_url_saved); setDefInterval(x.default_interval);
+      setIngest(x.ingest_url_saved); setDefInterval(x.default_interval); setHost(x.lan_addresses[0] ?? "");
       setForm((f) => ({ ...f, interval: x.default_interval }));
     });
     fetch("/api/agent/privacy").then((r) => r.text()).then(setPrivacy).catch(() => setPrivacy(""));
@@ -43,8 +44,12 @@ export default function Agents() {
     } catch (ex) { setFlash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
   }
 
-  const origin = window.location.origin;
-  const server = d?.ingest_url ?? "http://<server>:8000";
+  // "localhost" means the machine running the command, so commands for other
+  // machines (or WSL) must use this computer's network address instead.
+  const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(window.location.hostname);
+  const loc = window.location;
+  const origin = local && host ? `${loc.protocol}//${host}${loc.port ? `:${loc.port}` : ""}` : loc.origin;
+  const server = local && host && d && !d.ingest_url_saved ? `http://${host}:8000` : d?.ingest_url ?? "http://<server>:8000";
   const access = d?.access_key ?? "<ACCESS_KEY>";
   const secret = form.withSecret && d ? d.secret_key : "<SECRET_ACCESS_KEY>";
   const extra = [
@@ -93,6 +98,22 @@ export default function Agents() {
                 <button type="button" className={`fchip${os === "linux" ? " active" : ""}`} onClick={() => setOs("linux")}>Linux</button>
                 <button type="button" className={`fchip${os === "windows" ? " active" : ""}`} onClick={() => setOs("windows")}>Windows</button>
               </div></div>
+            {local && (
+              <div className="flash warning" style={{ display: "block", marginBottom: 14 }}>
+                You opened InfraPulse as <code>{loc.hostname}</code>, which on another machine means that machine itself
+                (in WSL, WSL itself). The commands below use this computer's network address instead.
+                {d && d.lan_addresses.length > 0 ? (
+                  <div className="form-group" style={{ margin: "10px 0 0" }}>
+                    <label htmlFor="a-host">This computer's address</label>
+                    <select id="a-host" value={host} onChange={(e) => setHost(e.target.value)}>
+                      {d.lan_addresses.map((ip) => <option key={ip} value={ip}>{ip}</option>)}
+                    </select>
+                    <div className="field-hint">Pick the one the other machine can reach. For WSL on this PC, it's the address WSL's
+                      default route points to (<code>ip route show default</code> in WSL).</div>
+                  </div>
+                ) : <div>Replace <code>localhost</code> with this computer's IP address.</div>}
+              </div>
+            )}
             <div className="grid-3">
               <div className="form-group"><label htmlFor="a-name">Name (optional)</label>
                 <input id="a-name" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="hostname" maxLength={60} /></div>

@@ -1,0 +1,246 @@
+"""
+Notification delivery for incidents: email, Telegram, Slack, Microsoft Teams
+and generic webhooks (HMAC-signed). Channel settings are stored encrypted
+(SETTINGS_ENCRYPTION_KEY) because they contain bot tokens / webhook URLs.
+
+Every send is retried once; the caller records the result in notification_log.
+"""
+import hashlib
+import hmac
+import html
+import json
+import logging
+import smtplib
+import ssl
+import time
+from dataclasses import dataclass
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formatdate, make_msgid
+
+import httpx
+from cryptography.fernet import InvalidToken
+
+from app.services import app_settings as settings_store
+
+log = logging.getLogger(__name__)
+
+CHANNEL_TYPES = ("email", "telegram", "slack", "teams", "webhook")
+# Required config keys per type; values in SECRET_KEYS are never sent back to the browser.
+REQUIRED = {
+    "email": ("recipients",),
+    "telegram": ("bot_token", "chat_id"),
+    "slack": ("webhook_url",),
+    "teams": ("webhook_url",),
+    "webhook": ("url",),
+}
+SECRET_KEYS = {"bot_token", "webhook_url", "url", "secret"}
+TIMEOUT = 10.0
+
+SEVERITY_ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "⚪"}
+KIND_LABEL = {"opened": "NEW INCIDENT", "resolved": "RESOLVED", "reminder": "STILL OPEN",
+              "escalation": "ESCALATED", "test": "TEST"}
+
+
+class ChannelConfigError(ValueError):
+    pass
+
+
+# ── encrypted config ──
+
+def encrypt_config(cfg: dict) -> str:
+    f = settings_store._fernet()
+    if f is None:
+        raise ChannelConfigError("SETTINGS_ENCRYPTION_KEY is not set on the server, so channel secrets "
+                                 "can't be stored safely. Add it to .env and restart.")
+    return f.encrypt(json.dumps(cfg).encode()).decode()
+
+
+def decrypt_config(token: str) -> dict:
+    f = settings_store._fernet()
+    if f is None:
+        raise ChannelConfigError("SETTINGS_ENCRYPTION_KEY is not set on the server.")
+    try:
+        return json.loads(f.decrypt(token.encode()).decode())
+    except (InvalidToken, ValueError):
+        raise ChannelConfigError("Channel settings can't be decrypted (was SETTINGS_ENCRYPTION_KEY changed?).")
+
+
+def mask(value: str) -> str:
+    v = str(value or "")
+    return "••••" + v[-4:] if len(v) > 8 else "••••"
+
+
+def public_config(cfg: dict) -> dict:
+    return {k: (mask(v) if k in SECRET_KEYS and v else v) for k, v in cfg.items()}
+
+
+def validate_config(ctype: str, cfg: dict) -> dict:
+    if ctype not in CHANNEL_TYPES:
+        raise ChannelConfigError("Unknown channel type.")
+    clean = {}
+    for k in REQUIRED[ctype]:
+        v = cfg.get(k)
+        if k == "recipients":
+            emails = v if isinstance(v, list) else str(v or "").split(",")
+            emails = [e.strip().lower() for e in emails if str(e).strip()]
+            if not emails or any("@" not in e or " " in e for e in emails):
+                raise ChannelConfigError("Enter at least one valid email address.")
+            clean[k] = sorted(set(emails))
+            continue
+        if not v or not str(v).strip():
+            raise ChannelConfigError(f"'{k.replace('_', ' ')}' is required.")
+        clean[k] = str(v).strip()
+    for k in ("webhook_url", "url"):
+        if k in clean and not clean[k].startswith(("https://", "http://")):
+            raise ChannelConfigError("The URL must start with https:// (or http://).")
+    if ctype == "webhook" and cfg.get("secret"):
+        clean["secret"] = str(cfg["secret"]).strip()
+    if ctype == "telegram" and not str(clean["chat_id"]).lstrip("-").isdigit() and not str(clean["chat_id"]).startswith("@"):
+        raise ChannelConfigError("Telegram chat ID is a number (e.g. -1001234567890) or @channelname.")
+    return clean
+
+
+# ── message ──
+
+@dataclass
+class Message:
+    kind: str           # opened | resolved | reminder | escalation | test
+    incident_id: int | None
+    severity: str
+    title: str
+    detail: str
+    status: str
+    opened_at: str
+    link: str | None = None
+
+    @property
+    def subject(self) -> str:
+        icon = "✅" if self.kind == "resolved" else SEVERITY_ICON.get(self.severity, "")
+        ref = f" #{self.incident_id}" if self.incident_id else ""
+        return f"{icon} [{KIND_LABEL.get(self.kind, self.kind.upper())}]{ref} {self.title}"
+
+    def text(self) -> str:
+        lines = [self.subject, "", f"Severity: {self.severity.upper()}", f"Status: {self.status}",
+                 f"Opened: {self.opened_at}"]
+        if self.detail:
+            lines += ["", self.detail]
+        if self.link:
+            lines += ["", self.link]
+        return "\n".join(lines)
+
+    def html(self) -> str:
+        e = html.escape
+        rows = "".join(f"<tr><td style='color:#56657d;padding:4px 12px 4px 0'>{e(k)}</td><td><b>{e(v)}</b></td></tr>"
+                       for k, v in (("Severity", self.severity.upper()), ("Status", self.status), ("Opened", self.opened_at)))
+        link = f"<p><a href='{e(self.link)}'>Open incident</a></p>" if self.link else ""
+        return (f"<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'><h2 style='margin:0 0 12px'>{e(self.subject)}</h2>"
+                f"<table>{rows}</table><p style='white-space:pre-line'>{e(self.detail)}</p>{link}"
+                f"<p style='color:#94a3b8;font-size:12px'>Reformmed INFRA Monitor</p></div>")
+
+    def payload(self) -> dict:
+        return {"event": f"incident.{self.kind}", "incident": {
+            "id": self.incident_id, "title": self.title, "severity": self.severity, "status": self.status,
+            "detail": self.detail, "opened_at": self.opened_at, "url": self.link}}
+
+
+# ── senders ──
+
+def _post(url: str, **kw) -> None:
+    r = httpx.post(url, timeout=TIMEOUT, **kw)
+    if r.status_code >= 300:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+
+
+def _send_telegram(cfg: dict, m: Message) -> None:
+    e = html.escape
+    body = f"<b>{e(m.subject)}</b>\nSeverity: <b>{e(m.severity.upper())}</b>\n{e(m.detail)}"
+    if m.link:
+        body += f"\n<a href=\"{e(m.link)}\">Open incident</a>"
+    r = httpx.post(f"https://api.telegram.org/bot{cfg['bot_token']}/sendMessage", timeout=TIMEOUT,
+                   json={"chat_id": cfg["chat_id"], "text": body[:4000], "parse_mode": "HTML",
+                         "disable_web_page_preview": True})
+    if r.status_code >= 300:
+        # Don't echo the URL: it contains the bot token.
+        raise RuntimeError(f"Telegram: {r.json().get('description', r.status_code) if r.headers.get('content-type','').startswith('application/json') else r.status_code}")
+
+
+def _send_slack(cfg: dict, m: Message) -> None:
+    _post(cfg["webhook_url"], json={"text": f"*{m.subject}*\n{m.detail}" + (f"\n<{m.link}|Open incident>" if m.link else "")})
+
+
+def _send_teams(cfg: dict, m: Message) -> None:
+    color = {"critical": "E5484D", "high": "F76808", "medium": "F5D90A", "resolved": "30A46C"}
+    _post(cfg["webhook_url"], json={
+        "@type": "MessageCard", "@context": "https://schema.org/extensions",
+        "themeColor": color.get("resolved" if m.kind == "resolved" else m.severity, "0A74C2"),
+        "summary": m.subject, "title": m.subject, "text": m.detail.replace("\n", "<br>") or " ",
+        **({"potentialAction": [{"@type": "OpenUri", "name": "Open incident", "targets": [{"os": "default", "uri": m.link}]}]} if m.link else {}),
+    })
+
+
+def _send_webhook(cfg: dict, m: Message) -> None:
+    body = json.dumps(m.payload(), separators=(",", ":")).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": "Reformmed-Monitor/1.0"}
+    if cfg.get("secret"):
+        sig = hmac.new(cfg["secret"].encode(), body, hashlib.sha256).hexdigest()
+        headers["X-Reformmed-Signature"] = f"sha256={sig}"
+    _post(cfg["url"], content=body, headers=headers)
+
+
+def _send_email(cfg: dict, m: Message, smtp: dict) -> None:
+    if not smtp.get("host") or not smtp.get("username") or not smtp.get("password"):
+        raise RuntimeError("SMTP isn't configured. Set it in Settings → Email / SMTP.")
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = m.subject.replace("\n", " ")
+    msg["From"] = smtp.get("from") or smtp["username"]
+    msg["To"] = ", ".join(cfg["recipients"])
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain="reformmed-monitor")
+    msg.attach(MIMEText(m.text(), "plain", "utf-8"))
+    msg.attach(MIMEText(m.html(), "html", "utf-8"))
+    port = int(smtp.get("port") or 465)
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(smtp["host"], port, context=ctx, timeout=TIMEOUT) as s:
+            s.login(smtp["username"], smtp["password"])
+            s.sendmail(msg["From"], cfg["recipients"], msg.as_string())
+    else:
+        with smtplib.SMTP(smtp["host"], port, timeout=TIMEOUT) as s:
+            s.starttls(context=ctx)
+            s.login(smtp["username"], smtp["password"])
+            s.sendmail(msg["From"], cfg["recipients"], msg.as_string())
+
+
+def deliver(ctype: str, cfg: dict, m: Message, smtp: dict | None = None, retries: int = 1) -> str | None:
+    """Send one message. Returns None on success, or an error string."""
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            if ctype == "telegram":
+                _send_telegram(cfg, m)
+            elif ctype == "slack":
+                _send_slack(cfg, m)
+            elif ctype == "teams":
+                _send_teams(cfg, m)
+            elif ctype == "webhook":
+                _send_webhook(cfg, m)
+            elif ctype == "email":
+                _send_email(cfg, m, smtp or {})
+            else:
+                return f"Unknown channel type {ctype}"
+            return None
+        except Exception as e:  # network, auth, HTTP errors → retry once, then report
+            last = str(e)[:500] or e.__class__.__name__
+            if attempt < retries:
+                time.sleep(2)
+    log.warning("Notification via %s failed: %s", ctype, last)
+    return last
+
+
+def smtp_settings(db) -> dict:
+    return {"host": settings_store.get(db, "smtp_host", "smtp.gmail.com"),
+            "port": settings_store.get(db, "smtp_port", "465"),
+            "from": settings_store.get(db, "alert_from_email", ""),
+            "username": settings_store.get_encrypted(db, "smtp_username", ""),
+            "password": settings_store.get_encrypted(db, "smtp_password", "")}

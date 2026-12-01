@@ -12,6 +12,7 @@ from flask_login import login_required, current_user
 from db import (
     get_db, list_alert_recipients,
     alerts_master_enabled as _alerts_master_enabled,
+    legacy_email_alerts_enabled as _legacy_email_alerts_enabled,
     smtp_settings,
 )
 
@@ -185,8 +186,8 @@ def _render_dvr_alert(kind, hospital, location, dvr_name, ip, port, rows, now=No
 
 def _send_alert(kind, hospital, location, dvr_name, ip, port, rows=None, machine_key="dvr"):
     """Send the styled DVR alert email and log it to the unified alert_log."""
-    if not _alerts_master_enabled():
-        return False  # app-wide kill-switch — Settings → General → Alerts Master Switch
+    if not _alerts_master_enabled() or not _legacy_email_alerts_enabled():
+        return False  # kill-switch, or old emails replaced by the new platform's channels
 
     subject, plain, html = _render_dvr_alert(kind, hospital, location, dvr_name, ip, port, rows or [])
 

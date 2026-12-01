@@ -116,7 +116,10 @@ async def _refresh_smtp_and_master_switch(conn):
     rows = await conn.fetch("SELECT key, value FROM app_settings")
     settings = {r["key"]: r["value"] for r in rows}
 
-    master_enabled = settings.get("alerts_master_enabled", "1") == "1"
+    # The old emails can be switched off once the new platform's incident
+    # engine sends notifications instead (app_settings.legacy_email_alerts).
+    master_enabled = (settings.get("alerts_master_enabled", "1") == "1"
+                      and settings.get("legacy_email_alerts", "1") == "1")
 
     host = settings.get("smtp_host") or _ENV_SMTP_HOST
     try:

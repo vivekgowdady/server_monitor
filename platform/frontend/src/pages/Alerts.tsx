@@ -1,0 +1,348 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../lib/api";
+import { fmtAgo, fmtDateTime } from "../lib/format";
+import { SEVERITIES } from "../lib/incidents";
+
+const TABS = [["rules", "Rules"], ["channels", "Channels"], ["maintenance", "Maintenance"], ["delivery", "Delivery"], ["history", "History"]] as const;
+type Tab = (typeof TABS)[number][0];
+type Flash = { kind: "success" | "danger" | "warning"; msg: string } | null;
+type Notify = (f: Flash) => void;
+
+// ── Rules ──
+type Rule = { rule: string; label: string; enabled: boolean; severity: string; threshold: number | null; for_minutes: number; has_threshold: boolean; unit: string | null };
+
+function RulesTab({ flash }: { flash: Notify }) {
+  const [rules, setRules] = useState<Rule[] | null>(null);
+  const load = useCallback(() => api<Rule[]>("/alerts/rules").then(setRules).catch((e) => flash({ kind: "danger", msg: e.message })), [flash]);
+  useEffect(() => { load(); }, [load]);
+  const set = (i: number, patch: Partial<Rule>) => setRules((r) => r && r.map((x, n) => (n === i ? { ...x, ...patch } : x)));
+  async function save(r: Rule) {
+    try {
+      await api(`/alerts/rules/${r.rule}`, { method: "PUT", body: { enabled: r.enabled, severity: r.severity, threshold: r.threshold, for_minutes: r.for_minutes } });
+      flash({ kind: "success", msg: `Rule "${r.label}" saved.` }); load();
+    } catch (e) { flash({ kind: "danger", msg: e instanceof Error ? e.message : "Could not save" }); }
+  }
+  return (
+    <div className="panel">
+      <div className="panel-head"><div><div className="panel-title">Incident rules</div>
+        <div className="panel-sub">What opens an incident. A metric must stay over its limit for the whole "hold for" time, and clears 5 points below it.</div></div></div>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>On</th><th>Rule</th><th>Severity</th><th>Threshold</th><th>Hold for</th><th /></tr></thead>
+          <tbody>{rules?.map((r, i) => (
+            <tr key={r.rule} className="rule-row">
+              <td><label className="toggle" style={{ margin: 0 }}><input type="checkbox" checked={r.enabled} onChange={(e) => set(i, { enabled: e.target.checked })} /><span className="toggle-slider" /></label></td>
+              <td><b>{r.label}</b></td>
+              <td><select value={r.severity} onChange={(e) => set(i, { severity: e.target.value })} aria-label="Severity">{SEVERITIES.map((s) => <option key={s}>{s}</option>)}</select></td>
+              <td>{r.has_threshold ? <><input type="number" min={1} max={120} value={r.threshold ?? ""} onChange={(e) => set(i, { threshold: Number(e.target.value) })} aria-label="Threshold" /> {r.unit}</>
+                : <span className="text-muted">—</span>}</td>
+              <td><input type="number" min={0} max={1440} value={r.for_minutes} onChange={(e) => set(i, { for_minutes: Number(e.target.value) })} aria-label="Minutes" /> min</td>
+              <td><button className="btn btn-ghost btn-sm" onClick={() => save(r)}>Save</button></td>
+            </tr>))}</tbody>
+        </table>
+      </div>
+      <p className="field-hint" style={{ marginTop: 10 }}>Per-server alert mutes (Servers page) and DVR / DB Monitor alert switches still apply: incidents are recorded, but nobody is notified.</p>
+    </div>
+  );
+}
+
+// ── Channels ──
+type Channel = { id: number; name: string; type: string; enabled: boolean; purpose: string; min_severity: string; notify_resolved: boolean; config: Record<string, string | string[]>; config_error: string | null };
+const TYPE_LABEL: Record<string, string> = { email: "Email", telegram: "Telegram", slack: "Slack", teams: "Microsoft Teams", webhook: "Webhook" };
+const FIELDS: Record<string, [string, string, string][]> = {
+  email: [["recipients", "Recipients", "ops@example.com, oncall@example.com"]],
+  telegram: [["bot_token", "Bot token", "123456789:AA…  (from @BotFather)"], ["chat_id", "Chat ID", "-1001234567890"]],
+  slack: [["webhook_url", "Incoming webhook URL", "https://hooks.slack.com/services/…"]],
+  teams: [["webhook_url", "Incoming webhook URL", "https://…webhook.office.com/…"]],
+  webhook: [["url", "URL", "https://example.com/hooks/incidents"], ["secret", "Signing secret (optional)", "used for the X-Reformmed-Signature header"]],
+};
+const HELP: Record<string, string> = {
+  telegram: "Create a bot with @BotFather and copy its token. Add the bot to your group, send a message, then open https://api.telegram.org/bot<token>/getUpdates to find the chat ID.",
+  email: "Uses the SMTP server from Settings → Email / SMTP.",
+  webhook: "Receives JSON {event, incident{…}}. With a secret, the body is signed: X-Reformmed-Signature: sha256=<HMAC>.",
+  slack: "Slack → Apps → Incoming Webhooks → Add to a channel.",
+  teams: "Teams channel → Connectors / Workflows → Incoming Webhook.",
+};
+
+function ChannelModal({ ch, onClose, onSaved }: { ch: Channel | null; onClose: () => void; onSaved: (m: string) => void }) {
+  const [f, setF] = useState(() => ({
+    name: ch?.name ?? "", type: ch?.type ?? "telegram", enabled: ch?.enabled ?? true, purpose: ch?.purpose ?? "primary",
+    min_severity: ch?.min_severity ?? "high", notify_resolved: ch?.notify_resolved ?? true,
+    config: Object.fromEntries(Object.entries(ch?.config ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v])) as Record<string, string>,
+  }));
+  const [err, setErr] = useState("");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await api(ch ? `/alerts/channels/${ch.id}` : "/alerts/channels", { method: ch ? "PUT" : "POST", body: f });
+      onSaved(`Channel "${f.name}" saved. Use Test to check it.`);
+    } catch (ex) { setErr(ex instanceof Error ? ex.message : "Could not save"); }
+  }
+  return (
+    <div className="modal-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <form className="modal" onSubmit={submit} style={{ width: 600 }}>
+        <div className="modal-title">{ch ? `Edit ${ch.name}` : "Add notification channel"}</div>
+        <div className="grid-2">
+          <div className="form-group"><label htmlFor="c-name">Name</label><input id="c-name" required maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="On-call Telegram" /></div>
+          <div className="form-group"><label htmlFor="c-type">Type</label>
+            <select id="c-type" value={f.type} disabled={!!ch} onChange={(e) => setF({ ...f, type: e.target.value, config: {} })}>
+              {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select></div>
+        </div>
+        {FIELDS[f.type].map(([k, label, ph]) => (
+          <div key={k} className="form-group"><label htmlFor={`c-${k}`}>{label}</label>
+            <input id={`c-${k}`} value={f.config[k] ?? ""} placeholder={ph} autoComplete="off" className={k === "chat_id" ? "mono" : undefined}
+                   required={!(k === "secret") && !(ch && String(f.config[k] ?? "").startsWith("••••"))}
+                   onChange={(e) => setF({ ...f, config: { ...f.config, [k]: e.target.value } })} /></div>
+        ))}
+        <div className="field-hint" style={{ marginTop: -6, marginBottom: 14 }}>{HELP[f.type]}{ch ? " Masked values (••••) are kept unless you type a new one." : ""}</div>
+        <div className="grid-2">
+          <div className="form-group"><label htmlFor="c-sev">Send incidents of severity</label>
+            <select id="c-sev" value={f.min_severity} onChange={(e) => setF({ ...f, min_severity: e.target.value })}>
+              {SEVERITIES.map((s) => <option key={s} value={s}>{s === "critical" ? "critical only" : `${s} and above`}</option>)}
+            </select></div>
+          <div className="form-group"><label htmlFor="c-pur">Used for</label>
+            <select id="c-pur" value={f.purpose} onChange={(e) => setF({ ...f, purpose: e.target.value })}>
+              <option value="primary">New, reminder and resolved notices</option>
+              <option value="escalation">Escalations only (unacknowledged incidents)</option>
+            </select></div>
+        </div>
+        <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
+          <label className="toggle-wrap" style={{ margin: 0, color: "var(--text)", fontSize: 13 }}><span className="toggle"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} /><span className="toggle-slider" /></span>Enabled</label>
+          <label className="toggle-wrap" style={{ margin: 0, color: "var(--text)", fontSize: 13 }}><span className="toggle"><input type="checkbox" checked={f.notify_resolved} onChange={(e) => setF({ ...f, notify_resolved: e.target.checked })} /><span className="toggle-slider" /></span>Also send "resolved" notices</label>
+        </div>
+        {err && <div className="flash danger" style={{ marginTop: 14 }}>{err}</div>}
+        <div className="modal-footer">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">Save channel</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ChannelsTab({ flash }: { flash: Notify }) {
+  const [list, setList] = useState<Channel[] | null>(null);
+  const [modal, setModal] = useState<{ ch: Channel | null } | null>(null);
+  const [results, setResults] = useState<Record<number, string>>({});
+  const load = useCallback(() => api<Channel[]>("/alerts/channels").then(setList).catch((e) => flash({ kind: "danger", msg: e.message })), [flash]);
+  useEffect(() => { load(); }, [load]);
+  async function test(c: Channel) {
+    setResults((r) => ({ ...r, [c.id]: "Sending…" }));
+    try {
+      const r = await api<{ ok: boolean; error: string | null }>(`/alerts/channels/${c.id}/test`, { method: "POST" });
+      setResults((x) => ({ ...x, [c.id]: r.ok ? "✓ Test sent. Check it arrived." : `✕ ${r.error}` }));
+    } catch (e) { setResults((x) => ({ ...x, [c.id]: `✕ ${e instanceof Error ? e.message : "failed"}` })); }
+  }
+  async function remove(c: Channel) {
+    if (!confirm(`Delete channel "${c.name}"?`)) return;
+    try { await api(`/alerts/channels/${c.id}`, { method: "DELETE" }); load(); }
+    catch (e) { flash({ kind: "danger", msg: e instanceof Error ? e.message : "Could not delete" }); }
+  }
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <div><div className="panel-title">Notification channels</div><div className="panel-sub">Where incident notices go. Secrets are stored encrypted and never shown again.</div></div>
+        <button className="btn btn-primary btn-sm" onClick={() => setModal({ ch: null })}>+ Add channel</button>
+      </div>
+      {list?.map((c) => (
+        <div key={c.id} className="ch-card" style={c.enabled ? undefined : { opacity: 0.6 }}>
+          <span className={`ch-ico t-${c.type}`}>{TYPE_LABEL[c.type][0]}</span>
+          <div className="ch-main">
+            <div className="ch-name">{c.name} {!c.enabled && <span className="badge badge-warning">off</span>} {c.purpose === "escalation" && <span className="badge badge-admin">escalation</span>}</div>
+            <div className="ch-sub">{TYPE_LABEL[c.type]} · {c.min_severity === "critical" ? "critical only" : `${c.min_severity}+`}{c.notify_resolved ? " · resolved notices" : ""}
+              {c.config.chat_id ? ` · chat ${c.config.chat_id}` : ""}{Array.isArray(c.config.recipients) ? ` · ${c.config.recipients.join(", ")}` : ""}</div>
+            {c.config_error && <div className="ch-sub" style={{ color: "var(--red)" }}>{c.config_error}</div>}
+          </div>
+          {results[c.id] && <span className="ch-result" style={{ color: results[c.id].startsWith("✓") ? "var(--green)" : results[c.id].startsWith("✕") ? "var(--red)" : undefined }}>{results[c.id]}</span>}
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => test(c)}>Test</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setModal({ ch: c })}>Edit</button>
+            <button className="btn btn-danger btn-sm" onClick={() => remove(c)}>Delete</button>
+          </div>
+        </div>
+      ))}
+      {list && list.length === 0 && <div className="empty-chart" style={{ minHeight: 140 }}><b>No channels yet</b>Add Telegram, Slack, Teams, a webhook or an email list to get incident notices.</div>}
+      {modal && <ChannelModal ch={modal.ch} onClose={() => setModal(null)} onSaved={(m) => { setModal(null); flash({ kind: "success", msg: m }); load(); }} />}
+    </div>
+  );
+}
+
+// ── Maintenance ──
+type Window = { id: number; title: string; starts_at: string; ends_at: string; scope: string; target: string; state: string };
+type Targets = { servers: { id: string; name: string }[]; hospitals: { id: number; name: string }[]; watches: { id: number; name: string }[] };
+const pad = (n: number) => String(n).padStart(2, "0");
+const local = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+function MaintenanceTab({ flash }: { flash: Notify }) {
+  const [list, setList] = useState<Window[] | null>(null);
+  const [targets, setTargets] = useState<Targets | null>(null);
+  const now = new Date();
+  const [f, setF] = useState({ title: "", starts_at: local(now), ends_at: local(new Date(now.getTime() + 2 * 3600e3)), scope: "all", target: "" });
+  const load = useCallback(() => api<Window[]>("/alerts/maintenance").then(setList).catch((e) => flash({ kind: "danger", msg: e.message })), [flash]);
+  useEffect(() => { load(); api<Targets>("/alerts/targets").then(setTargets).catch(() => undefined); }, [load]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const body: Record<string, unknown> = { title: f.title, scope: f.scope,
+      starts_at: new Date(f.starts_at).toISOString(), ends_at: new Date(f.ends_at).toISOString() };
+    if (f.scope === "server") body.server_table = f.target;
+    if (f.scope === "hospital") body.hospital_id = Number(f.target);
+    if (f.scope === "watch") body.watch_id = Number(f.target);
+    try { await api("/alerts/maintenance", { method: "POST", body }); flash({ kind: "success", msg: `Maintenance "${f.title}" scheduled.` }); setF({ ...f, title: "" }); load(); }
+    catch (ex) { flash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
+  }
+  const opts = f.scope === "server" ? targets?.servers : f.scope === "hospital" ? targets?.hospitals : f.scope === "watch" ? targets?.watches : [];
+  return (
+    <div className="st-grid">
+      <div className="st-col">
+        <div className="panel">
+          <div className="panel-head"><div><div className="panel-title">Maintenance windows</div><div className="panel-sub">Incidents are still recorded during planned work, but nobody is notified. If the problem outlasts the window, the notice goes out when it ends.</div></div></div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Title</th><th>Covers</th><th>When</th><th>State</th><th /></tr></thead>
+              <tbody>{list?.map((w) => (
+                <tr key={w.id}>
+                  <td><b>{w.title}</b></td><td>{w.target}</td>
+                  <td className="text-muted" style={{ fontSize: 12 }}>{fmtDateTime(w.starts_at)} →<br />{fmtDateTime(w.ends_at)}</td>
+                  <td>{w.state === "active" ? <span className="badge badge-warning">Active</span> : w.state === "upcoming" ? <span className="badge badge-info">Upcoming</span> : <span className="badge">Ended</span>}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    {w.state === "active" && <button className="btn btn-ghost btn-sm" onClick={() => api(`/alerts/maintenance/${w.id}/end`, { method: "POST" }).then(load)}>End now</button>}
+                    {w.state !== "active" && <button className="btn btn-danger btn-sm" onClick={() => confirm("Delete this window?") && api(`/alerts/maintenance/${w.id}`, { method: "DELETE" }).then(load)}>Delete</button>}
+                  </td>
+                </tr>))}
+                {list && list.length === 0 && <tr><td colSpan={5} className="text-muted">No maintenance windows.</td></tr>}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div className="st-col">
+        <form className="panel" onSubmit={submit}>
+          <div className="panel-head"><div className="panel-title">Schedule maintenance</div></div>
+          <div className="form-group"><label htmlFor="m-title">Title</label><input id="m-title" required maxLength={200} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Router replacement at Vatika" /></div>
+          <div className="grid-2">
+            <div className="form-group"><label htmlFor="m-s">Starts</label><input id="m-s" type="datetime-local" required value={f.starts_at} onChange={(e) => setF({ ...f, starts_at: e.target.value })} /></div>
+            <div className="form-group"><label htmlFor="m-e">Ends</label><input id="m-e" type="datetime-local" required value={f.ends_at} onChange={(e) => setF({ ...f, ends_at: e.target.value })} /></div>
+          </div>
+          <div className="form-group"><label htmlFor="m-scope">Covers</label>
+            <select id="m-scope" value={f.scope} onChange={(e) => setF({ ...f, scope: e.target.value, target: "" })}>
+              <option value="all">Everything</option><option value="server">One server</option><option value="hospital">One hospital (DVRs)</option><option value="watch">One database feed</option>
+            </select></div>
+          {f.scope !== "all" && (
+            <div className="form-group"><label htmlFor="m-t">Which</label>
+              <select id="m-t" required value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })}>
+                <option value="">Choose…</option>{opts?.map((o) => <option key={String(o.id)} value={String(o.id)}>{o.name}</option>)}
+              </select></div>
+          )}
+          <div className="panel-actions"><button type="submit" className="btn btn-primary">Schedule</button></div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── Delivery ──
+type Delivery = { alerts_master_enabled: boolean; legacy_email_alerts: boolean; renotify_minutes: number; escalate_minutes: number; encryption_configured: boolean; smtp_configured: boolean; channels: number };
+
+function DeliveryTab({ flash }: { flash: Notify }) {
+  const [d, setD] = useState<Delivery | null>(null);
+  useEffect(() => { api<Delivery>("/alerts/delivery").then(setD).catch((e) => flash({ kind: "danger", msg: e.message })); }, [flash]);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!d) return;
+    try { setD(await api<Delivery>("/alerts/delivery", { method: "PUT", body: d })); flash({ kind: "success", msg: "Delivery settings saved." }); }
+    catch (ex) { flash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
+  }
+  if (!d) return <div className="text-muted">Loading…</div>;
+  const Toggle = ({ k, label, hint }: { k: "alerts_master_enabled" | "legacy_email_alerts"; label: string; hint: string }) => (
+    <div className="form-group">
+      <label className="toggle-wrap" style={{ margin: 0, color: "var(--text)", fontSize: 14, fontWeight: 600 }}>
+        <span className="toggle"><input type="checkbox" checked={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.checked })} /><span className="toggle-slider" /></span>{label}</label>
+      <div className="field-hint">{hint}</div>
+    </div>
+  );
+  return (
+    <div className="st-grid">
+      <form className="panel" onSubmit={save}>
+        <div className="panel-head"><div className="panel-title">Delivery</div></div>
+        <Toggle k="alerts_master_enabled" label="All alerts (master switch)" hint="Off = nothing is sent anywhere, by either app. Incidents are still recorded." />
+        <Toggle k="legacy_email_alerts" label="Old built-in email alerts" hint="The current app's own alert emails. Turn this off once your channels here are set up, so people don't get every alert twice." />
+        <div className="grid-2">
+          <div className="form-group"><label htmlFor="d-re">Reminder every (minutes)</label>
+            <input id="d-re" type="number" min={0} max={1440} value={d.renotify_minutes} onChange={(e) => setD({ ...d, renotify_minutes: Number(e.target.value) })} />
+            <div className="field-hint">Repeat critical/high notices until acknowledged. 0 = never.</div></div>
+          <div className="form-group"><label htmlFor="d-es">Escalate after (minutes)</label>
+            <input id="d-es" type="number" min={0} max={1440} value={d.escalate_minutes} onChange={(e) => setD({ ...d, escalate_minutes: Number(e.target.value) })} />
+            <div className="field-hint">Send to escalation channels if nobody acknowledges. 0 = off.</div></div>
+        </div>
+        <div className="panel-actions"><button type="submit" className="btn btn-primary">Save delivery settings</button></div>
+      </form>
+      <div className="panel">
+        <div className="panel-head"><div className="panel-title">Readiness</div></div>
+        <div className="info-list">
+          <div className="info-item"><span className="dotx" style={{ background: d.encryption_configured ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.encryption_configured ? "✓" : "!"}</span>
+            <div><b>Encryption key</b><span>{d.encryption_configured ? "Channel secrets can be stored." : "Set SETTINGS_ENCRYPTION_KEY in .env before adding channels."}</span></div></div>
+          <div className="info-item"><span className="dotx" style={{ background: d.channels ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.channels}</span>
+            <div><b>Active channels</b><span>{d.channels ? "Incident notices will be delivered." : "Add a channel, otherwise incidents are only shown in the app."}</span></div></div>
+          <div className="info-item"><span className="dotx" style={{ background: d.smtp_configured ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.smtp_configured ? "✓" : "!"}</span>
+            <div><b>SMTP</b><span>{d.smtp_configured ? "Email channels can send." : <>Needed only for email channels: <Link to="/settings#email">Settings → Email</Link>.</>}</span></div></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── History ──
+type History = { deliveries: { at: string; channel: string; kind: string; incident_id: number | null; success: boolean; error: string | null }[];
+  legacy: { sent_at: string | null; alert_type: string; source: string; machine_key: string; subject: string; success: boolean }[] };
+
+function HistoryTab({ flash }: { flash: Notify }) {
+  const [h, setH] = useState<History | null>(null);
+  useEffect(() => { api<History>("/alerts/history").then(setH).catch((e) => flash({ kind: "danger", msg: e.message })); }, [flash]);
+  return (
+    <div className="sd-grid">
+      <div className="panel">
+        <div className="panel-head"><div><div className="panel-title">Incident notifications</div><div className="panel-sub">Last 100 deliveries from this platform</div></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th /><th>Channel</th><th>Kind</th><th>Incident</th><th>When</th></tr></thead>
+          <tbody>{h?.deliveries.map((d, i) => (
+            <tr key={i}><td>{d.success ? "✅" : "❌"}</td><td><b>{d.channel}</b>{d.error && <div className="inc-sub" style={{ color: "var(--red)" }}>{d.error}</div>}</td>
+              <td>{d.kind}</td><td>{d.incident_id ? <Link to={`/incidents/${d.incident_id}`}>#{d.incident_id}</Link> : "—"}</td><td className="text-muted" title={fmtDateTime(d.at)}>{fmtAgo(d.at)}</td></tr>))}
+            {h && h.deliveries.length === 0 && <tr><td colSpan={5} className="text-muted">Nothing sent yet.</td></tr>}</tbody>
+        </table></div>
+      </div>
+      <div className="panel">
+        <div className="panel-head"><div><div className="panel-title">Old email alerts</div><div className="panel-sub">Last 100 sent by the current app's checker</div></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th /><th>Subject</th><th>When</th></tr></thead>
+          <tbody>{h?.legacy.map((d, i) => (
+            <tr key={i}><td>{d.success ? "✅" : "❌"}</td><td>{d.subject}<div className="inc-sub">{d.source} · {d.machine_key}</div></td><td className="text-muted" title={fmtDateTime(d.sent_at)}>{d.sent_at ? fmtAgo(d.sent_at) : "—"}</td></tr>))}
+            {h && h.legacy.length === 0 && <tr><td colSpan={3} className="text-muted">None.</td></tr>}</tbody>
+        </table></div>
+      </div>
+    </div>
+  );
+}
+
+export default function Alerts() {
+  const { tab: raw = "rules" } = useParams();
+  const navigate = useNavigate();
+  const tab: Tab = TABS.some(([k]) => k === raw) ? (raw as Tab) : "rules";
+  const [flash, setFlash] = useState<Flash>(null);
+  const notifyCb = useCallback((f: Flash) => setFlash(f), []);
+  return (
+    <>
+      <div className="page-header"><div><h1>Alerts</h1><p>Incident rules, notification channels, maintenance windows and delivery</p></div></div>
+      <div className="tabs">
+        {TABS.map(([k, l]) => <button key={k} className={`tab-btn${tab === k ? " active" : ""}`} onClick={() => { setFlash(null); navigate(`/alerts/${k}`); }}>{l}</button>)}
+      </div>
+      {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
+      {tab === "rules" && <RulesTab flash={notifyCb} />}
+      {tab === "channels" && <ChannelsTab flash={notifyCb} />}
+      {tab === "maintenance" && <MaintenanceTab flash={notifyCb} />}
+      {tab === "delivery" && <DeliveryTab flash={notifyCb} />}
+      {tab === "history" && <HistoryTab flash={notifyCb} />}
+    </>
+  );
+}

@@ -257,6 +257,7 @@ def _detect_area_col(cur, schema, table):
 
 _ALERT_SETTING_DEFAULTS = {
     "alerts_master_enabled": "1",
+    "legacy_email_alerts":   "1",
     "smtp_host":             "smtp.gmail.com",
     "smtp_port":             "465",
     "smtp_username":         "",
@@ -311,8 +312,8 @@ def _send_alert(watch_row, subject, body, machine_key=None, alert_emails=None, s
     """
     if settings is None:
         settings = _load_alert_settings()
-    if settings["alerts_master_enabled"] != "1":
-        return  # app-wide kill-switch — Settings → General → Alerts Master Switch
+    if settings["alerts_master_enabled"] != "1" or settings["legacy_email_alerts"] != "1":
+        return  # kill-switch, or old emails replaced by the new platform's channels
 
     emails_src = alert_emails if alert_emails is not None else watch_row.get("alert_emails")
     emails = [e.strip() for e in (emails_src or "").split(",") if e.strip()]

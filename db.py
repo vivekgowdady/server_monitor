@@ -366,6 +366,17 @@ def alerts_master_enabled() -> bool:
     return get_setting("alerts_master_enabled", "1") == "1"
 
 
+def legacy_email_alerts_enabled() -> bool:
+    """
+    The old built-in alert emails (this app's checker, DVR and DB Monitor).
+    The new platform's incident engine sends its own notifications through
+    configured channels; turning this off ("Alerts → Delivery" in the new
+    platform) stops the old emails so nothing is sent twice. The master
+    switch above still silences everything.
+    """
+    return get_setting("legacy_email_alerts", "1") == "1"
+
+
 # ── Encrypted settings (SMTP password, etc.) ────────────────────────────────
 # Values are encrypted with a key that lives OUTSIDE the database — in
 # SETTINGS_ENCRYPTION_KEY (.env). This is the same reasoning FLASK_SECRET

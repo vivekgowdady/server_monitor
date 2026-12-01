@@ -1,0 +1,483 @@
+"""
+Incident engine (M1).
+
+Every cycle (ENGINE_INTERVAL seconds):
+
+  1. collect()   reads current state the legacy checker keeps up to date
+                 (machine_registry.status, dvr_devices.status, dbmon last_check)
+                 plus each server's latest metrics, and turns it into
+                 Conditions: key → active True / False / None (unknown).
+  2. run_cycle() opens incidents for conditions that stayed active for the
+                 rule's for_minutes, keeps one incident per key (dedup),
+                 auto-resolves when the condition clears, and schedules
+                 reminders / escalations. Pure DB logic, unit-tested on SQLite.
+  3. dispatch()  sends the scheduled notifications after the transaction
+                 commits, and records every delivery.
+
+Only one engine runs at a time (Postgres advisory lock), so several backend
+workers never double-notify.
+"""
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+from psycopg2 import sql
+from psycopg2.extras import RealDictCursor
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.models.incident import (
+    SEVERITY_RANK, Incident, IncidentCondition, IncidentEvent, IncidentRule, MaintenanceWindow,
+    NotificationChannel, NotificationLog, RULE_LABELS,
+)
+from app.services import app_settings as settings_store
+from app.services import notify
+from app.services.metrics import as_json, json_list, num as _num
+
+log = logging.getLogger("incident_engine")
+
+ENGINE_INTERVAL = int(os.getenv("INCIDENT_ENGINE_INTERVAL", "30"))
+ENGINE_LOCK_ID = 74210402
+HYSTERESIS = 5.0          # a metric incident clears this many points below its threshold
+STALE_AFTER = timedelta(minutes=5)
+_SKIP_MOUNTS = ("/snap/", "/proc", "/sys", "/dev", "/run")
+
+
+@dataclass
+class Condition:
+    key: str
+    rule: str
+    source: str
+    title: str
+    detail: str = ""
+    active: bool | None = False        # None = unknown right now: leave things as they are
+    muted: bool = False                # alerts turned off for this item
+    value: float | None = None
+    server_table: str | None = None
+    hospital_id: int | None = None
+    watch_id: int | None = None
+
+
+@dataclass
+class Outbox:
+    incident_id: int
+    kind: str                          # opened | resolved | reminder | escalation
+
+
+@dataclass
+class EngineSettings:
+    master_enabled: bool = True
+    renotify_minutes: int = 60
+    escalate_minutes: int = 0
+    public_url: str = ""
+    windows: list = field(default_factory=list)
+
+
+def num(v):
+    v = _num(v)
+    return None if v is None else round(v, 1)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt):
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)   # SQLite returns naive values
+    return dt
+
+
+# ═══════════════════════ decision logic (portable) ═══════════════════════
+
+def load_settings(db: Session, now: datetime) -> EngineSettings:
+    def int_setting(k, d):
+        try:
+            return max(0, int(settings_store.get(db, k, str(d))))
+        except ValueError:
+            return d
+    windows = db.scalars(select(MaintenanceWindow)).all()
+    return EngineSettings(
+        master_enabled=settings_store.get(db, "alerts_master_enabled", "1") == "1",
+        renotify_minutes=int_setting("incident_renotify_minutes", 60),
+        escalate_minutes=int_setting("incident_escalate_minutes", 0),
+        public_url=os.getenv("PLATFORM_PUBLIC_URL", "").rstrip("/"),
+        windows=[w for w in windows if _aware(w.starts_at) <= now < _aware(w.ends_at)],
+    )
+
+
+def in_maintenance(windows, server_table=None, hospital_id=None, watch_id=None) -> bool:
+    for w in windows:
+        if (w.scope == "all"
+                or (w.scope == "server" and server_table and w.server_table == server_table)
+                or (w.scope == "hospital" and hospital_id is not None and w.hospital_id == hospital_id)
+                or (w.scope == "watch" and watch_id is not None and w.watch_id == watch_id)):
+            return True
+    return False
+
+
+def suppression(item, muted: bool, s: EngineSettings) -> str | None:
+    if not s.master_enabled:
+        return "master_off"
+    if muted:
+        return "muted"
+    if in_maintenance(s.windows, item.server_table, item.hospital_id, item.watch_id):
+        return "maintenance"
+    return None
+
+
+def _event(db: Session, inc: Incident, kind: str, now: datetime, message: str = "", user_id: int | None = None):
+    db.add(IncidentEvent(incident_id=inc.id, at=now, kind=kind, message=message, user_id=user_id))
+
+
+def resolve(db: Session, inc: Incident, now: datetime, reason: str, user_id: int | None = None):
+    inc.status, inc.resolved_at, inc.resolved_by, inc.resolution = "resolved", now, user_id, reason
+    _event(db, inc, "resolved", now, reason, user_id)
+
+
+def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str],
+              now: datetime, s: EngineSettings) -> list[Outbox]:
+    rules = {r.rule: r for r in db.scalars(select(IncidentRule))}
+    open_by_key = {i.key: i for i in db.scalars(select(Incident).where(Incident.status != "resolved"))}
+    keys = set(conditions) | set(open_by_key)
+    states = {c.key: c for c in db.scalars(select(IncidentCondition).where(IncidentCondition.key.in_(keys)))} if keys else {}
+    out: list[Outbox] = []
+
+    for key, c in conditions.items():
+        if c.active is None:
+            continue
+        st = states.get(key)
+        if st is None:
+            st = states[key] = IncidentCondition(key=key, active=False)
+            db.add(st)
+        inc = open_by_key.get(key)
+
+        if not c.active:
+            if st.active:
+                st.active, st.since, st.incident_id = False, None, None
+            if inc:
+                resolve(db, inc, now, "Recovered: the condition cleared.")
+                if inc.notified_at:
+                    out.append(Outbox(inc.id, "resolved"))
+            continue
+
+        if not st.active:
+            st.active, st.since, st.incident_id = True, now, None
+        if inc:                                   # still going: keep the incident current
+            inc.last_seen_at, inc.detail = now, c.detail
+            if c.value is not None and (inc.peak_value is None or c.value > inc.peak_value):
+                inc.peak_value = c.value
+            continue
+        if st.incident_id is not None:            # already raised for this streak (resolved by hand)
+            continue
+        rule = rules.get(c.rule)
+        if rule is None or not rule.enabled:
+            continue
+        if now - _aware(st.since) < timedelta(minutes=rule.for_minutes or 0):
+            continue                              # must hold for for_minutes first
+
+        inc = Incident(key=key, rule=c.rule, source=c.source, severity=rule.severity, status="open",
+                       title=c.title, detail=c.detail, server_table=c.server_table, hospital_id=c.hospital_id,
+                       watch_id=c.watch_id, opened_at=now, last_seen_at=now, peak_value=c.value)
+        inc.suppressed = suppression(inc, c.muted, s)
+        db.add(inc)
+        db.flush()
+        st.incident_id = inc.id
+        open_by_key[key] = inc
+        held = f" (held for {rule.for_minutes} min)" if rule.for_minutes else ""
+        _event(db, inc, "opened", now, f"{RULE_LABELS.get(c.rule, c.rule)}{held}."
+               + (f" Notifications suppressed: {inc.suppressed.replace('_', ' ')}." if inc.suppressed else ""))
+        if not inc.suppressed:
+            out.append(Outbox(inc.id, "opened"))
+
+    # Open incidents whose subject is gone (server deleted, rule off, monitoring paused).
+    for key, inc in open_by_key.items():
+        if key not in conditions and inc.source in ok_sources and inc.status != "resolved":
+            resolve(db, inc, now, "Closed: no longer monitored (removed, paused or rule turned off).")
+            if inc.notified_at:
+                out.append(Outbox(inc.id, "resolved"))
+            if key in states:
+                db.delete(states[key])
+
+    # Late notification, reminders and escalation for incidents still open.
+    for key, inc in open_by_key.items():
+        if inc.status == "resolved":
+            continue
+        c = conditions.get(key)
+        if inc.suppressed:
+            now_supp = suppression(inc, c.muted if c else inc.suppressed == "muted", s)
+            if now_supp is None:                  # maintenance over / unmuted, still a problem
+                inc.suppressed = None
+                _event(db, inc, "unsuppressed", now, "Suppression ended while the incident is still open.")
+                out.append(Outbox(inc.id, "opened"))
+            continue
+        if inc.status != "open" or not inc.notified_at:
+            continue                              # acknowledged, or first notice still pending
+        age = now - _aware(inc.opened_at)
+        if s.escalate_minutes and inc.escalated_at is None and age >= timedelta(minutes=s.escalate_minutes):
+            inc.escalated_at = now
+            _event(db, inc, "escalated", now, f"Not acknowledged within {s.escalate_minutes} min.")
+            out.append(Outbox(inc.id, "escalation"))
+        last = _aware(inc.last_reminder_at or inc.notified_at)
+        if (s.renotify_minutes and SEVERITY_RANK.get(inc.severity, 9) <= SEVERITY_RANK["high"]
+                and now - last >= timedelta(minutes=s.renotify_minutes)):
+            inc.last_reminder_at = now
+            out.append(Outbox(inc.id, "reminder"))
+    return out
+
+
+def channels_for(db: Session, inc: Incident, kind: str) -> list[NotificationChannel]:
+    purpose = "escalation" if kind == "escalation" else "primary"
+    rank = SEVERITY_RANK.get(inc.severity, 9)
+    out = []
+    for ch in db.scalars(select(NotificationChannel).where(NotificationChannel.enabled.is_(True)).order_by(NotificationChannel.id)):
+        if ch.purpose != purpose or rank > SEVERITY_RANK.get(ch.min_severity, 0):
+            continue
+        if kind == "resolved" and not ch.notify_resolved:
+            continue
+        out.append(ch)
+    return out
+
+
+def message_for(inc: Incident, kind: str, public_url: str = "") -> notify.Message:
+    return notify.Message(kind=kind, incident_id=inc.id, severity=inc.severity, title=inc.title,
+                          detail=inc.detail + (f"\n\nResolution: {inc.resolution}" if kind == "resolved" and inc.resolution else ""),
+                          status=inc.status, opened_at=_aware(inc.opened_at).astimezone().strftime("%d %b %Y %H:%M"),
+                          link=f"{public_url}/incidents/{inc.id}" if public_url else None)
+
+
+def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=notify.deliver) -> None:
+    """Send what run_cycle scheduled. Called after commit; each delivery is logged."""
+    if not outbox:
+        return
+    smtp = None
+    for item in outbox:
+        inc = db.get(Incident, item.incident_id)
+        if inc is None:
+            continue
+        chans = channels_for(db, inc, item.kind)
+        now = utcnow()
+        if not chans:
+            if item.kind == "opened":
+                _event(db, inc, "notified", now, "No notification channel matches this severity.")
+            continue
+        sent = []
+        for ch in chans:
+            try:
+                cfg = notify.decrypt_config(ch.config_enc)
+                if ch.type == "email" and smtp is None:
+                    smtp = notify.smtp_settings(db)
+                err = sender(ch.type, cfg, message_for(inc, item.kind, public_url), smtp)
+            except notify.ChannelConfigError as e:
+                err = str(e)
+            db.add(NotificationLog(at=now, incident_id=inc.id, channel_id=ch.id, channel_name=ch.name,
+                                   kind=item.kind, success=err is None, error=err))
+            if err is None:
+                sent.append(ch.name)
+            else:
+                _event(db, inc, "notify_failed", now, f"{ch.name}: {err}")
+        if sent:
+            if item.kind == "opened" and inc.notified_at is None:
+                inc.notified_at = now
+            _event(db, inc, "notified", now, f"{item.kind.capitalize()} notice sent to {', '.join(sent)}.")
+        db.commit()
+
+
+# ═══════════════════════ collectors (PostgreSQL) ═══════════════════════
+
+def _cursor(db: Session):
+    return db.connection().connection.cursor(cursor_factory=RealDictCursor)
+
+
+def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
+    rules = {r.rule: r for r in db.scalars(select(IncidentRule)) if r.enabled}
+    open_keys = set(db.scalars(select(Incident.key).where(Incident.status != "resolved")))
+    conds: dict[str, Condition] = {}
+    ok: set[str] = set()
+    for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon)):
+        cur = _cursor(db)
+        cur.execute("SAVEPOINT collect")
+        try:
+            for c in fn(cur, rules, open_keys):
+                conds[c.key] = c
+            cur.execute("RELEASE SAVEPOINT collect")
+            ok.add(source)
+        except Exception as e:   # one broken source never resolves the others' incidents
+            cur.execute("ROLLBACK TO SAVEPOINT collect")
+            log.warning("collector %s failed: %s", source, e)
+    return conds, ok
+
+
+def _metric(rule, key, open_keys, value):
+    if value is None:
+        return None
+    limit = rule.threshold - HYSTERESIS if key in open_keys else rule.threshold
+    return value >= limit
+
+
+def _collect_servers(cur, rules, open_keys):
+    cur.execute("SELECT table_name, alert_type FROM machine_alert_overrides WHERE NOT enabled")
+    disabled = {(r["table_name"], r["alert_type"]) for r in cur.fetchall()}
+    cur.execute("SELECT table_name, system_name, location, status, alerts_enabled, last_seen FROM machine_registry")
+    machines = cur.fetchall()
+    now = utcnow()
+    for m in machines:
+        t, name = m["table_name"], f"{m['system_name']} ({m['location']})"
+        base = dict(source="server", server_table=t, muted=not m["alerts_enabled"])
+        if m["last_seen"] is None:
+            continue                                   # registered, never reported
+        if "server_offline" in rules and (t, "offline") not in disabled:
+            yield Condition(key=f"server:{t}:offline", rule="server_offline", title=f"Server offline: {name}",
+                            detail=f"{name} stopped reporting. Last seen {_aware(m['last_seen']).astimezone():%d %b %H:%M}.",
+                            active=m["status"] == "offline", **base)
+
+        prefix = f"server:{t}:"
+        metric_rules = [r for r in ("server_cpu", "server_ram", "server_disk", "server_temp") if r in rules]
+        row = None
+        if m["status"] == "online" and metric_rules and t.startswith("machine_"):
+            cur.execute("SAVEPOINT srv")
+            try:
+                cur.execute(sql.SQL("SELECT ts, cpu_percent, ram_percent, cpu_temp, disk_partitions "
+                                    "FROM {} ORDER BY ts DESC LIMIT 1").format(sql.Identifier(t)))
+                row = cur.fetchone()
+                cur.execute("RELEASE SAVEPOINT srv")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT srv")
+        if row is None or row["ts"] is None or now - _aware(row["ts"]) > STALE_AFTER:
+            # Offline or stale: metric incidents stay as they are (unknown).
+            for k in open_keys:
+                if k.startswith(prefix) and not k.endswith(":offline"):
+                    yield Condition(key=k, rule="", source="server", title="", active=None, server_table=t)
+            continue
+
+        for rule_id, col, label, unit, atype in (("server_cpu", "cpu_percent", "High CPU", "%", "cpu"),
+                                                 ("server_ram", "ram_percent", "High memory", "%", "ram"),
+                                                 ("server_temp", "cpu_temp", "High CPU temperature", "°C", "temp")):
+            if rule_id not in rules or (t, atype) in disabled:
+                continue
+            v = num(row[col])
+            if rule_id == "server_temp" and not v:
+                continue                               # no sensor
+            r = rules[rule_id]
+            key = f"{prefix}{atype}"
+            yield Condition(key=key, rule=rule_id, title=f"{label} on {name}", value=v,
+                            detail=f"{label}: {v}{unit} (limit {r.threshold:g}{unit}).",
+                            active=_metric(r, key, open_keys, v), **base)
+
+        if "server_disk" in rules and (t, "disk") not in disabled:
+            r = rules["server_disk"]
+            for d in json_list(row["disk_partitions"]):
+                mount = str(d.get("mountpoint") or "?")
+                if d.get("fstype") == "squashfs" or mount.startswith(_SKIP_MOUNTS):
+                    continue
+                v = num(d.get("percent"))
+                key = f"{prefix}disk:{mount}"
+                free = num(d.get("free_gb"))
+                yield Condition(key=key, rule="server_disk", title=f"Disk {mount} filling up on {name}", value=v,
+                                detail=f"{mount} is {v}% full" + (f" ({free} GB free)" if free is not None else "")
+                                + f". Limit {r.threshold:g}%.", active=_metric(r, key, open_keys, v), **base)
+
+
+def _collect_dvr(cur, rules, open_keys):
+    if "dvr_offline" not in rules:
+        return
+    cur.execute("SELECT value FROM dvr_settings WHERE key = 'alerts_enabled'")
+    row = cur.fetchone()
+    muted = row is not None and row["value"] != "1"
+    cur.execute("""
+        SELECT d.id, d.name, d.ip, d.port, d.status, d.went_offline, l.name AS loc, h.id AS hid, h.name AS hosp
+        FROM dvr_devices d JOIN dvr_locations l ON l.id = d.location_id JOIN dvr_hospitals h ON h.id = l.hospital_id
+    """)
+    for d in cur.fetchall():
+        since = f" since {_aware(d['went_offline']).astimezone():%d %b %H:%M}" if d["went_offline"] else ""
+        yield Condition(key=f"dvr:{d['id']}:offline", rule="dvr_offline", source="dvr", hospital_id=d["hid"],
+                        title=f"DVR offline: {d['name']} at {d['hosp']} / {d['loc']}", muted=muted,
+                        detail=f"{d['name']} ({d['ip']}:{d['port']}) at {d['hosp']}, {d['loc']} is not answering{since}.",
+                        active=None if d["status"] == "unknown" else d["status"] == "offline")
+
+
+def _collect_dbmon(cur, rules, open_keys):
+    want_watch, want_loc = "dbmon_stopped" in rules, "dbmon_location_stopped" in rules
+    if not (want_watch or want_loc):
+        return
+    cur.execute("""SELECT id, schema_name, table_name, display_name, alerts_enabled, last_check
+                   FROM dbmon_watches WHERE monitoring""")
+    for w in cur.fetchall():
+        name = w["display_name"] or f"{w['schema_name']}.{w['table_name']}"
+        chk = as_json(w["last_check"]) or None
+        base = dict(source="dbmon", watch_id=w["id"])
+        dead = None if not chk else bool(chk.get("error")) or bool(chk.get("is_dead"))
+        if want_watch:
+            if chk and chk.get("error"):
+                detail = f"DB Monitor can't check {name}: {str(chk['error'])[:300]}"
+            else:
+                last = (chk or {}).get("last_row_time")
+                detail = f"No new rows in {w['schema_name']}.{w['table_name']} for 5+ minutes." + (f" Last row: {last}." if last else "")
+            yield Condition(key=f"dbmon:{w['id']}:stopped", rule="dbmon_stopped", title=f"Data stopped: {name}",
+                            detail=detail, active=dead, muted=not w["alerts_enabled"], **base)
+        if want_loc and chk and chk.get("location_col"):
+            cur.execute("""SELECT id, location_value, alerts_enabled, recent_rows, last_seen
+                           FROM dbmon_watch_locations WHERE watch_id = %s AND monitoring""", (w["id"],))
+            for loc in cur.fetchall():
+                # A whole-table stop is one incident, not one per location.
+                active = None if dead else (loc["recent_rows"] or 0) == 0
+                seen = f" Last row {_aware(loc['last_seen']).astimezone():%d %b %H:%M}." if loc["last_seen"] else ""
+                yield Condition(key=f"dbmon:{w['id']}:loc:{loc['id']}", rule="dbmon_location_stopped",
+                                title=f"{loc['location_value']} stopped sending data ({name})",
+                                detail=f"No rows from {loc['location_value']} in {name} for 5+ minutes; other locations are still live.{seen}",
+                                active=active, muted=not (w["alerts_enabled"] and loc["alerts_enabled"]), **base)
+
+
+# ═══════════════════════ runner ═══════════════════════
+
+def tick(session_factory) -> int:
+    """One full cycle. Returns how many notifications were scheduled."""
+    now = utcnow()
+    with session_factory() as db:
+        conds, ok = collect(db)
+        s = load_settings(db, now)
+        outbox = run_cycle(db, conds, ok, now, s)
+        db.commit()
+        dispatch(db, outbox, s.public_url)
+    return len(outbox)
+
+
+class EngineThread(threading.Thread):
+    """Background loop; holds a Postgres advisory lock so only one runs."""
+
+    def __init__(self, engine, session_factory):
+        super().__init__(name="incident-engine", daemon=True)
+        self.engine, self.session_factory = engine, session_factory
+        self.stop_event = threading.Event()
+
+    def run(self):
+        lock_conn = None
+        while not self.stop_event.is_set():
+            try:
+                if lock_conn is None:
+                    lock_conn = self.engine.raw_connection()
+                    cur = lock_conn.cursor()
+                    cur.execute("SELECT pg_try_advisory_lock(%s)", (ENGINE_LOCK_ID,))
+                    got = cur.fetchone()[0]
+                    lock_conn.commit()
+                    if not got:
+                        lock_conn.close()
+                        lock_conn = None
+                        self.stop_event.wait(60)     # another worker runs the engine
+                        continue
+                    log.info("Incident engine started (every %ss)", ENGINE_INTERVAL)
+                tick(self.session_factory)
+            except Exception:
+                log.exception("Incident engine cycle failed")
+                if lock_conn is not None:
+                    try:
+                        lock_conn.close()
+                    except Exception:
+                        pass
+                    lock_conn = None
+            self.stop_event.wait(ENGINE_INTERVAL)
+        if lock_conn is not None:
+            lock_conn.close()

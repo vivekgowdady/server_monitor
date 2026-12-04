@@ -146,5 +146,7 @@ DEFAULT_RULES = [
     ("dbmon_location_stopped", "Location stopped sending data", "medium", None, 0),
     ("check_down", "Endpoint check failing", "high", None, 0),
     ("cert_expiring", "Certificate expiring", "medium", 14.0, 0),
+    ("disk_forecast", "Disk predicted full", "medium", 7.0, 0),
+    ("log_errors", "Error burst in logs", "medium", 50.0, 0),
 ]
 RULE_LABELS = {r[0]: r[1] for r in DEFAULT_RULES}

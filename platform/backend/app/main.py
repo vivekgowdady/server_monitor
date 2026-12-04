@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.api import agents, alerts, auth, checks, dbmon, dvr, home, incidents, overview, profile, reports, servers, settings, users
+from app.api import agents, alerts, auth, checks, dbmon, dvr, home, incidents, logs, overview, profile, reports, servers, settings, users
 from app.core.config import get_settings
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -97,6 +97,7 @@ def create_app() -> FastAPI:
     app.include_router(home.router, prefix="/api")
     app.include_router(agents.router, prefix="/api")
     app.include_router(checks.router, prefix="/api")
+    app.include_router(logs.router, prefix="/api")
     return app
 
 

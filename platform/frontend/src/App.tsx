@@ -23,6 +23,8 @@ const Reports = lazy(() => import("./pages/Reports"));
 const Endpoints = lazy(() => import("./pages/Endpoints"));
 const Overview = lazy(() => import("./pages/Overview"));
 const Agents = lazy(() => import("./pages/Agents"));
+const Capacity = lazy(() => import("./pages/Capacity"));
+const Logs = lazy(() => import("./pages/Logs"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -54,6 +56,8 @@ export default function App() {
         <Route path="/servers" element={<Gate allow={canServers}><Servers /></Gate>} />
         <Route path="/servers/:table" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
         <Route path="/network/endpoints" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Endpoints /></Suspense></Gate>} />
+        <Route path="/capacity" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Capacity /></Suspense></Gate>} />
+        <Route path="/logs" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />
         <Route path="/dvr" element={<Gate allow={!!user?.permissions.dvr}><Dvr /></Gate>} />
         <Route path="/dvr/:hid" element={<Gate allow={!!user?.permissions.dvr}><DvrHospital /></Gate>} />

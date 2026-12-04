@@ -12,10 +12,18 @@ health of this computer. This notice explains what it does and does not do.
   GPU load, memory, temperature and power where available.
 - **Running programs:** the names, process IDs, status and CPU/memory use of
   the busiest processes, and the names and status of PM2 applications.
+- **Containers and services:** names and state of Docker containers and
+  system services (read-only).
+- **Warning and error log messages:** from the system log (journald or
+  syslog on Linux, the System and Application Event Logs on Windows), PM2
+  error logs, and any log files your administrator lists. Only entries at
+  warning level or worse are sent. Your administrator can turn this off
+  (`INFRAPULSE_LOGS=0`).
 
 ## What the agent never collects
 
-- The contents of your files, documents, emails or messages.
+- The contents of your files, documents, emails or messages (other than the
+  log messages described above).
 - Keystrokes, screenshots, camera, microphone or clipboard contents.
 - Passwords, browser history, cookies or website contents.
 - Command-line arguments, environment variables or other secrets of programs.

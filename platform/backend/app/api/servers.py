@@ -7,6 +7,8 @@ Servers API (M2), ported from the legacy blueprints/servers.py.
   GET  /api/servers/{t}/metric-history      bucketed trend (?metric=&hours= | &start=&end=; &format=csv)
   GET  /api/servers/{t}/uptime              online/offline timeline (?hours=)
   GET  /api/servers/{t}/gpu-history         per-GPU load history + stats (?minutes=)
+  GET  /api/servers/{t}/disk-forecast       disk-full prediction per partition
+  GET  /api/servers/disk-forecast           the same for every server you can see
   GET  /api/servers/{t}/alerts              alert log page (?offset=&limit=)
   POST /api/servers/{t}/toggle-alerts       mute / unmute alert emails (admin)
 
@@ -27,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user, require_admin
 from app.core.db import get_db
 from app.models.user import User
+from app.services import forecast as fc
 from app.services import metrics as m
 
 router = APIRouter(prefix="/servers", tags=["servers"])
@@ -117,6 +120,41 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
         s["hot"] = ((s["cpu"] or 0) >= thresholds["cpu"] or (s["ram"] or 0) >= thresholds["ram"]
                     or (s["disk"] or 0) >= thresholds["disk"])
     return {"servers": servers, "thresholds": thresholds}
+
+
+@router.get("/disk-forecast")
+def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(servers_user)):
+    allowed = allowed_tables(db, user)
+    cur = raw_cursor(db)
+    cur.execute("SELECT system_name, location, table_name, last_seen FROM machine_registry "
+                "ORDER BY system_name, location")
+    rows = [r for r in cur.fetchall() if m.TABLE_RE.match(r["table_name"] or "")
+            and (allowed is None or r["table_name"] in allowed)]
+    out = []
+    for r in rows:
+        cur.execute("SAVEPOINT fc")
+        try:
+            parts = fc.server_forecast(cur, r["table_name"])
+            cur.execute("RELEASE SAVEPOINT fc")
+        except Exception:                    # missing / broken machine table
+            cur.execute("ROLLBACK TO SAVEPOINT fc")
+            continue
+        status = m.effective_status(r["last_seen"])
+        for p in parts:
+            out.append({**p, "table_name": r["table_name"], "system_name": r["system_name"],
+                        "location": r["location"], "server_status": status})
+    order = {"full": 0, "growing": 1, "stable": 2, "learning": 3}
+    out.sort(key=lambda f: (order[f["status"]], f["days_to_full"] if f["days_to_full"] is not None else 1e9,
+                            f["system_name"] or "", f["mountpoint"]))
+    return {"partitions": out, "window_days": fc.FORECAST_DAYS}
+
+
+@router.get("/{table_name}/disk-forecast")
+def disk_forecast(table_name: str, db: Session = Depends(get_db), user: User = Depends(servers_user)):
+    check_access(db, user, table_name)
+    cur = raw_cursor(db)
+    _registry_row(cur, table_name)
+    return {"partitions": fc.server_forecast(cur, table_name, with_points=True), "window_days": fc.FORECAST_DAYS}
 
 
 @router.get("/{table_name}")

@@ -320,7 +320,11 @@ def purge(db: Session, now: datetime) -> int:
     except ValueError:
         days = 7
     res = db.execute(delete(EndpointCheckResult).where(EndpointCheckResult.ts < now - timedelta(days=days)))
-    return res.rowcount or 0
+    n = res.rowcount or 0
+    # Agent logs follow the same retention.
+    from app.models.log import LogEntry  # noqa: PLC0415
+    n += db.execute(delete(LogEntry).where(LogEntry.ts < now - timedelta(days=days))).rowcount or 0
+    return n
 
 
 def tick(session_factory, pool: ThreadPoolExecutor, state: dict) -> int:
@@ -332,7 +336,7 @@ def tick(session_factory, pool: ThreadPoolExecutor, state: dict) -> int:
             n = purge(db, now)
             state["purged"] = now
             if n:
-                log.info("Purged %s old check results", n)
+                log.info("Purged %s old check results and log entries", n)
         db.commit()
     return len(checks)
 

@@ -34,6 +34,7 @@ from app.models.incident import (
     NotificationChannel, NotificationLog, RULE_LABELS,
 )
 from app.services import app_settings as settings_store
+from app.services import forecast as fc
 from app.services import notify
 from app.services.metrics import as_json, effective_status, json_list, num as _num
 
@@ -43,6 +44,9 @@ ENGINE_INTERVAL = int(os.getenv("INCIDENT_ENGINE_INTERVAL", "30"))
 ENGINE_LOCK_ID = 74210402
 HYSTERESIS = 5.0          # a metric incident clears this many points below its threshold
 STALE_AFTER = timedelta(minutes=5)
+FORECAST_EVERY = 600      # seconds between disk forecasts per server (they read days of data)
+FORECAST_MIN_R2 = 0.5     # only alert on a reasonably straight trend
+_forecast_cache: dict[str, tuple[float, list]] = {}
 _SKIP_MOUNTS = ("/snap/", "/proc", "/sys", "/dev", "/run")
 
 
@@ -298,7 +302,7 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
-                       ("check", _collect_checks)):
+                       ("check", _collect_checks), ("logs", _collect_logs)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -336,7 +340,8 @@ def _collect_servers(cur, rules, open_keys):
                             active=m["status"] == "offline", **base)
 
         prefix = f"server:{t}:"
-        metric_rules = [r for r in ("server_cpu", "server_ram", "server_disk", "server_temp") if r in rules]
+        metric_rules = [r for r in ("server_cpu", "server_ram", "server_disk", "server_temp", "disk_forecast")
+                        if r in rules]
         row = None
         if m["status"] == "online" and metric_rules and t.startswith("machine_"):
             cur.execute("SAVEPOINT srv")
@@ -380,6 +385,57 @@ def _collect_servers(cur, rules, open_keys):
                 yield Condition(key=key, rule="server_disk", title=f"Disk {mount} filling up on {name}", value=v,
                                 detail=f"{mount} is {v}% full" + (f" ({free} GB free)" if free is not None else "")
                                 + f". Limit {r.threshold:g}%.", active=_metric(r, key, open_keys, v), **base)
+
+        if "disk_forecast" in rules and (t, "disk") not in disabled:
+            yield from _forecast_conditions(cur, t, name, rules["disk_forecast"], open_keys, base)
+
+
+def _forecast_conditions(cur, t, name, rule, open_keys, base):
+    """Disk predicted to be full within rule.threshold days (cached per server)."""
+    prefix = f"server:{t}:diskfc:"
+    now = time.time()
+    cached = _forecast_cache.get(t)
+    if cached is None or now - cached[0] >= FORECAST_EVERY:
+        cur.execute("SAVEPOINT fc")
+        try:
+            parts = fc.server_forecast(cur, t, now=now)
+            cur.execute("RELEASE SAVEPOINT fc")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT fc")
+            parts = None
+        cached = _forecast_cache[t] = (now, parts)
+    parts = cached[1]
+    if parts is None:                                   # couldn't compute: leave open ones as they are
+        for k in open_keys:
+            if k.startswith(prefix):
+                yield Condition(key=k, rule="", source="server", title="", active=None, server_table=t)
+        return
+    limit = rule.threshold or 7
+    for p in parts:
+        mount = p["mountpoint"]
+        key = prefix + mount
+        days = p["days_to_full"]
+        if p["status"] == "learning":
+            active = None
+        elif days is None:
+            active = False
+        elif key in open_keys:                          # hysteresis: clear only well past the limit
+            active = days <= limit * 1.5
+        else:
+            active = days <= limit and (p["r2"] or 0) >= FORECAST_MIN_R2
+        when = "now" if days == 0 else f"in about {_days_text(days)}" if days is not None else ""
+        detail = (f"{mount} on {name} is {p['percent']}% full ({p['free_gb']} GB free) and growing "
+                  f"{p['growth_gb_per_day'] or 0:g} GB/day; at this rate it will be full {when}"
+                  + (f" ({datetime.fromisoformat(p['full_at']).astimezone():%d %b %Y %H:%M})" if p["full_at"] else "")
+                  + f". Alert when under {limit:g} days.")
+        yield Condition(key=key, rule="disk_forecast", title=f"Disk {mount} predicted full on {name}",
+                        detail=detail, active=active, value=days, **base)
+
+
+def _days_text(days: float) -> str:
+    if days < 1:
+        return f"{max(1, round(days * 24))} h"
+    return f"{days:.0f} day" + ("" if round(days) == 1 else "s")
 
 
 def _collect_dvr(cur, rules, open_keys):
@@ -458,6 +514,40 @@ def _collect_checks(cur, rules, open_keys):
             yield Condition(key=f"check:{c['id']}:cert", rule="cert_expiring", title=f"Certificate expiring: {c['name']}",
                             detail=f"The certificate for {label} {when} ({exp:%d %b %Y})." if exp else label,
                             active=active, value=round(days, 1) if days is not None else None, **base)
+
+
+LOG_WINDOW_MINUTES = 5
+_ERROR_LEVELS = ("emergency", "alert", "critical", "error")
+
+
+def _collect_logs(cur, rules, open_keys):
+    """Error burst: at least `threshold` error-or-worse log entries from one server in 5 minutes."""
+    if "log_errors" not in rules:
+        return
+    limit = rules["log_errors"].threshold or 50
+    cur.execute("SELECT table_name, system_name, location, alerts_enabled FROM machine_registry")
+    machines = {r["table_name"]: r for r in cur.fetchall()}
+    cur.execute("""SELECT server_table, COUNT(*) AS n, MAX(app) AS app FROM log_entries
+                   WHERE ts > NOW() - make_interval(mins => %s) AND level = ANY(%s)
+                   GROUP BY server_table""", (LOG_WINDOW_MINUTES, list(_ERROR_LEVELS)))
+    counts = {r["server_table"]: r for r in cur.fetchall()}
+    cur.execute("""SELECT DISTINCT ON (server_table) server_table, app, message FROM log_entries
+                   WHERE ts > NOW() - make_interval(mins => %s) AND level = ANY(%s)
+                   ORDER BY server_table, ts DESC""", (LOG_WINDOW_MINUTES, list(_ERROR_LEVELS)))
+    latest = {r["server_table"]: r for r in cur.fetchall()}
+    for t, m in machines.items():
+        key = f"server:{t}:logerrors"
+        n = int(counts[t]["n"]) if t in counts else 0
+        if n == 0 and key not in open_keys:
+            continue
+        name = f"{m['system_name']} ({m['location']})"
+        active = n >= (limit / 2 if key in open_keys else limit)
+        last = latest.get(t)
+        sample = f" Latest: {(last['app'] + ': ') if last and last['app'] else ''}{str(last['message'])[:300]}" if last else ""
+        yield Condition(key=key, rule="log_errors", source="server", server_table=t, muted=not m["alerts_enabled"],
+                        title=f"Error burst in logs on {name}", value=float(n),
+                        detail=f"{n} error log entries in the last {LOG_WINDOW_MINUTES} minutes (limit {limit:g}).{sample}",
+                        active=active)
 
 
 # ═══════════════════════ runner ═══════════════════════

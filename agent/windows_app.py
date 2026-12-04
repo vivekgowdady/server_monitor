@@ -241,6 +241,10 @@ class Sender(threading.Thread):
                 if r.status_code != 200:
                     raise RuntimeError(self._explain(r))
                 self.state.update(sent=self.state["sent"] + 1, last_ok=time.time(), last_error=None)
+                try:
+                    core.send_logs(self.state["table"], headers, core.API_URL)   # Event Log warnings / errors
+                except Exception as e:
+                    log.debug("logs: %s", e)
             except Exception as e:  # network down, server restarting, bad key… keep trying
                 msg = self._plain(e, core.API_URL)
                 if msg != self.state["last_error"]:

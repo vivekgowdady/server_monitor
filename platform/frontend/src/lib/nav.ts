@@ -74,7 +74,8 @@ export const NAV: NavGroup[] = [
   {
     label: "Insights",
     items: [
-      { label: "Logs", path: "/logs", milestone: "Later", icon: "dot" },
+      { label: "Disk forecast", path: "/capacity", milestone: "live", icon: "dot", visible: servers, hint: "When each disk will be full" },
+      { label: "Logs", path: "/logs", milestone: "live", icon: "dot", visible: servers, hint: "Warnings and errors from every server" },
       { label: "Security", path: "/security", milestone: "Later", icon: "dot", visible: admin },
       { label: "Backups", path: "/backups", milestone: "Later", icon: "dot" },
       { label: "Analytics", path: "/analytics", milestone: "Later", icon: "dot" },

@@ -9,6 +9,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
+import { DiskForecastCard } from "../components/DiskForecast";
+import { RecentLogsCard } from "../components/RecentLogs";
 import EChart, { paint, token } from "../components/EChart";
 import { api, ApiError } from "../lib/api";
 import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
@@ -988,6 +990,8 @@ export default function ServerDetail() {
         <CoresCard table={table} cores={cores} thr={thr} global={global} />
       </div>
 
+      <DiskForecastCard table={table} />
+
       {/* System overview / Recent alerts / Process status */}
       <div className="dash-grid-3">
         <div className="dash-card">
@@ -1046,6 +1050,7 @@ export default function ServerDetail() {
       <SystemDetails sys={live?.system ?? null} cores={live?.cpu_per_core.length ?? 0} ramUsed={live?.ram_used_gb ?? null} />
       <DockerCard docker={live?.docker ?? null} at={live?.apps_at ?? null} />
       <ServicesCard svc={live?.services ?? null} at={live?.apps_at ?? null} />
+      <RecentLogsCard table={table} />
 
       <Pm2Card pm2={live?.pm2 ?? []} />
       <GpuSection table={table} gpus={live?.gpus ?? []} />

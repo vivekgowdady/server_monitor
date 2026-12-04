@@ -45,6 +45,12 @@ try:
 except ImportError:
     appmon = None
 APPS_INTERVAL = int(_setting("APPS_INTERVAL", "60"))  # seconds between Docker / services snapshots
+try:
+    import logmon                                     # journald / log files / Event Log (read-only)
+except ImportError:
+    logmon = None
+LOGS_INTERVAL = int(_setting("LOGS_INTERVAL", "30"))  # seconds between log batches
+_logs_unsupported = {"warned": False}
 
 try:
     import hwinfo
@@ -783,6 +789,37 @@ def collect_metrics():
         "status": "online"
     }
 
+def send_logs(table_name, headers=None, api_url=None):
+    """Send new warning/error log entries (logmon.py). Returns how many were sent."""
+    col = logmon.collector() if logmon else None
+    if col is None or not logmon.due(LOGS_INTERVAL):
+        return 0
+    try:
+        col.set_pm2_homes([h["home"] for h in _pm2_homes()])
+    except Exception:            # no PM2 / not Linux
+        pass
+    batch = col.collect()
+    if not batch:
+        return 0
+    try:
+        r = requests.post(f"{api_url or API_URL}/logs", json={"table_name": table_name, "entries": batch},
+                          headers=headers or auth_headers(), timeout=10)
+    except requests.RequestException as e:
+        log.warning(f"Log send error: {e}")             # kept and retried next time
+        return 0
+    if r.status_code == 200:
+        col.sent(len(batch))
+        return len(batch)
+    if r.status_code in (404, 405) and "Unknown machine" not in r.text:
+        col.sent(len(batch))                            # older server without /logs: drop, don't pile up
+        if not _logs_unsupported["warned"]:
+            _logs_unsupported["warned"] = True
+            log.warning("The server does not accept logs yet (update it); log collection is idle.")
+        return 0
+    log.warning(f"Log send failed: {r.status_code} {r.text[:200]}")
+    return 0
+
+
 def register():
     for attempt in range(1, 61):
         try:
@@ -822,6 +859,7 @@ def startup_banner():
     log.info(f"  Server   : {API_URL}")
     log.info(f"  Hardware : {hwinfo.summary() if hwinfo else 'hwinfo.py missing'}")
     log.info(f"  PM2      : {', '.join(h['user'] for h in homes) or ('installed, no daemon running' if has_pm2 else 'No')} (read-only)")
+    log.info(f"  Logs     : {logmon.collector().describe() if logmon and logmon.collector() else 'off'}")
     log.info(f"  Run as   : {_AGENT_USER}")
     log.info("=======================================================")
 
@@ -857,6 +895,12 @@ def main():
                 log.error(f"Send failed: {resp.status_code}")
         except Exception as e:
             log.error(f"Send error: {e}")
+        try:
+            n = send_logs(table_name)
+            if n:
+                log.info(f"📝 {n} log entries sent")
+        except Exception as e:
+            log.error(f"Log error: {e}")
 
         time.sleep(INTERVAL)
 

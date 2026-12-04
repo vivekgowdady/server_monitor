@@ -15,6 +15,7 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/agent.py         the agent itself
   GET  /api/agent/hwinfo.py        its CPU temperature / GPU sensors module
   GET  /api/agent/appmon.py        its Docker / services module
+  GET  /api/agent/logmon.py        its log collection module
   GET  /api/agent/windows          InfraPulseAgent.exe, when built
   GET  /api/agent/privacy          the agent privacy policy (Markdown)
   GET  /api/agent/connect-info     the server address, so an installer given the
@@ -45,6 +46,7 @@ FILES = Path(__file__).resolve().parents[1] / "agent_files"
 AGENT_SOURCE = REPO_ROOT / "agent" / "agent.py"
 HWINFO_SOURCE = REPO_ROOT / "agent" / "hwinfo.py"
 APPMON_SOURCE = REPO_ROOT / "agent" / "appmon.py"
+LOGMON_SOURCE = REPO_ROOT / "agent" / "logmon.py"
 PRIVACY = REPO_ROOT / "agent" / "PRIVACY.md"
 WINDOWS_EXE = Path(__file__).resolve().parents[2] / "downloads" / "InfraPulseAgent.exe"
 INGEST_KEY = "agent_ingest_url"
@@ -156,6 +158,11 @@ def hwinfo_source():
 @router.get("/agent/appmon.py", response_class=PlainTextResponse)
 def appmon_source():
     return PlainTextResponse(APPMON_SOURCE.read_text(encoding="utf-8").replace("\r\n", "\n"), media_type="text/x-python")
+
+
+@router.get("/agent/logmon.py", response_class=PlainTextResponse)
+def logmon_source():
+    return PlainTextResponse(LOGMON_SOURCE.read_text(encoding="utf-8").replace("\r\n", "\n"), media_type="text/x-python")
 
 
 @router.get("/agent/privacy", response_class=PlainTextResponse)

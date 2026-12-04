@@ -426,6 +426,68 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
     return {"status": "ok"}
 
 
+# ── logs ─────────────────────────────────────────────────────────────────────
+# Warning / error entries from journald, log files, PM2 error logs and the
+# Windows Event Log (agent/logmon.py). Stored in log_entries, which the
+# platform's migration 0008 creates; purged with the data retention setting.
+LOG_LEVELS = {"emergency", "alert", "critical", "error", "warning", "notice", "info", "debug"}
+MAX_LOG_ENTRIES = 1000
+MAX_LOG_MESSAGE = 4000
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _clean_log_entries(entries) -> list[tuple]:
+    """Validate an agent's batch → rows (ts, source, app, level, message). Bad items are skipped."""
+    if not isinstance(entries, list):
+        raise HTTPException(400, "entries must be a list")
+    if len(entries) > MAX_LOG_ENTRIES:
+        raise HTTPException(413, f"At most {MAX_LOG_ENTRIES} log entries per request")
+    now = datetime.now(timezone.utc)
+    rows = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        level = str(e.get("level") or "").lower()
+        if level not in LOG_LEVELS:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(e.get("ts") or "").replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+        except ValueError:
+            ts = now
+        if abs((ts - now).total_seconds()) > 7 * 86400:      # wildly wrong clock: use arrival time
+            ts = now
+        msg = _CTRL_RE.sub("", str(e.get("message") or ""))[:MAX_LOG_MESSAGE]
+        if not msg.strip():
+            continue
+        rows.append((ts, _CTRL_RE.sub("", str(e.get("source") or ""))[:120],
+                     _CTRL_RE.sub("", str(e.get("app") or ""))[:120], level, msg))
+    return rows
+
+
+@app.post("/logs")
+async def logs(request: Request, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    await _check_auth(x_api_key, x_access_key)
+    data = await _read_json(request)
+    table_name = data.get("table_name")
+    if not table_name:
+        raise HTTPException(400, "table_name required")
+    await _ensure_known_table(table_name)
+    rows = _clean_log_entries(data.get("entries"))
+    if not rows:
+        return {"status": "ok", "stored": 0}
+    try:
+        async with pool.acquire() as conn:
+            await conn.executemany(
+                "INSERT INTO log_entries (ts, received_at, server_table, source, app, level, message) "
+                "VALUES ($1, NOW(), $2, $3, $4, $5, $6)",
+                [(ts, table_name, src, app_, lvl, msg) for ts, src, app_, lvl, msg in rows])
+    except asyncpg.UndefinedTableError:
+        raise HTTPException(503, "Log storage is not set up yet: run the platform migrations (alembic upgrade head).")
+    return {"status": "ok", "stored": len(rows)}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host=os.getenv("API_HOST", "0.0.0.0"), port=int(os.getenv("API_PORT", "8000")))

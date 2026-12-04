@@ -167,7 +167,7 @@ export default function Agents() {
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Agent privacy policy</div>
               <div className="panel-sub">Shown by both installers, which ask the person installing to accept it.</div></div>
-              <a className="btn btn-ghost btn-sm" href="/api/agent/privacy" target="_blank" rel="noreferrer">Open</a></div>
+              <a className="btn btn-ghost btn-sm" href="/privacy#agent" target="_blank" rel="noreferrer">Open</a></div>
             <div className="privacy-box">{privacy ? <MiniMarkdown text={privacy} /> : <p className="text-muted">Loading…</p>}</div>
           </div>
           <div className="panel">

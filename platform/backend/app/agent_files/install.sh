@@ -107,10 +107,10 @@ has_tty() { [ -r /dev/tty ] && [ -w /dev/tty ] && (: </dev/tty) 2>/dev/null; }
 
 # ── 0. Privacy policy and keys ───────────────────────────────────────────────
 if [ "$ACCEPT" != 1 ]; then
-  has_tty || die "Add --accept-privacy to accept the agent privacy policy ($URL/api/agent/privacy)."
+  has_tty || die "Add --accept-privacy to accept the agent privacy policy ($URL/privacy)."
   printf '\n' >/dev/tty
   curl -fsSL --max-time 30 "$URL/api/agent/privacy" >/dev/tty 2>/dev/null \
-    || printf 'Privacy policy: %s/api/agent/privacy\n' "$URL" >/dev/tty
+    || printf 'Privacy policy: %s/privacy\n' "$URL" >/dev/tty
   printf '\nDo you accept this privacy policy and want to install the agent? [y/N] ' >/dev/tty
   read -r answer </dev/tty || answer=""
   case "$answer" in y|Y|yes|YES|Yes) ;; *) die "Not installed: the privacy policy was not accepted." ;; esac

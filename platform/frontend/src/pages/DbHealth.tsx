@@ -1,35 +1,93 @@
-/** DB Monitor → Database health: PostgreSQL / MySQL internals, read with a read-only account. */
+/** DB Monitor → Database health: PostgreSQL, MySQL, MariaDB, MongoDB and Redis internals and graphs, read with a read-only account. */
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import Chart, { type Series } from "../components/Chart";
+import { type Series } from "../components/Chart";
+import CloudMetrics, { COLORS, GraphCard, fmtBytes, fmtNum, type Unit } from "../components/CloudMetrics";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDuration } from "../lib/format";
 
-type Target = { id: number; name: string; engine: "postgresql" | "mysql"; group_name: string; status: "ok" | "down" | "unknown" | "paused";
+type Engine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis";
+type Target = { id: number; name: string; engine: Engine; group_name: string; status: "ok" | "down" | "unknown" | "paused";
   enabled: boolean; alerts_enabled: boolean; interval_secs: number; last_check_at: string | null; last_ok_at: string | null; last_error: string;
   version: string | null; connections: number | null; max_connections: number | null; conn_pct: number | null; rate: number | null;
   rate_label: string | null; cache_hit: number | null; role: string | null; replication_lag: number | null; blocked: number;
-  long_running: number; longest_secs: number; size_bytes: number | null;
-  host?: string; port?: number; dbname?: string; username?: string; ssl?: string; collect_queries?: boolean };
+  long_running: number; longest_secs: number; size_bytes: number | null; server_table: string | null;
+  cpu: number | null; reads: number | null; writes: number | null; mem_bytes: number | null; avg_ms: number | null;
+  host?: string; port?: number; dbname?: string; username?: string; ssl?: string; collect_queries?: boolean;
+  options?: { auth_source?: string; srv?: boolean; db?: number } };
 type Proc = { pid: number; user: string | null; db?: string | null; client?: string | null; state?: string | null; seconds: number;
   wait: string | null; query: string | null; blocked_by?: number[] };
 type Stmt = { calls: number; mean_ms: number; total_ms: number; rows: number; query: string | null };
 type Snapshot = { uptime_secs?: number; connections?: { total: number; max: number; active: number | null; idle: number | null; idle_in_tx: number | null };
-  long_running?: Proc[]; blocked?: Proc[]; slow_statements?: Stmt[] | null; slow_statements_note?: string; databases?: { name: string; size_bytes: number }[];
-  replication?: { role: string; lag_secs: number | null; replicas?: { client: string; name: string; state: string; lag_secs: number | null }[];
-    io_running?: string; sql_running?: string; error?: string }; xid_age?: number | null; deadlocks_new?: number | null };
-type Sample = { ts: string; up: boolean; connections: number | null; max_connections: number | null; tps: number | null; cache_hit: number | null;
-  replication_lag: number | null; blocked: number | null };
-type Detail = Target & { snapshot: Snapshot; samples: Sample[] };
-type Form = { id?: number; name: string; engine: "postgresql" | "mysql"; host: string; port: number; dbname: string; username: string; password: string;
-  ssl: string; interval_secs: number; enabled: boolean; alerts_enabled: boolean; collect_queries: boolean; group_name: string };
+  long_running?: Proc[]; blocked?: Proc[]; slow_statements?: Stmt[] | null; slow_statements_note?: string;
+  databases?: { name: string; size_bytes: number | null; keys?: number }[];
+  replication?: { role: string; set?: string; lag_secs: number | null; replicas?: { client: string; name: string; state: string; lag_secs: number | null }[];
+    io_running?: string; sql_running?: string; error?: string }; xid_age?: number | null; deadlocks_new?: number | null;
+  persistence?: { rdb_status?: string; rdb_changes?: number; aof_enabled?: boolean; aof_status?: string | null } };
+type Sample = { ts: string; up: boolean; connections: number | null; max_connections: number | null; active: number | null; tps: number | null;
+  cache_hit: number | null; replication_lag: number | null; blocked: number | null; long_running: number | null; size_bytes: number | null;
+  m: Record<string, number | null> };
+type Detail = Target & { snapshot: Snapshot; samples: Sample[]; cloud: { id: number; name: string; region: string; type: string } | null };
+type Form = { id?: number; name: string; engine: Engine; host: string; port: number; dbname: string; username: string; password: string;
+  ssl: string; interval_secs: number; enabled: boolean; alerts_enabled: boolean; collect_queries: boolean; group_name: string;
+  server_table: string; auth_source: string; srv: boolean; redis_db: number };
+type Hist = { points: { t: number; avg: number | null }[] };
+
+export const ENGINES: Record<Engine, { label: string; port: number }> = {
+  postgresql: { label: "PostgreSQL", port: 5432 }, mysql: { label: "MySQL", port: 3306 }, mariadb: { label: "MariaDB", port: 3306 },
+  mongodb: { label: "MongoDB", port: 27017 }, redis: { label: "Redis", port: 6379 } };
+const SQL = (e: Engine) => e === "postgresql" || e === "mysql" || e === "mariadb";
+
+/** Graphs on a database's detail: each shows only when the engine reports those numbers. */
+type G = { key: string; title: string | ((e: Engine, d: Detail) => string); unit: Unit; sub?: (e: Engine) => string | undefined; max?: number;
+  series: [string, string | ((e: Engine) => string), boolean?][] };
+const GRAPHS: G[] = [
+  { key: "conn", title: "Connections", unit: "count", series: [["connections", "Connected"], ["active", "Active"], ["max_connections", "Limit", true]] },
+  { key: "ops", title: (_e, d) => `Throughput (${d.rate_label ?? "operations/s"})`, unit: "ops/s", series: [["ops", (e) => (e === "redis" ? "Commands" : SQL(e) ? "Queries" : "Operations")]] },
+  { key: "rw", title: (e) => (e === "redis" ? "Key reads / writes" : e === "mongodb" ? "Read / write operations" : "Rows read / written"), unit: "ops/s",
+    series: [["reads", "Reads"], ["writes", "Writes"]] },
+  { key: "cpu", title: "CPU (database process)", unit: "%", sub: () => "% of one core", series: [["cpu", "CPU"]] },
+  { key: "lat", title: "Query latency", unit: "ms", sub: (e) => (e === "redis" ? "average per command" : e === "mongodb" ? undefined : "average per statement"),
+    series: [["avg_ms", "Average"], ["read_ms", "Reads"], ["write_ms", "Writes"]] },
+  { key: "cache", title: "Cache hit ratio", unit: "%", max: 100, sub: (e) => (e === "postgresql" ? "shared buffers" : e === "redis" ? "key lookups found" : e === "mongodb" ? "WiredTiger cache" : "InnoDB buffer pool"),
+    series: [["cache_hit", "Hit ratio"]] },
+  { key: "mem", title: "Memory", unit: "bytes", series: [["mem_bytes", (e) => (e === "mongodb" ? "Resident" : e === "redis" ? "Used" : "Buffer pool data")], ["mem_max", "Limit", true],
+    ["cache_bytes", "WiredTiger cache"], ["cache_max", "Cache size", true]] },
+  { key: "disk", title: "Disk reads / writes", unit: "ops/s", sub: (e) => (e === "postgresql" ? "blocks read from disk" : undefined), series: [["disk_reads", "Reads"], ["disk_writes", "Writes"]] },
+  { key: "net", title: "Network", unit: "bytes/s", series: [["net_in", "In"], ["net_out", "Out"]] },
+  { key: "locks", title: "Locks and waits", unit: "count", series: [["blocked", "Blocked sessions"], ["long_running", "Long-running"], ["lock_waits", "Row lock waits /s"],
+    ["deadlocks", "Deadlocks /s"], ["queue", "Queued operations"], ["blocked_clients", "Blocked clients"]] },
+  { key: "lag", title: "Replication lag", unit: "s", series: [["replication_lag", "Lag"]] },
+  { key: "size", title: (e) => (e === "redis" ? "Memory used by data" : "Data size"), unit: "bytes", series: [["size_bytes", "Size"]] },
+  { key: "keys", title: "Keys", unit: "count", series: [["keys", "Keys"]] },
+  { key: "churn", title: "Evicted / expired keys", unit: "ops/s", series: [["evicted", "Evicted"], ["expired", "Expired"]] },
+  { key: "wal", title: "WAL and temp files", unit: "bytes/s", series: [["wal", "WAL written"], ["temp", "Temp files"]] },
+  { key: "err", title: "Rollbacks and errors", unit: "ops/s", series: [["rollbacks", "Rollbacks"], ["failed_conns", "Failed connections"], ["slow", "Slow queries"],
+    ["tmp_disk", "On-disk temp tables"]] },
+];
+const LEGACY: Record<string, keyof Sample> = { connections: "connections", max_connections: "max_connections", active: "active", blocked: "blocked",
+  long_running: "long_running", cache_hit: "cache_hit", replication_lag: "replication_lag", size_bytes: "size_bytes", ops: "tps" };
+const valueOf = (p: Sample, k: string): number | null => {
+  if (!p.up) return null;
+  const v = p.m?.[k];
+  if (v != null) return v;
+  const l = LEGACY[k];
+  return l ? ((p[l] as number | null) ?? null) : null;
+};
 
 const bytes = (v: number | null | undefined) => (v == null ? "—" : v >= 1e12 ? `${(v / 1e12).toFixed(2)} TB` : v >= 1e9 ? `${(v / 1e9).toFixed(2)} GB`
   : v >= 1e6 ? `${(v / 1e6).toFixed(1)} MB` : `${Math.round(v / 1e3)} KB`);
 const secs = (v: number | null | undefined) => (v == null ? "—" : v < 60 ? `${Math.round(v)} s` : fmtDuration(v));
 const BADGE: Record<Target["status"], string> = { ok: "badge-online", down: "badge-offline", unknown: "badge-info", paused: "badge-info" };
 const EMPTY: Form = { name: "", engine: "postgresql", host: "", port: 5432, dbname: "", username: "", password: "", ssl: "prefer",
-  interval_secs: 60, enabled: true, alerts_enabled: true, collect_queries: false, group_name: "" };
+  interval_secs: 60, enabled: true, alerts_enabled: true, collect_queries: false, group_name: "", server_table: "", auth_source: "admin", srv: false, redis_db: 0 };
+const HINT: Record<Engine, ReactNode> = {
+  postgresql: <>Create the account with <code>CREATE ROLE monitor LOGIN PASSWORD '…'; GRANT pg_monitor TO monitor;</code> For statement latency, enable <code>pg_stat_statements</code>. InfraPulse connects read-only.</>,
+  mysql: <>Create the account with <code>CREATE USER monitor IDENTIFIED BY '…'; GRANT PROCESS, REPLICATION CLIENT ON *.* TO monitor; GRANT SELECT ON performance_schema.* TO monitor; GRANT SELECT ON sys.* TO monitor;</code></>,
+  mariadb: <>Create the account with <code>CREATE USER monitor IDENTIFIED BY '…'; GRANT PROCESS, REPLICATION CLIENT, SLAVE MONITOR ON *.* TO monitor; GRANT SELECT ON performance_schema.* TO monitor;</code></>,
+  mongodb: <>Create the account with <code>{'db.getSiblingDB("admin").createUser({ user: "monitor", pwd: "…", roles: [{ role: "clusterMonitor", db: "admin" }] })'}</code> For Atlas, use the cluster host name and tick “DNS seed list”.</>,
+  redis: <>Use an ACL user that can only read stats: <code>ACL SETUSER monitor on {">…"} -@all +ping +info +slowlog|get +config|get +client|setname</code> (or leave the user blank and give the password of a server without ACLs).</>,
+};
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
@@ -46,14 +104,16 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "success" | "danger" | "warning"; text: string } | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
-  const body = () => ({ ...f, port: Number(f.port), interval_secs: Number(f.interval_secs) });
+  const body = () => ({ ...f, port: Number(f.port), interval_secs: Number(f.interval_secs), redis_db: Number(f.redis_db), server_table: f.server_table || null });
+  const [servers, setServers] = useState<{ table_name: string; system_name: string; location: string }[]>([]);
+  useEffect(() => { api<{ servers: { table_name: string; system_name: string; location: string }[] }>("/servers").then((x) => setServers(x.servers)).catch(() => undefined); }, []);
 
   async function test() {
     setBusy(true); setMsg(null);
     try {
       const r = await api<{ ok: boolean; error?: string; version?: string; role?: string; connections?: number; notes?: string[] }>(
         "/db-health/test", { method: "POST", body: { ...body(), id: f.id } });
-      setMsg(r.ok ? { kind: r.notes?.length ? "warning" : "success", text: `Connected: ${r.version} · ${r.role} · ${r.connections} connections.${r.notes?.length ? " " + r.notes.join(" ") : ""}` }
+      setMsg(r.ok ? { kind: r.notes?.length ? "warning" : "success", text: `Connected: ${ENGINES[f.engine].label} ${r.version} · ${r.role} · ${r.connections} connections.${r.notes?.length ? " " + r.notes.join(" ") : ""}` }
         : { kind: "danger", text: r.error ?? "Could not connect" });
     } catch (e) { setMsg({ kind: "danger", text: e instanceof Error ? e.message : "Could not connect" }); } finally { setBusy(false); }
   }
@@ -70,20 +130,22 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
         <div className="grid-2">
           <div className="form-group"><label htmlFor="d-name">Name</label><input id="d-name" required value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="orders-primary" /></div>
           <div className="form-group"><label htmlFor="d-eng">Type</label>
-            <select id="d-eng" value={f.engine} onChange={(e) => { const en = e.target.value as Form["engine"]; setF((x) => ({ ...x, engine: en, port: en === "mysql" ? 3306 : 5432 })); }}>
-              <option value="postgresql">PostgreSQL</option><option value="mysql">MySQL / MariaDB</option></select></div>
+            <select id="d-eng" value={f.engine} onChange={(e) => { const en = e.target.value as Engine; setF((x) => ({ ...x, engine: en, port: ENGINES[en].port })); }}>
+              {(Object.keys(ENGINES) as Engine[]).map((k) => <option key={k} value={k}>{ENGINES[k].label}</option>)}</select></div>
         </div>
         <div className="grid-2">
           <div className="form-group"><label htmlFor="d-host">Host</label><input id="d-host" required value={f.host} onChange={(e) => set("host", e.target.value)} placeholder="10.0.0.5" /></div>
           <div className="form-group"><label htmlFor="d-port">Port</label><input id="d-port" type="number" required min={1} max={65535} value={f.port} onChange={(e) => set("port", Number(e.target.value))} /></div>
         </div>
         <div className="grid-2">
-          <div className="form-group"><label htmlFor="d-user">Read-only user</label><input id="d-user" required value={f.username} onChange={(e) => set("username", e.target.value)} autoComplete="off" /></div>
-          <div className="form-group"><label htmlFor="d-pw">Password</label><input id="d-pw" type="password" autoComplete="new-password" value={f.password}
-            onChange={(e) => set("password", e.target.value)} placeholder={f.id ? "•••••••• (saved, leave blank to keep)" : ""} required={!f.id} /></div>
+          <div className="form-group"><label htmlFor="d-user">Read-only user {!SQL(f.engine) && "(optional)"}</label><input id="d-user" required={SQL(f.engine)} value={f.username} onChange={(e) => set("username", e.target.value)} autoComplete="off" /></div>
+          <div className="form-group"><label htmlFor="d-pw">Password {!SQL(f.engine) && !f.id && "(optional)"}</label><input id="d-pw" type="password" autoComplete="new-password" value={f.password}
+            onChange={(e) => set("password", e.target.value)} placeholder={f.id ? "•••••••• (saved, leave blank to keep)" : ""} required={!f.id && SQL(f.engine)} /></div>
         </div>
         <div className="grid-2">
-          <div className="form-group"><label htmlFor="d-db">Database {f.engine === "mysql" && "(optional)"}</label><input id="d-db" value={f.dbname} onChange={(e) => set("dbname", e.target.value)} placeholder={f.engine === "postgresql" ? "postgres" : ""} /></div>
+          {SQL(f.engine) && <div className="form-group"><label htmlFor="d-db">Database {f.engine !== "postgresql" && "(optional)"}</label><input id="d-db" value={f.dbname} onChange={(e) => set("dbname", e.target.value)} placeholder={f.engine === "postgresql" ? "postgres" : ""} /></div>}
+          {f.engine === "mongodb" && <div className="form-group"><label htmlFor="d-auth">Authentication database</label><input id="d-auth" value={f.auth_source} onChange={(e) => set("auth_source", e.target.value)} placeholder="admin" /></div>}
+          {f.engine === "redis" && <div className="form-group"><label htmlFor="d-rdb">Database number</label><input id="d-rdb" type="number" min={0} max={255} value={f.redis_db} onChange={(e) => set("redis_db", Number(e.target.value))} /></div>}
           <div className="form-group"><label htmlFor="d-ssl">Encryption</label>
             <select id="d-ssl" value={f.ssl} onChange={(e) => set("ssl", e.target.value)}>
               <option value="prefer">Use TLS if available</option><option value="require">Require TLS</option>
@@ -93,13 +155,17 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
           <div className="form-group"><label htmlFor="d-grp">Group (optional)</label><input id="d-grp" value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="City Hospital" /></div>
           <div className="form-group"><label htmlFor="d-int">Check every (seconds)</label><input id="d-int" type="number" min={15} max={3600} value={f.interval_secs} onChange={(e) => set("interval_secs", Number(e.target.value))} /></div>
         </div>
+        <div className="form-group"><label htmlFor="d-srv">Runs on server (optional)</label>
+          <select id="d-srv" value={f.server_table} onChange={(e) => set("server_table", e.target.value)}>
+            <option value="">— Not one of my servers / managed cloud database —</option>
+            {servers.map((x) => <option key={x.table_name} value={x.table_name}>{x.system_name} ({x.location})</option>)}</select>
+          <div className="field-hint">Adds that server's CPU and memory graphs next to the database's. AWS RDS hosts are linked to their CloudWatch graphs automatically.</div></div>
         {([["enabled", "Check this database"], ["alerts_enabled", "Open incidents (unreachable, connections, replication lag, blocked or long queries)"],
-          ["collect_queries", "Show query text (literals are replaced by ?, so values aren't stored)"]] as const).map(([k, l]) => (
+          ["collect_queries", "Show query text (literals are replaced by ?, so values aren't stored)"],
+          ...(f.engine === "mongodb" ? [["srv", "DNS seed list (mongodb+srv://, e.g. MongoDB Atlas)"]] as const : [])] as const).map(([k, l]) => (
           <label key={k} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
             <span className="toggle"><input type="checkbox" checked={f[k]} onChange={(e) => set(k, e.target.checked)} /><span className="toggle-slider" /></span>{l}</label>))}
-        <p className="field-hint">{f.engine === "postgresql"
-          ? <>Create the account with <code>CREATE ROLE monitor LOGIN PASSWORD '…'; GRANT pg_monitor TO monitor;</code> InfraPulse connects read-only.</>
-          : <>Create the account with <code>CREATE USER monitor IDENTIFIED BY '…'; GRANT PROCESS, REPLICATION CLIENT ON *.* TO monitor; GRANT SELECT ON performance_schema.* TO monitor; GRANT SELECT ON sys.* TO monitor;</code></>}</p>
+        <p className="field-hint">{HINT[f.engine]}</p>
         {msg && <div className={`flash ${msg.kind}`} style={{ marginBottom: 12 }}>{msg.text}</div>}
         <div className="modal-footer">
           <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
@@ -125,6 +191,22 @@ function ProcTable({ rows, blocked }: { rows: Proc[]; blocked?: boolean }) {
   );
 }
 
+function HostGraphs({ table, hours }: { table: string; hours: number }) {
+  const [h, setH] = useState<{ cpu: Hist; ram: Hist } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => Promise.all([api<Hist>(`/servers/${table}/metric-history?metric=cpu&hours=${hours}`), api<Hist>(`/servers/${table}/metric-history?metric=ram&hours=${hours}`)])
+      .then(([cpu, ram]) => { if (alive) setH({ cpu, ram }); }).catch(() => undefined);
+    load();
+    const t = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(t); };
+  }, [table, hours]);
+  if (!h) return null;
+  const pts = (x: Hist) => x.points.map((p) => [p.t * 1000, p.avg] as [number, number | null]);
+  return <GraphCard title="Host CPU and memory" sub="the server it runs on" unit="%" max={100}
+                    series={[{ name: "CPU", data: pts(h.cpu), color: "g:ocean" }, { name: "Memory", data: pts(h.ram), color: "g:violet" }]} />;
+}
+
 function DetailPanel({ id, hours }: { id: number; hours: number }) {
   const [d, setD] = useState<Detail | null>(null);
   useEffect(() => {
@@ -133,52 +215,71 @@ function DetailPanel({ id, hours }: { id: number; hours: number }) {
     const t = setInterval(load, 30000);
     return () => clearInterval(t);
   }, [id, hours]);
-  const charts = useMemo(() => {
-    const pts = d?.samples ?? [];
-    const s = (k: keyof Sample) => pts.map((p) => [Date.parse(p.ts), p.up ? (p[k] as number | null) : null] as [number, number | null]);
-    return { conn: [{ name: "Connections", data: s("connections"), color: "g:ocean", area: true },
-                    { name: "Limit", data: s("max_connections"), color: "--red", dashed: true }] as Series[],
-             rate: [{ name: d?.rate_label ?? "rate", data: s("tps"), color: "g:violet", area: true }] as Series[],
-             lag: [{ name: "Replication lag", data: s("replication_lag"), color: "g:sunset", area: true }] as Series[] };
+  const graphs = useMemo(() => {
+    if (!d || d.samples.length < 2) return [];
+    const ts = d.samples.map((p) => Date.parse(p.ts));
+    return GRAPHS.flatMap((g) => {
+      const series: Series[] = g.series.flatMap(([k, name, dashed], i) => {
+        const data = d.samples.map((p, j) => [ts[j], valueOf(p, k)] as [number, number | null]);
+        if (!data.some(([, v]) => v != null)) return [];
+        return [{ name: typeof name === "function" ? name(d.engine) : name, data, color: dashed ? "--red" : COLORS[i % COLORS.length], dashed, area: g.series.length === 1 }];
+      });
+      if (!series.some((x) => !x.dashed)) return [];
+      return [{ key: g.key, title: typeof g.title === "function" ? g.title(d.engine, d) : g.title, unit: g.unit, max: g.max, sub: g.sub?.(d.engine), series }];
+    });
   }, [d]);
   if (!d) return <div className="text-muted" style={{ padding: 12 }}>Loading…</div>;
   const sn = d.snapshot || {};
   const rep = sn.replication;
+  const per = sn.persistence;
   return (
     <div style={{ display: "grid", gap: 14, padding: "8px 4px" }}>
       {d.status === "down" && <div className="flash danger">Can't connect: {d.last_error}</div>}
-      <div className="grid-2">
-        <div><b style={{ fontSize: 13 }}>Connections</b>{d.samples.length > 1 ? <Chart height={170} series={charts.conn} valueFormat={(v) => `${Math.round(v)}`} />
-          : <div className="text-muted" style={{ fontSize: 12 }}>Trends appear after a few checks.</div>}</div>
-        <div><b style={{ fontSize: 13 }}>{d.rate_label ?? "Throughput"}</b>{d.samples.length > 1 && <Chart height={170} series={charts.rate} legend={false} valueFormat={(v) => v.toFixed(1)} />}</div>
-      </div>
-      <div className="info-list" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8 }}>
-        <div className="info-item"><div><b>{sn.connections ? `${sn.connections.active ?? "—"} active` : "—"}</b>
-          <span>{sn.connections?.idle != null ? `${sn.connections.idle} idle · ${sn.connections.idle_in_tx} idle in transaction` : "running threads"}</span></div></div>
+      <div className="info-list" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(190px, 100%), 1fr))", gap: 8 }}>
+        <div className="info-item"><div><b>{sn.connections ? `${sn.connections.total} / ${sn.connections.max ?? "—"}` : "—"}</b>
+          <span>{sn.connections?.idle != null ? `${sn.connections.active} active · ${sn.connections.idle} idle · ${sn.connections.idle_in_tx} idle in transaction`
+            : sn.connections?.active != null ? `${sn.connections.active} active` : "connections"}</span></div></div>
         <div className="info-item"><div><b>{secs(sn.uptime_secs)}</b><span>up since last restart</span></div></div>
-        <div className="info-item"><div><b>{rep?.role ?? "—"}</b><span>{rep?.role === "replica" ? `lag ${secs(rep.lag_secs)}${rep.io_running ? ` · IO ${rep.io_running} · SQL ${rep.sql_running}` : ""}`
-          : `${rep?.replicas?.length ?? 0} replica(s) attached`}</span></div></div>
+        <div className="info-item"><div><b>{rep?.role ?? "—"}{rep?.set ? ` · ${rep.set}` : ""}</b><span>{rep?.role === "replica" ? `lag ${secs(rep.lag_secs)}${rep.io_running ? ` · IO ${rep.io_running}${rep.sql_running ? ` · SQL ${rep.sql_running}` : ""}` : ""}`
+          : rep?.role === "standalone" ? "no replica set" : `${rep?.replicas?.length ?? 0} replica(s) attached`}</span></div></div>
+        {d.cpu != null && <div className="info-item"><div><b>{d.cpu.toFixed(1)}%</b><span>database CPU (of one core)</span></div></div>}
+        {d.mem_bytes != null && <div className="info-item"><div><b>{bytes(d.mem_bytes)}</b><span>{d.engine === "redis" ? "memory used" : d.engine === "mongodb" ? "resident memory" : "buffer pool data"}</span></div></div>}
+        {d.avg_ms != null && <div className="info-item"><div><b>{d.avg_ms.toFixed(2)} ms</b><span>average {d.engine === "redis" ? "command" : "statement"} time</span></div></div>}
         {sn.xid_age != null && <div className="info-item"><div><b style={{ color: sn.xid_age > 1.5e9 ? "var(--red)" : undefined }}>{(sn.xid_age / 1e6).toFixed(0)} M</b>
           <span>transaction-ID age (wraparound at 2,000 M)</span></div></div>}
         {sn.deadlocks_new != null && <div className="info-item"><div><b>{sn.deadlocks_new}</b><span>deadlocks since the last check</span></div></div>}
+        {per && <div className="info-item"><div><b style={{ color: per.rdb_status && per.rdb_status !== "ok" ? "var(--red)" : undefined }}>RDB {per.rdb_status ?? "—"}{per.aof_enabled ? ` · AOF ${per.aof_status}` : ""}</b>
+          <span>{per.rdb_changes ?? 0} changes since the last snapshot</span></div></div>}
       </div>
-      {rep?.error && <div className="flash danger">Replication error: {rep.error}</div>}
+      {rep?.error && <div className="flash danger">Replication: {rep.error}</div>}
+
+      <div>
+        <div className="graph-section-title">{ENGINES[d.engine].label} graphs</div>
+        {graphs.length === 0 && !d.server_table ? <div className="text-muted" style={{ fontSize: 12 }}>Graphs appear after two checks.</div> : (
+          <div className="graph-grid">
+            {graphs.map((g) => <GraphCard key={g.key} title={g.title} sub={g.sub} unit={g.unit} max={g.max} series={g.series} />)}
+            {d.server_table && <HostGraphs table={d.server_table} hours={hours} />}
+          </div>)}
+      </div>
+      {d.cloud && <CloudMetrics resourceId={d.cloud.id} hours={hours} title={`AWS RDS · ${d.cloud.name} (${d.cloud.region}) · CPU, memory, IOPS and storage from CloudWatch`} />}
+
       {(rep?.replicas?.length ?? 0) > 0 && <div className="table-wrap"><table><thead><tr><th>Replica</th><th>State</th><th>Lag</th></tr></thead>
         <tbody>{rep!.replicas!.map((r, i) => <tr key={i}><td>{r.name || r.client}<div className="text-muted mono" style={{ fontSize: 11 }}>{r.client}</div></td><td>{r.state}</td><td>{secs(r.lag_secs)}</td></tr>)}</tbody></table></div>}
-      {d.samples.some((s) => s.replication_lag != null) && <div><b style={{ fontSize: 13 }}>Replication lag</b><Chart height={150} series={charts.lag} legend={false} valueFormat={(v) => secs(v)} /></div>}
-      <div><b style={{ fontSize: 13 }}>Blocked sessions ({sn.blocked?.length ?? 0})</b>
-        {(sn.blocked?.length ?? 0) > 0 ? <ProcTable rows={sn.blocked!} blocked /> : <div className="text-muted" style={{ fontSize: 12 }}>None waiting on locks.</div>}</div>
-      <div><b style={{ fontSize: 13 }}>Running longer than 30 s ({sn.long_running?.length ?? 0})</b>
-        {(sn.long_running?.length ?? 0) > 0 ? <ProcTable rows={sn.long_running!} /> : <div className="text-muted" style={{ fontSize: 12 }}>Nothing long-running.</div>}</div>
-      <div><b style={{ fontSize: 13 }}>Statements using the most time</b>
+      {d.engine !== "redis" && <>
+        <div><b style={{ fontSize: 13 }}>Blocked {d.engine === "mongodb" ? "operations" : "sessions"} ({sn.blocked?.length ?? 0})</b>
+          {(sn.blocked?.length ?? 0) > 0 ? <ProcTable rows={sn.blocked!} blocked /> : <div className="text-muted" style={{ fontSize: 12 }}>None waiting on locks.</div>}</div>
+        <div><b style={{ fontSize: 13 }}>Running longer than 30 s ({sn.long_running?.length ?? 0})</b>
+          {(sn.long_running?.length ?? 0) > 0 ? <ProcTable rows={sn.long_running!} /> : <div className="text-muted" style={{ fontSize: 12 }}>Nothing long-running.</div>}</div></>}
+      <div><b style={{ fontSize: 13 }}>{d.engine === "redis" ? "Slowest recent commands" : "Statements using the most time"}</b>
         {sn.slow_statements ? <div className="table-wrap" style={{ maxHeight: 300, overflowY: "auto" }}><table>
-          <thead><tr><th>Calls</th><th>Average</th><th>Total</th><th className="hide-mobile">Rows</th><th>Statement</th></tr></thead>
+          <thead><tr>{d.engine !== "redis" && <th>Calls</th>}<th>{d.engine === "redis" ? "Took" : "Average"}</th>{d.engine !== "redis" && <><th>Total</th><th className="hide-mobile">Rows</th></>}<th>{d.engine === "redis" ? "Command" : "Statement"}</th></tr></thead>
           <tbody>{sn.slow_statements.map((s, i) => (
-            <tr key={i}><td>{s.calls.toLocaleString()}</td><td style={{ whiteSpace: "nowrap", color: s.mean_ms > 1000 ? "var(--red)" : undefined }}>{s.mean_ms.toFixed(1)} ms</td>
-              <td style={{ whiteSpace: "nowrap" }}>{secs(s.total_ms / 1000)}</td><td className="hide-mobile">{s.rows.toLocaleString()}</td>
+            <tr key={i}>{d.engine !== "redis" && <td>{s.calls.toLocaleString()}</td>}<td style={{ whiteSpace: "nowrap", color: s.mean_ms > 1000 ? "var(--red)" : undefined }}>{s.mean_ms.toFixed(1)} ms</td>
+              {d.engine !== "redis" && <><td style={{ whiteSpace: "nowrap" }}>{secs(s.total_ms / 1000)}</td><td className="hide-mobile">{s.rows.toLocaleString()}</td></>}
               <td className="mono" style={{ fontSize: 11, wordBreak: "break-word" }}>{s.query ?? <span className="text-muted">hidden (turn on query text)</span>}</td></tr>))}</tbody></table></div>
           : <div className="text-muted" style={{ fontSize: 12 }}>{sn.slow_statements_note ?? "—"}</div>}</div>
-      {(sn.databases?.length ?? 0) > 0 && <div style={{ fontSize: 12 }}><b>Sizes:</b> {sn.databases!.map((x) => <span key={x.name} className="meta-chip" style={{ margin: 2 }}>{x.name} {bytes(x.size_bytes)}</span>)}</div>}
+      {(sn.databases?.length ?? 0) > 0 && <div style={{ fontSize: 12 }}><b>{d.engine === "redis" ? "Keyspace:" : "Sizes:"}</b> {sn.databases!.map((x) => (
+        <span key={x.name} className="meta-chip" style={{ margin: 2 }}>{x.name} {x.keys != null ? `${fmtNum(x.keys)} keys` : bytes(x.size_bytes)}</span>))}</div>}
     </div>
   );
 }
@@ -204,7 +305,7 @@ export default function DbHealth() {
   return (
     <>
       <div className="page-header">
-        <div><h1>Database health</h1><p>PostgreSQL and MySQL internals: connections, slow and blocked queries, replication, sizes. Read-only account.</p></div>
+        <div><h1>Database health</h1><p>PostgreSQL, MySQL, MariaDB, MongoDB and Redis: connections, CPU, reads and writes, latency, cache, locks, replication and sizes, with graphs. Read-only account.</p></div>
         {d?.can_manage && <button className="btn btn-primary" onClick={() => setForm(EMPTY)}>+ Database</button>}
       </div>
       {notice && <div className="flash-messages"><div className="flash success">{notice}</div></div>}
@@ -223,20 +324,23 @@ export default function DbHealth() {
       </div>
 
       <div className="panel">
-        <div className="panel-head"><div><div className="panel-title">Databases</div><div className="panel-sub">Click a row for queries, locks, replication and trends</div></div>
+        <div className="panel-head"><div><div className="panel-title">Databases</div><div className="panel-sub">Click a row for its graphs, queries, locks and replication</div></div>
           <div className="filter-chips">{[1, 6, 24, 168].map((h) => <button key={h} type="button" className={`fchip${hours === h ? " active" : ""}`} onClick={() => setHours(h)}>{h < 24 ? `${h} h` : h === 24 ? "24 h" : "7 days"}</button>)}</div></div>
         {!d ? <div className="text-muted">Loading…</div> : ts.length === 0 ? (
           <div className="empty-chart" style={{ minHeight: 140 }}><b>No databases yet</b>{d.can_manage ? "Add one with a read-only account to see its internals." : "An admin can add databases here."}</div>
         ) : (
           <div className="table-wrap"><table>
-            <thead><tr><th>Database</th><th>Status</th><th>Connections</th><th className="hide-mobile">Throughput</th><th className="hide-mobile">Cache hit</th>
+            <thead><tr><th>Database</th><th>Status</th><th>Connections</th><th className="hide-mobile">Throughput</th><th className="hide-mobile">CPU · memory</th><th className="hide-mobile">Cache hit</th>
               <th className="hide-mobile">Replication</th><th>Blocked / long</th><th className="hide-mobile">Size</th><th className="hide-mobile">Checked</th>{d.can_manage && <th />}</tr></thead>
             <tbody>{ts.map((t) => [
               <tr key={t.id} style={{ cursor: "pointer" }} onClick={() => setOpen(open === t.id ? null : t.id)}>
-                <td><b>{t.name}</b><div className="text-muted" style={{ fontSize: 11 }}>{t.engine === "postgresql" ? "PostgreSQL" : "MySQL"} {t.version ?? ""}{t.group_name && ` · ${t.group_name}`}</div></td>
+                <td><b>{t.name}</b><div className="text-muted" style={{ fontSize: 11 }}>{ENGINES[t.engine]?.label ?? t.engine} {t.version ?? ""}{t.group_name && ` · ${t.group_name}`}</div></td>
                 <td><span className={`badge ${BADGE[t.status]}`}>{t.status === "ok" ? "up" : t.status}</span></td>
                 <td>{t.connections != null ? <>{t.connections} / {t.max_connections}<div style={{ fontSize: 11, color: (t.conn_pct ?? 0) >= 85 ? "var(--red)" : "var(--text-muted)" }}>{t.conn_pct}%</div></> : "—"}</td>
-                <td className="hide-mobile">{t.rate != null ? `${t.rate.toFixed(1)}` : "—"}<div className="text-muted" style={{ fontSize: 11 }}>{t.rate_label ?? ""}</div></td>
+                <td className="hide-mobile">{t.rate != null ? fmtNum(t.rate) : "—"} <span className="text-muted" style={{ fontSize: 11 }}>{t.rate_label ?? ""}</span>
+                  {(t.reads != null || t.writes != null) && <div className="text-muted" style={{ fontSize: 11 }}>R {fmtNum(t.reads ?? 0)}/s · W {fmtNum(t.writes ?? 0)}/s</div>}</td>
+                <td className="hide-mobile" style={{ fontSize: 12 }}>{t.cpu != null ? `${t.cpu.toFixed(1)}% CPU` : <span className="text-muted">—</span>}
+                  {t.mem_bytes != null && <div className="text-muted">{fmtBytes(t.mem_bytes)}</div>}</td>
                 <td className="hide-mobile" style={{ color: t.cache_hit != null && t.cache_hit < 95 ? "var(--yellow)" : undefined }}>{t.cache_hit != null ? `${t.cache_hit}%` : "—"}</td>
                 <td className="hide-mobile" style={{ fontSize: 12 }}>{t.role ?? "—"}{t.role === "replica" && <div style={{ color: (t.replication_lag ?? 0) > 60 ? "var(--red)" : undefined }}>lag {secs(t.replication_lag)}</div>}</td>
                 <td style={{ fontSize: 12 }}><span style={{ color: t.blocked ? "var(--red)" : undefined }}>{t.blocked} blocked</span>
@@ -247,11 +351,12 @@ export default function DbHealth() {
                   <button className="btn btn-ghost btn-sm" onClick={() => act(`/db-health/${t.id}/check`, "POST", `Checked ${t.name}.`)}>Check</button>
                   <button className="btn btn-ghost btn-sm" onClick={() => setForm({ id: t.id, name: t.name, engine: t.engine, host: t.host ?? "", port: t.port ?? 5432, dbname: t.dbname ?? "",
                     username: t.username ?? "", password: "", ssl: t.ssl ?? "prefer", interval_secs: t.interval_secs, enabled: t.enabled, alerts_enabled: t.alerts_enabled,
-                    collect_queries: !!t.collect_queries, group_name: t.group_name })}>Edit</button>
+                    collect_queries: !!t.collect_queries, group_name: t.group_name, server_table: t.server_table ?? "",
+                    auth_source: t.options?.auth_source ?? "admin", srv: !!t.options?.srv, redis_db: t.options?.db ?? 0 })}>Edit</button>
                   <button className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }}
                           onClick={() => confirm(`Stop checking ${t.name} and delete its history?`) && act(`/db-health/${t.id}`, "DELETE", `${t.name} removed.`)}>Delete</button></td>}
               </tr>,
-              open === t.id && <tr key={`${t.id}-d`}><td colSpan={d.can_manage ? 10 : 9} style={{ background: "var(--bg3)" }}><DetailPanel id={t.id} hours={hours} /></td></tr>])}
+              open === t.id && <tr key={`${t.id}-d`}><td colSpan={d.can_manage ? 11 : 10} style={{ background: "var(--bg3)" }}><DetailPanel id={t.id} hours={hours} /></td></tr>])}
             </tbody></table></div>)}
       </div>
       {form && <TargetForm initial={form} onClose={() => setForm(null)} onSaved={(m) => { setForm(null); setNotice(m); load(); }} />}

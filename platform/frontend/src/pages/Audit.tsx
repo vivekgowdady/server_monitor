@@ -83,7 +83,7 @@ export default function Audit() {
             <tbody>{rows.map((e) => (
               <tr key={e.id}>
                 <td style={{ whiteSpace: "nowrap" }} title={fmtDateTime(e.at)}>{fmtAgo(e.at)}<div className="text-muted" style={{ fontSize: 11 }}>{fmtDateTime(e.at)}</div></td>
-                <td><b>{e.actor || "—"}</b><div className="mono text-muted" style={{ fontSize: 11 }}>{e.ip}</div></td>
+                <td style={{ whiteSpace: "nowrap" }}><b>{e.actor || "—"}</b><div className="mono text-muted" style={{ fontSize: 11 }}>{e.ip}</div></td>
                 <td>{label(e.action)}</td>
                 <td className="hide-mobile mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{e.target}</td>
                 <td><span className={`badge ${BADGE[e.result] ?? "badge-info"}`}>{e.result}</span></td>

@@ -65,7 +65,7 @@ export default function Privacy() {
             <p>You can change your email, password, photo and two-factor sign-in on your profile page. For anything else, including
               deleting your account, contact your administrator.</p>
 
-            <h2>2. The monitoring agent</h2>
+            <h2 id="agent">2. The monitoring agent</h2>
           </div>
           {agent ? <div className="md-output" style={{ borderTop: "none", paddingTop: 0 }}><Markdown text={agent.replace(/^#\s.*\n/, "")} /></div>
             : <p className="text-muted">The agent policy couldn't be loaded. It is also shown during installation.</p>}

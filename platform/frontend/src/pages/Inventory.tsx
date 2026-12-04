@@ -82,7 +82,7 @@ export default function Inventory() {
                 </tr>,
                 open === x.table_name && i && (
                   <tr key={`${x.table_name}-d`}><td colSpan={8} style={{ background: "var(--bg3)" }}>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 12, fontSize: 13 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(220px, 100%),1fr))", gap: 12, fontSize: 13 }}>
                       <div><b>System</b><div className="text-muted">BIOS {i.system?.bios ?? "—"}<br />Hostname {i.os?.hostname ?? "—"}<br />Kernel {i.os?.kernel ?? "—"} · {i.os?.arch}<br />
                         Booted {i.os?.boot_time ? new Date(i.os.boot_time).toLocaleString() : "—"}</div></div>
                       <div><b>CPU</b><div className="text-muted">{i.cpu?.model}<br />{i.cpu?.sockets} socket(s), {i.cpu?.cores} cores, {i.cpu?.threads} threads<br />{i.cpu?.max_mhz ? `${i.cpu.max_mhz} MHz max` : ""}</div></div>

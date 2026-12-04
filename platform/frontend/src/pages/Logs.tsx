@@ -144,7 +144,7 @@ export default function Logs() {
       </div>
 
       {sum && (sum.by_server.length > 1 || sum.by_app.length > 1) && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 14, marginBottom: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(300px, 100%),1fr))", gap: 14, marginBottom: 14 }}>
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">By server</div><div className="panel-sub">Click a row to filter</div></div></div>
             <div className="table-wrap"><table>

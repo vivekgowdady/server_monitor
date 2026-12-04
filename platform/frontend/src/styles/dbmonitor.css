@@ -100,3 +100,13 @@
 .dbm .wgroup-body .wcard{margin-bottom:10px;box-shadow:none;}
 .dbm .wgroup-body .wcard:last-child{margin-bottom:0;}
 .dbm .conn-row td{font-size:12px;}
+
+/* ── Graph grids: Database health detail, Cloud resource detail ── */
+.graph-section-title { font-size: 13px; font-weight: 700; margin: 0 0 8px; }
+.graph-section-title .text-muted { font-weight: 500; }
+.graph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.graph-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px 4px; min-width: 0; }
+.graph-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.graph-card-head b { font-size: 12.5px; }
+.graph-card-head span { font-size: 11px; color: var(--text-muted); text-align: right; }
+@media (max-width: 600px) { .graph-grid { grid-template-columns: 1fr; } }

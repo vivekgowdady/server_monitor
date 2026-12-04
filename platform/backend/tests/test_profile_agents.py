@@ -95,6 +95,8 @@ def test_installer_files_are_public_and_unix(client):
         assert f"/api/agent/{mod}" in sh.text                                 # the installer downloads it
     pp = client.get("/api/agent/privacy")
     assert pp.status_code == 200 and "never collects" in pp.text
+    page = client.get("/api/agent/privacy", headers={"Accept": "text/html,application/xhtml+xml"}, follow_redirects=False)
+    assert page.status_code == 307 and page.headers["location"] == "/privacy#agent"     # browsers get the formatted page
     ci = client.get("/api/agent/connect-info").json()                      # public, no keys
     assert ci == {"server": "http://testserver:8000", "default_interval": 10}
 

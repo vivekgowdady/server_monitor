@@ -3,8 +3,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 import { SEVERITIES } from "../lib/incidents";
+import { DbmonRoutingTab, MachinesTab } from "../components/AlertRouting";
 
-const TABS = [["rules", "Rules"], ["channels", "Channels"], ["maintenance", "Maintenance"], ["delivery", "Delivery"], ["history", "History"]] as const;
+const TABS = [["rules", "Rules"], ["channels", "Channels"], ["machines", "Machines"], ["dbmon", "DB Monitor"], ["maintenance", "Maintenance"], ["delivery", "Delivery"], ["history", "History"]] as const;
 type Tab = (typeof TABS)[number][0];
 type Flash = { kind: "success" | "danger" | "warning"; msg: string } | null;
 type Notify = (f: Flash) => void;
@@ -333,13 +334,15 @@ export default function Alerts() {
   const notifyCb = useCallback((f: Flash) => setFlash(f), []);
   return (
     <>
-      <div className="page-header"><div><h1>Alerts</h1><p>Incident rules, notification channels, maintenance windows and delivery</p></div></div>
+      <div className="page-header"><div><h1>Alerts</h1><p>Incident rules, notification channels, who gets alert emails, maintenance windows and delivery</p></div></div>
       <div className="tabs">
         {TABS.map(([k, l]) => <button key={k} className={`tab-btn${tab === k ? " active" : ""}`} onClick={() => { setFlash(null); navigate(`/alerts/${k}`); }}>{l}</button>)}
       </div>
       {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
       {tab === "rules" && <RulesTab flash={notifyCb} />}
       {tab === "channels" && <ChannelsTab flash={notifyCb} />}
+      {tab === "machines" && <MachinesTab flash={notifyCb} />}
+      {tab === "dbmon" && <DbmonRoutingTab flash={notifyCb} />}
       {tab === "maintenance" && <MaintenanceTab flash={notifyCb} />}
       {tab === "delivery" && <DeliveryTab flash={notifyCb} />}
       {tab === "history" && <HistoryTab flash={notifyCb} />}

@@ -65,10 +65,10 @@ export const NAV: NavGroup[] = [
   {
     label: "Applications",
     items: [
-      { label: "PM2", path: "/apps/pm2", milestone: "M2", icon: "dot", visible: servers },
-      { label: "Docker", path: "/apps/docker", milestone: "M3", icon: "dot" },
-      { label: "Systemd", path: "/apps/systemd", milestone: "M3", icon: "dot" },
-      { label: "Processes", path: "/apps/processes", milestone: "M3", icon: "dot" },
+      { label: "PM2", path: "/apps/pm2", milestone: "live", icon: "dot", visible: servers, hint: "PM2 apps on every server" },
+      { label: "Docker", path: "/apps/docker", milestone: "live", icon: "dot", visible: servers, hint: "Containers on every server" },
+      { label: "Services", path: "/apps/systemd", milestone: "live", icon: "dot", visible: servers, hint: "systemd units and Windows services" },
+      { label: "Processes", path: "/apps/processes", milestone: "live", icon: "dot", visible: servers, hint: "Busiest processes everywhere" },
     ],
   },
   {
@@ -76,6 +76,8 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "Disk forecast", path: "/capacity", milestone: "live", icon: "dot", visible: servers, hint: "When each disk will be full" },
       { label: "Logs", path: "/logs", milestone: "live", icon: "dot", visible: servers, hint: "Warnings and errors from every server" },
+      { label: "AI review", path: "/review", milestone: "live", icon: "dot", visible: admin, hint: "AI summary of the whole fleet" },
+      { label: "SQL terminal", path: "/terminal", milestone: "live", icon: "dot", visible: admin, hint: "Read-only queries on metric tables" },
       { label: "Security", path: "/security", milestone: "Later", icon: "dot", visible: admin },
       { label: "Backups", path: "/backups", milestone: "Later", icon: "dot" },
       { label: "Analytics", path: "/analytics", milestone: "Later", icon: "dot" },

@@ -9,6 +9,7 @@ Servers API (M2), ported from the legacy blueprints/servers.py.
   GET  /api/servers/{t}/gpu-history         per-GPU load history + stats (?minutes=)
   GET  /api/servers/{t}/disk-forecast       disk-full prediction per partition
   GET  /api/servers/disk-forecast           the same for every server you can see
+  GET  /api/servers/apps                    PM2 / Docker / services of every server you can see
   GET  /api/servers/{t}/alerts              alert log page (?offset=&limit=)
   POST /api/servers/{t}/toggle-alerts       mute / unmute alert emails (admin)
 
@@ -147,6 +148,40 @@ def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(serv
     out.sort(key=lambda f: (order[f["status"]], f["days_to_full"] if f["days_to_full"] is not None else 1e9,
                             f["system_name"] or "", f["mountpoint"]))
     return {"partitions": out, "window_days": fc.FORECAST_DAYS}
+
+
+@router.get("/apps")
+def fleet_apps(db: Session = Depends(get_db), user: User = Depends(servers_user)):
+    """Latest PM2 processes, top processes, Docker containers and services of every server you can see."""
+    allowed = allowed_tables(db, user)
+    cur = raw_cursor(db)
+    cur.execute("SELECT system_name, location, table_name, last_seen FROM machine_registry "
+                "ORDER BY system_name, location")
+    out = []
+    for r in cur.fetchall():
+        t = r["table_name"] or ""
+        if not m.TABLE_RE.match(t) or (allowed is not None and t not in allowed):
+            continue
+        item = {"table_name": t, "system_name": r["system_name"], "location": r["location"],
+                "status": m.effective_status(r["last_seen"]), "last_seen": _iso(r["last_seen"]),
+                "pm2": [], "pm2_at": None, "processes": [], "docker": None, "services": None, "apps_at": None}
+        cur.execute("SAVEPOINT apps")
+        try:
+            cur.execute(sql.SQL("SELECT ts, to_jsonb(t)->'pm2_processes' AS pm2, top_processes FROM {} t "
+                                "ORDER BY ts DESC LIMIT 1").format(sql.Identifier(t)))
+            row = cur.fetchone()
+            if row:
+                item["pm2"], item["pm2_at"] = m.parse_pm2(row["pm2"]), _iso(row["ts"])
+                procs = [p for p in m.json_list(row["top_processes"])
+                         if p.get("pid") not in (0, None) and p.get("name") != "System Idle Process"]
+                procs.sort(key=lambda p: -(m.num(p.get("cpu_percent")) or 0))
+                item["processes"] = procs[:15]
+            item.update(_apps_snapshot(cur, t))
+            cur.execute("RELEASE SAVEPOINT apps")
+        except Exception:                    # missing / broken machine table
+            cur.execute("ROLLBACK TO SAVEPOINT apps")
+        out.append(item)
+    return {"servers": out}
 
 
 @router.get("/{table_name}/disk-forecast")

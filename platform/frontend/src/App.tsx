@@ -25,6 +25,9 @@ const Overview = lazy(() => import("./pages/Overview"));
 const Agents = lazy(() => import("./pages/Agents"));
 const Capacity = lazy(() => import("./pages/Capacity"));
 const Logs = lazy(() => import("./pages/Logs"));
+const Apps = lazy(() => import("./pages/Apps"));
+const Terminal = lazy(() => import("./pages/Terminal"));
+const Review = lazy(() => import("./pages/Review"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -58,6 +61,10 @@ export default function App() {
         <Route path="/network/endpoints" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Endpoints /></Suspense></Gate>} />
         <Route path="/capacity" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Capacity /></Suspense></Gate>} />
         <Route path="/logs" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
+        {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
+          <Route key={k} path={`/apps/${k}`} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
+        <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
+        <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />
         <Route path="/dvr" element={<Gate allow={!!user?.permissions.dvr}><Dvr /></Gate>} />
         <Route path="/dvr/:hid" element={<Gate allow={!!user?.permissions.dvr}><DvrHospital /></Gate>} />

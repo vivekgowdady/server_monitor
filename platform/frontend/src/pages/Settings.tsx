@@ -4,6 +4,7 @@ import Icon from "../components/Icon";
 import { KeyField } from "../components/Keys";
 import { api } from "../lib/api";
 import SignInSettings from "../components/SignInSettings";
+import SecurityPolicies from "../components/SecurityPolicies";
 import AgentsPage from "./Agents";
 import { ChannelsTab, MaintenanceTab } from "./Alerts";
 
@@ -18,7 +19,7 @@ type SettingsOut = {
   agent_access_key: string;
 };
 
-const TABS = [["general", "General"], ["signin", "Sign-in"], ["data", "Data retention"], ["email", "Email / SMTP"],
+const TABS = [["general", "General"], ["signin", "Sign-in"], ["security", "Security"], ["data", "Data retention"], ["email", "Email / SMTP"],
   ["recipients", "Alert recipients"], ["channels", "Notification channels"], ["maintenance", "Maintenance windows"],
   ["agentkey", "Agent keys"], ["agents", "Install agents"]] as const;
 type Tab = (typeof TABS)[number][0];
@@ -306,7 +307,7 @@ export default function Settings() {
   return (
     <>
       <div className="page-header">
-        <div><h1>Settings</h1><p>Sign-in, email, alert delivery, maintenance, agents and data retention</p></div>
+        <div><h1>Settings</h1><p>Sign-in, security policies, email, alert delivery, maintenance, agents and data retention</p></div>
         {s && <span className={`status-pill ${on ? "on" : "off"}`}>{on ? "Alerts on" : "All alerts off"}</span>}
       </div>
       <div className="tabs">
@@ -326,6 +327,7 @@ export default function Settings() {
           {tab === "recipients" && <RecipientsTab s={s} run={run} busy={busy} />}
           {tab === "agentkey" && <AgentKeyTab s={s} run={run} busy={busy} />}
           {tab === "signin" && <SignInSettings smtpReady={!!(s.email.smtp_host && s.email.smtp_username && s.email.smtp_password_set)} />}
+          {tab === "security" && <SecurityPolicies />}
           {tab === "channels" && <ChannelsTab flash={(f) => setFlash(f)} />}
           {tab === "maintenance" && <MaintenanceTab flash={(f) => setFlash(f)} />}
           {tab === "agents" && <div className="settings-embed"><AgentsPage /></div>}

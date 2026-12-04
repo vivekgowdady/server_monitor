@@ -28,7 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from app.api.auth import LoginOut, _set_cookie, _sign_in
+from app.api.auth import LoginOut, _ip_gate, _set_cookie, _sign_in
 from app.api.deps import client_ip
 from app.core.config import get_settings
 from app.core.db import get_db
@@ -36,7 +36,7 @@ from app.core.security import SESSION_COOKIE, TWO_FACTOR_COOKIE, RateLimiter, ma
 from app.core.validators import Email
 from app.models.user import User
 from app.services import app_settings as store
-from app.services import notify
+from app.services import audit, notify, sessions
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -156,6 +156,8 @@ def forgot_reset(body: ResetIn, request: Request, db: Session = Depends(get_db))
     user = _check_code(db, request, body)
     user.password_hash = generate_password_hash(body.password)      # also signs out every old session
     user.reset_otp_hash, user.reset_otp_expires, user.reset_otp_attempts = None, None, 0
+    sessions.revoke_user(db, user.id, user.id)
+    audit.log(db, request, "auth.password_reset", user=user, target=f"user:{user.id}", detail={"via": "email code"})
     log.warning("Password reset by email code for user %s", user.id)
     return {"ok": True, "message": "Password changed. Sign in with your new password."}
 
@@ -219,17 +221,22 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
     user = _user_by_email(db, email)
     if not user or not user.is_active:
         # No auto sign-up: an admin creates the account first (same as the legacy app).
+        audit.log(db, request, "auth.login", actor=email, result="failed", detail={"method": "google", "reason": "no active account"})
         return _back(f"No account for {email}. Ask an administrator to create one.")
+    try:
+        _ip_gate(request, db, user.username)
+    except HTTPException as e:
+        return _back(str(e.detail))
     resp = RedirectResponse("/", status_code=303)
     resp.delete_cookie(STATE_COOKIE, path="/api/auth/google")
     if user.totp_enabled:
         s = get_settings()
-        token = make_token(user.id, user.fingerprint(), "2fa", timedelta(minutes=s.two_factor_minutes))
+        token = make_token(user.id, user.fingerprint(), "2fa", timedelta(minutes=s.two_factor_minutes), m="google")
         resp = _back(step="2fa")
         _set_cookie(resp, TWO_FACTOR_COOKIE, token, s.two_factor_minutes * 60)
         resp.delete_cookie(SESSION_COOKIE, path="/api")
         return resp
-    _sign_in(resp, user, db)
+    _sign_in(resp, user, db, request, "google")
     db.commit()
     return resp
 

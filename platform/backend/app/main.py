@@ -9,10 +9,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api import (
     agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
-    settings, terminal, users,
+    security_center, settings, terminal, users,
 )
 from app.core.config import get_settings
 
@@ -87,6 +88,28 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.middleware("http")
+    async def audit_trail(request: Request, call_next):
+        # Catch-all: every state-changing call by a signed-in user lands in the
+        # audit trail (method, path, status). Endpoints that record a richer
+        # event themselves (sign-in, user changes, policies…) mark the request
+        # as audited, so it isn't recorded twice. Bodies are never stored.
+        resp = await call_next(request)
+        if request.method not in _SAFE_METHODS and request.url.path.startswith("/api/")                 and not getattr(request.state, "audited", False) and getattr(request.state, "audit_bind", None) is not None:
+            from sqlalchemy.orm import Session
+            from app.services import audit
+            user = getattr(request.state, "user", None)
+            code = resp.status_code
+            result = "ok" if code < 400 else "denied" if code in (401, 403) else "failed"
+
+            def write():
+                with Session(bind=request.state.audit_bind) as db:
+                    audit.record(db, f"api.{request.method.lower()}", actor_id=getattr(user, "id", None),
+                                 actor=getattr(user, "username", ""), ip=request.client.host if request.client else "",
+                                 target=request.url.path, result=result, detail={"status": code})
+            await run_in_threadpool(write)
+        return resp
+
+    @app.middleware("http")
     async def security_headers(request: Request, call_next):
         resp = await call_next(request)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -122,6 +145,7 @@ def create_app() -> FastAPI:
     app.include_router(insights.router, prefix="/api")
     app.include_router(automation.router, prefix="/api")
     app.include_router(signin.router, prefix="/api")
+    app.include_router(security_center.router, prefix="/api")
     return app
 
 

@@ -43,6 +43,7 @@ class User(Base):
     reset_otp_hash: Mapped[str | None] = mapped_column(Text)
     reset_otp_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reset_otp_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    totp_recovery: Mapped[str | None] = mapped_column(Text)              # JSON list of hashed one-time recovery codes
 
     @property
     def is_admin(self) -> bool:

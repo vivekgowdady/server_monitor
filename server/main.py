@@ -531,6 +531,10 @@ async def actions_poll(request: Request, x_api_key: str = Header(...), x_access_
                     await _action_event(conn, r["id"], "expired", "Not picked up in time.")
                 if not allowed:
                     return {"actions": []}
+                # Emergency stop (platform Settings → Security): deliver nothing.
+                stopped = await conn.fetchval("SELECT value FROM app_settings WHERE key = 'automation_enabled'")
+                if stopped == "0":
+                    return {"actions": []}
                 rows = await conn.fetch(
                     """UPDATE automation_actions SET status = 'sent', sent_at = NOW()
                        WHERE id IN (SELECT id FROM automation_actions WHERE table_name = $1 AND status = 'approved'

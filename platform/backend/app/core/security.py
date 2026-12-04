@@ -34,10 +34,13 @@ def verify_password(password_hash: str | None, password: str) -> bool:
         return False
 
 
-def make_token(user_id: int, fingerprint: str, kind: str, ttl: timedelta) -> str:
+def make_token(user_id: int, fingerprint: str, kind: str, ttl: timedelta, sid: str | None = None, **extra) -> str:
     now = datetime.now(timezone.utc)
     payload = {"sub": str(user_id), "fp": fingerprint, "typ": kind,
                "iat": now, "exp": now + ttl}
+    if sid:
+        payload["sid"] = sid
+    payload.update(extra)
     return jwt.encode(payload, get_settings().secret, algorithm=_ALGO)
 
 

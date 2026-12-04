@@ -80,6 +80,7 @@ export const NAV: NavGroup[] = [
       { label: "AI review", path: "/review", milestone: "live", icon: "dot", visible: admin, hint: "AI summary of the whole fleet" },
       { label: "SQL terminal", path: "/terminal", milestone: "live", icon: "dot", visible: admin, hint: "Read-only queries on metric tables" },
       { label: "Security", path: "/security", milestone: "live", page: "security", icon: "dot", hint: "Open ports, firewall, SSH, updates" },
+      { label: "Audit log", path: "/audit", milestone: "live", icon: "dot", visible: (u) => !!u.can_audit, hint: "Who signed in, changed or exported what" },
       { label: "Backups", path: "/backups", milestone: "live", page: "backups", icon: "dot", hint: "Missed or failed backup jobs" },
       { label: "Analytics", path: "/analytics", milestone: "live", page: "analytics", icon: "dot", hint: "Trends, uptime, incident stats" },
     ],

@@ -38,6 +38,7 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Automation = lazy(() => import("./pages/Automation"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Privacy = lazy(() => import("./pages/Privacy"));
+const Audit = lazy(() => import("./pages/Audit"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -84,6 +85,7 @@ export default function App() {
           <Route key={p} path={p} element={<Gate allow={can(page)}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
         <Route path="/docs" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Docs /></Suspense>} />
         <Route path="/cloud" element={<Gate allow={can("cloud")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
+        <Route path="/audit" element={<Gate allow={!!user?.can_audit}><Suspense fallback={<div className="text-muted">Loading…</div>}><Audit /></Suspense></Gate>} />
         <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
         <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={can("dbmon")}><DbMonitor /></Gate>} />

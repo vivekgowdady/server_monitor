@@ -18,6 +18,10 @@ export type User = {
   pages?: string[];
   /** False for read-only roles (Viewer, Auditor). */
   can_act?: boolean;
+  /** Admins, Auditors and Security Analysts may read the audit log. */
+  can_audit?: boolean;
+  /** Unused 2FA recovery codes left. */
+  recovery_codes_left?: number;
 };
 
 type LoginResult = { two_factor_required: boolean; user: User | null };

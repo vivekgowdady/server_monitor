@@ -63,3 +63,32 @@ def test_broken_sensors_never_raise(monkeypatch):
     monkeypatch.setattr(hwinfo, "IS_WIN", False)
     monkeypatch.setattr(hwinfo, "_linux_gpus", lambda: 1 / 0)
     assert hwinfo.gpus() == []
+
+
+def test_engine_names():
+    names = {r: hwinfo.engine_name(r) for r in ("3D", "VideoDecode", "VideoEncode", "Compute_0", "Compute_1", "Cuda",
+                                                 "Legacy Overlay", "Render/3D/0", "Blitter/0", "Video/1", "VideoEnhance/0")}
+    assert names == {"3D": "3D", "VideoDecode": "Video Decode", "VideoEncode": "Video Encode", "Compute_0": "Compute",
+                     "Compute_1": "Compute 1", "Cuda": "CUDA", "Legacy Overlay": "Overlay", "Render/3D/0": "3D",
+                     "Blitter/0": "Copy (blitter)", "Video/1": "Video 1", "VideoEnhance/0": "Video Enhance"}
+    eng = {}
+    hwinfo._add_engine(eng, "Compute_0", 10)
+    hwinfo._add_engine(eng, "Compute/0", 40)          # same engine twice: the busiest wins
+    hwinfo._add_engine(eng, "", 50)                   # unnamed: skipped
+    hwinfo._add_engine(eng, "3D", 130)                # capped at 100
+    assert eng == {"Compute": 40, "3D": 100}
+
+
+def test_amd_engines_and_extras(tmp_path, monkeypatch):
+    _fake_sys(tmp_path, monkeypatch)
+    amd = "class/drm/card1/device"
+    _write(tmp_path, f"{amd}/mem_busy_percent", "12\n")
+    _write(tmp_path, f"{amd}/pp_dpm_mclk", "0: 96Mhz\n1: 1000Mhz *\n")
+    _write(tmp_path, f"{amd}/mem_info_gtt_used", str(512 * 1024 ** 2))
+    _write(tmp_path, f"{amd}/hwmon/hwmon3/temp2_label", "junction\n")
+    _write(tmp_path, f"{amd}/hwmon/hwmon3/temp2_input", "70000\n")
+    _write(tmp_path, f"{amd}/hwmon/hwmon3/fan1_input", "1450\n")
+    _write(tmp_path, f"{amd}/hwmon/hwmon3/power1_cap", "203000000\n")
+    g = {x["type"]: x for x in hwinfo.gpus()}["amd"]
+    assert g["engines"] == {"Graphics": 37, "Memory controller": 12}
+    assert (g["mem_clock_mhz"], g["junction_temp_c"], g["fan_rpm"], g["power_limit_w"], g["shared_used_mb"]) == (1000, 70, 1450, 203, 512)

@@ -3,7 +3,15 @@ Hardware sensors for the InfraPulse agent: CPU temperature and GPUs
 (NVIDIA, AMD, Intel) on Linux and Windows.
 
 Everything is best effort: a sensor that doesn't exist gives None, never an
-error. Nothing here needs extra packages:
+error. Nothing here needs extra packages.
+
+Each GPU also carries "engines": {name: busy %} for the engines that GPU has,
+e.g. 3D, Copy, Video Decode, Video Encode, Video Processing, Compute (Windows,
+every vendor: the same list Task Manager shows), Graphics / Compute, Memory
+controller, Video Encode / Decode (NVIDIA), Graphics and Memory controller
+(AMD on Linux), Render/3D, Blitter, Video, Video Enhance, Compute (Intel on
+Linux with intel_gpu_top). Different GPUs have different engines, so the
+dashboard lists whatever arrives.
 
   Linux    CPU temperature  psutil / /sys/class/thermal (Intel coretemp, AMD
                             k10temp/zenpower, ARM, ACPI)
@@ -189,6 +197,40 @@ def gpus():
     return found
 
 
+_ENGINE_NAMES = {
+    "3d": "3D", "render3d": "3D", "render": "3D", "graphics": "Graphics", "copy": "Copy", "blitter": "Copy (blitter)",
+    "videodecode": "Video Decode", "videoencode": "Video Encode", "videoprocessing": "Video Processing",
+    "video": "Video", "videoenhance": "Video Enhance", "videocodec": "Video Codec", "compute": "Compute", "cuda": "CUDA",
+    "security": "Security", "legacyoverlay": "Overlay", "vr": "VR", "highpriority3d": "High Priority 3D",
+    "highprioritycompute": "High Priority Compute", "jpeg": "JPEG", "ofa": "Optical Flow", "timer": "Timer",
+}
+
+
+def engine_name(raw):
+    """'VideoDecode' / 'Compute_1' / 'Render/3D/0' → 'Video Decode' / 'Compute 1' / '3D'."""
+    raw = (raw or "").strip()
+    m = re.match(r"^(.*?)(?:[_/ ](\d+))?$", raw)
+    base, idx = (m.group(1), m.group(2)) if m else (raw, None)
+    key = re.sub(r"[^a-z0-9]", "", base.lower())
+    name = _ENGINE_NAMES.get(key) or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", base).replace("_", " ").replace("/", " ").strip() or raw
+    return f"{name} {idx}" if idx and idx != "0" else name
+
+
+def _add_engine(engines, raw, value):
+    """Engines with the same name (several of one kind) show the busiest, like Task Manager."""
+    if value is None or not (raw or "").strip():
+        return
+    name = engine_name(raw)
+    engines[name] = round(min(100.0, max(engines.get(name, 0.0), float(value))), 1)
+
+
+def _try(fn, *args):
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
 def _gpu(name, kind, **kw):
     g = {"name": name, "type": kind, "index": 0, "gpu_percent": None, "temp_c": None,
          "mem_used_mb": None, "mem_total_mb": None, "mem_percent": None}
@@ -216,6 +258,27 @@ def _nvidia():
                 g["freq_mhz"] = pynvml.nvmlDeviceGetClockInfo(h, 0)
             except pynvml.NVMLError:
                 pass
+            # Each engine on its own: a call this GPU or driver doesn't support is simply left out.
+            eng = {"Graphics / Compute": float(util.gpu), "Memory controller": float(util.memory)}
+            for label, fn in (("Video Encode", "nvmlDeviceGetEncoderUtilization"), ("Video Decode", "nvmlDeviceGetDecoderUtilization"),
+                              ("JPEG", "nvmlDeviceGetJpgUtilization"), ("Optical Flow", "nvmlDeviceGetOfaUtilization")):
+                r = _try(getattr(pynvml, fn, None), h) if hasattr(pynvml, fn) else None
+                if r is not None:
+                    _add_engine(eng, label, r[0] if isinstance(r, (list, tuple)) else getattr(r, "util", None))
+            g["engines"] = eng
+            pl = _try(pynvml.nvmlDeviceGetEnforcedPowerLimit, h)
+            ps = _try(pynvml.nvmlDeviceGetPerformanceState, h)
+            es = _try(pynvml.nvmlDeviceGetEncoderStats, h)
+            tx, rx = _try(pynvml.nvmlDeviceGetPcieThroughput, h, 0), _try(pynvml.nvmlDeviceGetPcieThroughput, h, 1)
+            g.update({k: v for k, v in {
+                "fan_percent": _try(pynvml.nvmlDeviceGetFanSpeed, h),
+                "power_limit_w": round(pl / 1000, 1) if pl else None,
+                "mem_clock_mhz": _try(pynvml.nvmlDeviceGetClockInfo, h, 2),
+                "video_clock_mhz": _try(pynvml.nvmlDeviceGetClockInfo, h, 3),
+                "pstate": f"P{ps}" if ps is not None else None,
+                "encoder_sessions": int(es[0]) if es else None,
+                "pcie_tx_kbs": tx, "pcie_rx_kbs": rx,
+            }.items() if v is not None})
             out.append(g)
         return out
     except Exception:
@@ -240,7 +303,42 @@ def _nvidia():
             continue
         out.append(_gpu(f[0], "nvidia", temp_c=_num(f[1]), gpu_percent=_num(f[2]), mem_used_mb=_num(f[3]),
                         mem_total_mb=_num(f[4]), power_w=_num(f[5]), freq_mhz=_num(f[6])))
+    for g, extra in zip(out, _nvidia_smi_extra(smi)):
+        eng = {"Graphics / Compute": g["gpu_percent"]} if g.get("gpu_percent") is not None else {}
+        for label in ("Memory controller", "Video Encode", "Video Decode"):
+            _add_engine(eng, label, extra.pop(label, None))
+        g["engines"] = eng
+        g.update({k: v for k, v in extra.items() if v is not None})
     return out
+
+
+# Newer fields; older drivers reject a field they don't know, so fall back to a shorter list.
+_SMI_EXTRA = [("utilization.memory", "Memory controller"), ("utilization.encoder", "Video Encode"),
+              ("utilization.decoder", "Video Decode"), ("fan.speed", "fan_percent"), ("power.limit", "power_limit_w"),
+              ("clocks.mem", "mem_clock_mhz"), ("clocks.video", "video_clock_mhz"), ("pstate", "pstate"),
+              ("encoder.stats.sessionCount", "encoder_sessions")]
+
+
+def _nvidia_smi_extra(smi):
+    for fields in (_SMI_EXTRA, [f for f in _SMI_EXTRA if f[0] in ("utilization.memory", "fan.speed", "power.limit", "clocks.mem", "pstate")]):
+        try:
+            r = subprocess.run([smi, "--query-gpu=" + ",".join(f for f, _ in fields), "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=8, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if r.returncode != 0:
+            continue
+        rows = []
+        for line in r.stdout.splitlines():
+            vals = [x.strip() for x in line.split(",")]
+            if len(vals) != len(fields):
+                continue
+            row = {key: (v if key == "pstate" and v.startswith("P") else _num(v)) for (_, key), v in zip(fields, vals)}
+            if row.get("encoder_sessions") is not None:
+                row["encoder_sessions"] = int(row["encoder_sessions"])
+            rows.append(row)
+        return rows
+    return []
 
 
 # Linux: /sys/class/drm
@@ -267,11 +365,23 @@ def _linux_gpus():
             power = _num(_read(hwmon + "/power1_average"), 1e6) if hwmon else None
             if power is None and hwmon:
                 power = _num(_read(hwmon + "/power1_input"), 1e6)
+            busy, mem_busy = _num(_read(dev + "/gpu_busy_percent")), _num(_read(dev + "/mem_busy_percent"))
+            eng = {}
+            _add_engine(eng, "Graphics", busy)
+            _add_engine(eng, "Memory controller", mem_busy)
+            cap = _num(_read(hwmon + "/power1_cap"), 1e6) if hwmon else None
+            temps = _amd_temps(hwmon) if hwmon else {}
             out.append(_gpu(name, "amd", temp_c=temp if _plausible(temp) else None,
-                            gpu_percent=_num(_read(dev + "/gpu_busy_percent")),
+                            gpu_percent=busy,
                             mem_used_mb=_num(_read(dev + "/mem_info_vram_used"), 1024 ** 2),
                             mem_total_mb=_num(_read(dev + "/mem_info_vram_total"), 1024 ** 2),
-                            power_w=round(power, 1) if power else None, freq_mhz=_amd_sclk(dev)))
+                            power_w=round(power, 1) if power else None, freq_mhz=_amd_sclk(dev),
+                            engines=eng or None, power_limit_w=round(cap, 1) if cap else None,
+                            mem_clock_mhz=_amd_sclk(dev, "pp_dpm_mclk"),
+                            fan_rpm=_num(_read(hwmon + "/fan1_input")) if hwmon else None,
+                            junction_temp_c=temps.get("junction"), mem_temp_c=temps.get("mem"),
+                            shared_used_mb=_num(_read(dev + "/mem_info_gtt_used"), 1024 ** 2),
+                            shared_total_mb=_num(_read(dev + "/mem_info_gtt_total"), 1024 ** 2)))
         else:                                             # intel (i915 or xe)
             freq = (_num(_read(card + "/gt_act_freq_mhz"))
                     or _num(_read(card + "/device/tile0/gt0/freq0/act_freq")))
@@ -298,8 +408,18 @@ def _linux_pci_name(dev, kind):
     return f"{kind.upper() if kind == 'amd' else kind.title()} GPU {device}".strip()
 
 
-def _amd_sclk(dev):
-    for line in (_read(dev + "/pp_dpm_sclk") or "").splitlines():
+def _amd_temps(hwmon):
+    """{'edge' | 'junction' | 'mem': °C} from the labelled amdgpu sensors."""
+    out = {}
+    for lbl in glob.glob(hwmon + "/temp*_label"):
+        t = _num(_read(lbl.replace("_label", "_input")), 1000)
+        if _plausible(t):
+            out[(_read(lbl) or "").lower()] = round(t, 1)
+    return out
+
+
+def _amd_sclk(dev, file="pp_dpm_sclk"):
+    for line in (_read(dev + "/" + file) or "").splitlines():
         if line.strip().endswith("*"):
             m = re.search(r"(\d+)\s*Mhz", line, re.I)
             if m:
@@ -330,7 +450,10 @@ def _intel_gpu_top():
         def busy(prefix):
             return round(max([v.get("busy", 0) for k, v in eng.items() if k.lower().startswith(prefix)] or [0]), 1)
         render, video, compute = busy("render"), busy("video"), busy("compute")
-        return {"gpu_percent": round(max(render, video, compute, busy("blitter"), busy("videoenhance")), 1),
+        engines = {}
+        for k, v in eng.items():
+            _add_engine(engines, k, v.get("busy"))
+        return {"engines": engines,"gpu_percent": round(max(render, video, compute, busy("blitter"), busy("videoenhance")), 1),
                 "render_3d_percent": render, "video_percent": video, "compute_percent": compute,
                 "rc6_idle_percent": round(sample.get("rc6", {}).get("value", 0), 1),
                 "freq_actual_mhz": round(sample.get("frequency", {}).get("actual", 0), 0),
@@ -468,14 +591,27 @@ def _win_gpus():
             temp = _win_gpu_temp(a["luid_parts"])
         except Exception:
             temp = None
+        engines = {}
+        for (luid, etype), v in sorted(per_type.items()):
+            if luid == a["luid"]:
+                _add_engine(engines, etype, v)
+        shared_b = mem.get(a["luid"], {}).get("shared")
         g = _gpu(a["name"], a["vendor"] if a["vendor"] != "other" else "gpu",
                  gpu_percent=round(min(100.0, max(loads)), 1) if loads else 0.0, temp_c=temp,
                  mem_used_mb=round(used_b / 1024 ** 2) if used_b is not None else None,
-                 mem_total_mb=round(a["dedicated_mb"] if discrete else a["shared_mb"]) or None)
+                 mem_total_mb=round(a["dedicated_mb"] if discrete else a["shared_mb"]) or None,
+                 engines=engines or None,
+                 shared_used_mb=round(shared_b / 1024 ** 2) if discrete and shared_b is not None else None,
+                 shared_total_mb=round(a["shared_mb"]) if discrete else None)
         if a["vendor"] == "nvidia":                    # NVIDIA's own numbers are more complete
             extra = next(nv, None)
             if extra:
+                nv_eng = extra.pop("engines", None) or {}
                 g.update({k: v for k, v in extra.items() if v is not None and k not in ("name", "index")})
+                # Windows already lists every engine (3D, Copy, Video Decode ...); add only what it lacks.
+                for k, v in nv_eng.items():
+                    if k != "Graphics / Compute" or not engines:
+                        g.setdefault("engines", {}).setdefault(k, v)
         out.append(g)
     return out
 

@@ -20,7 +20,7 @@ const LABEL: Record<string, string> = {
   "user.recovery_codes": "New recovery codes", "session.revoke": "Session signed out", "session.revoke_others": "Signed out other devices",
   "session.sign_out_user": "User signed out everywhere", "settings.security_policies": "Security policies changed",
   "audit.export": "Audit log exported", "security.files_ack": "File changes acknowledged",
-  "security.files_rebaseline": "File baseline reset",
+  "security.files_rebaseline": "File baseline reset", "user.phone": "Phone number changed",
 };
 const label = (a: string) => LABEL[a] ?? (a.startsWith("api.") ? `${a.slice(4).toUpperCase()} request` : a);
 

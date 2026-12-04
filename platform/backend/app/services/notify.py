@@ -1,7 +1,10 @@
 """
-Notification delivery for incidents: email, Telegram, Slack, Microsoft Teams
-and generic webhooks (HMAC-signed). Channel settings are stored encrypted
-(SETTINGS_ENCRYPTION_KEY) because they contain bot tokens / webhook URLs.
+Notification delivery for incidents: email, Telegram, Slack, Microsoft Teams,
+generic webhooks (HMAC-signed), SMS (Twilio or any HTTP gateway), WhatsApp
+(Twilio or Meta's Cloud API) and on-call schedules (app/services/oncall.py
+resolves the person on call and sends through email / SMS / WhatsApp).
+Channel settings are stored encrypted (SETTINGS_ENCRYPTION_KEY) because they
+contain bot tokens, webhook URLs and API keys.
 
 Every send is retried once; the caller records the result in notification_log.
 """
@@ -10,6 +13,7 @@ import hmac
 import html
 import json
 import logging
+import re
 import smtplib
 import ssl
 import time
@@ -25,7 +29,7 @@ from app.services import app_settings as settings_store
 
 log = logging.getLogger(__name__)
 
-CHANNEL_TYPES = ("email", "telegram", "slack", "teams", "webhook")
+CHANNEL_TYPES = ("email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "oncall")
 # Required config keys per type; values in SECRET_KEYS are never sent back to the browser.
 REQUIRED = {
     "email": ("recipients",),
@@ -34,7 +38,12 @@ REQUIRED = {
     "teams": ("webhook_url",),
     "webhook": ("url",),
 }
-SECRET_KEYS = {"bot_token", "webhook_url", "url", "secret"}
+SECRET_KEYS = {"bot_token", "webhook_url", "url", "secret", "auth_token", "access_token", "token"}
+PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")
+SMS_PROVIDERS = ("twilio", "http")
+WHATSAPP_PROVIDERS = ("twilio", "meta")
+TWILIO_API = "https://api.twilio.com/2010-04-01"
+META_API = "https://graph.facebook.com/v20.0"
 TIMEOUT = 10.0
 
 SEVERITY_ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "⚪"}
@@ -75,9 +84,75 @@ def public_config(cfg: dict) -> dict:
     return {k: (mask(v) if k in SECRET_KEYS and v else v) for k, v in cfg.items()}
 
 
+def phones(v) -> list[str]:
+    items = v if isinstance(v, list) else str(v or "").replace(";", ",").replace("\n", ",").split(",")
+    out = sorted({re.sub(r"[\s\-()]", "", str(p)) for p in items if str(p).strip()})
+    bad = [p for p in out if not PHONE_RE.match(p)]
+    if bad:
+        raise ChannelConfigError(f"Phone numbers need the country code, e.g. +919876543210 (not {bad[0]}).")
+    return out
+
+
+def _need(cfg: dict, *keys: str) -> dict:
+    out = {}
+    for k in keys:
+        v = str(cfg.get(k) or "").strip()
+        if not v:
+            raise ChannelConfigError(f"'{k.replace('_', ' ')}' is required.")
+        out[k] = v
+    return out
+
+
+def _validate_phone_channel(ctype: str, cfg: dict) -> dict:
+    provider = str(cfg.get("provider") or "twilio").strip().lower()
+    allowed = SMS_PROVIDERS if ctype == "sms" else WHATSAPP_PROVIDERS
+    if provider not in allowed:
+        raise ChannelConfigError(f"Provider must be one of: {', '.join(allowed)}.")
+    clean: dict = {"provider": provider, "recipients": phones(cfg.get("recipients"))}
+    if provider == "twilio":
+        clean.update(_need(cfg, "account_sid", "auth_token", "from_number"))
+        if not re.fullmatch(r"AC[0-9a-fA-F]{32}", clean["account_sid"]):
+            raise ChannelConfigError("The Twilio account SID starts with AC followed by 32 characters.")
+        if ctype == "whatsapp" or clean["from_number"].startswith("+"):
+            phones([clean["from_number"]])
+        elif not re.fullmatch(r"[A-Za-z0-9 ]{1,11}", clean["from_number"]):
+            raise ChannelConfigError("'From' is a phone number (+…) or an alphanumeric sender ID of up to 11 characters.")
+    elif provider == "http":
+        clean.update(_need(cfg, "url"))
+        if not clean["url"].startswith(("https://", "http://")):
+            raise ChannelConfigError("The URL must start with https:// (or http://).")
+        if cfg.get("token"):
+            clean["token"] = str(cfg["token"]).strip()
+    elif provider == "meta":
+        clean.update(_need(cfg, "phone_number_id", "access_token"))
+        if not clean["phone_number_id"].isdigit():
+            raise ChannelConfigError("The WhatsApp phone number ID is the number shown in Meta → WhatsApp → API setup.")
+        clean["template_name"] = str(cfg.get("template_name") or "").strip()
+        clean["template_lang"] = str(cfg.get("template_lang") or "en").strip() or "en"
+    return clean
+
+
+def _validate_oncall(cfg: dict) -> dict:
+    try:
+        sid = int(cfg.get("schedule_id"))
+    except (TypeError, ValueError):
+        raise ChannelConfigError("Choose an on-call schedule.")
+    opt = lambda k: int(cfg[k]) if str(cfg.get(k) or "").strip().isdigit() else None  # noqa: E731
+    clean = {"schedule_id": sid, "who": "secondary" if cfg.get("who") == "secondary" else "primary",
+             "email": str(cfg.get("email", True)).lower() in ("1", "true", "yes", "on"),
+             "sms_channel_id": opt("sms_channel_id"), "whatsapp_channel_id": opt("whatsapp_channel_id")}
+    if not (clean["email"] or clean["sms_channel_id"] or clean["whatsapp_channel_id"]):
+        raise ChannelConfigError("Pick at least one way to reach the person on call (email, SMS or WhatsApp).")
+    return clean
+
+
 def validate_config(ctype: str, cfg: dict) -> dict:
     if ctype not in CHANNEL_TYPES:
         raise ChannelConfigError("Unknown channel type.")
+    if ctype in ("sms", "whatsapp"):
+        return _validate_phone_channel(ctype, cfg)
+    if ctype == "oncall":
+        return _validate_oncall(cfg)
     clean = {}
     for k in REQUIRED[ctype]:
         v = cfg.get(k)
@@ -138,6 +213,14 @@ class Message:
                 f"<table>{rows}</table><p style='white-space:pre-line'>{e(self.detail)}</p>{link}"
                 f"<p style='color:#94a3b8;font-size:12px'>InfraPulse</p></div>")
 
+    def short(self, limit: int = 320) -> str:
+        """For SMS / WhatsApp: subject, first line of the detail, link."""
+        first = (self.detail or "").strip().splitlines()[0] if (self.detail or "").strip() else ""
+        tail = f"\n{self.link}" if self.link else ""
+        body = self.subject + (f"\n{first}" if first else "")
+        room = limit - len(tail)
+        return (body if len(body) <= room else body[:max(0, room - 1)] + "…") + tail
+
     def payload(self) -> dict:
         return {"event": f"incident.{self.kind}", "incident": {
             "id": self.incident_id, "title": self.title, "severity": self.severity, "status": self.status,
@@ -186,6 +269,65 @@ def _send_webhook(cfg: dict, m: Message) -> None:
         sig = hmac.new(cfg["secret"].encode(), body, hashlib.sha256).hexdigest()
         headers["X-InfraPulse-Signature"] = f"sha256={sig}"
     _post(cfg["url"], content=body, headers=headers)
+
+
+def _each(recipients: list[str], send) -> None:
+    if not recipients:
+        raise RuntimeError("No phone numbers on this channel.")
+    errors = []
+    for to in recipients:
+        try:
+            send(to)
+        except Exception as e:
+            errors.append(f"{to[:4]}…{to[-2:]}: {str(e)[:200]}")
+    if errors:
+        raise RuntimeError(f"{len(errors)} of {len(recipients)} failed: " + "; ".join(errors))
+
+
+def _twilio(cfg: dict, to: str, body: str, whatsapp: bool) -> None:
+    pre = "whatsapp:" if whatsapp else ""
+    r = httpx.post(f"{TWILIO_API}/Accounts/{cfg['account_sid']}/Messages.json", timeout=TIMEOUT,
+                   auth=(cfg["account_sid"], cfg["auth_token"]), data={"From": pre + cfg["from_number"], "To": pre + to, "Body": body})
+    if r.status_code >= 300:
+        try:
+            raise RuntimeError(f"Twilio {r.status_code}: {r.json().get('message', '')[:200]}")
+        except ValueError:
+            raise RuntimeError(f"Twilio HTTP {r.status_code}")
+
+
+def _send_sms(cfg: dict, m: Message) -> None:
+    body = m.short(320)
+    if cfg.get("provider") == "http":
+        headers = {"User-Agent": "InfraPulse/1.0"}
+        if cfg.get("token"):
+            headers["Authorization"] = f"Bearer {cfg['token']}"
+        _each(cfg.get("recipients") or [], lambda to: _post(cfg["url"], json={"to": to, "text": body}, headers=headers))
+    else:
+        _each(cfg.get("recipients") or [], lambda to: _twilio(cfg, to, body, False))
+
+
+def _send_whatsapp(cfg: dict, m: Message) -> None:
+    body = m.short(1000)
+    if cfg.get("provider") != "meta":
+        _each(cfg.get("recipients") or [], lambda to: _twilio(cfg, to, body, True))
+        return
+    headers = {"Authorization": f"Bearer {cfg['access_token']}"}
+    url = f"{META_API}/{cfg['phone_number_id']}/messages"
+
+    def one(to: str) -> None:
+        msg: dict = {"messaging_product": "whatsapp", "to": to.lstrip("+")}
+        if cfg.get("template_name"):    # needed to start a conversation (outside the 24-hour window)
+            msg.update(type="template", template={"name": cfg["template_name"], "language": {"code": cfg.get("template_lang") or "en"},
+                                                  "components": [{"type": "body", "parameters": [{"type": "text", "text": m.short(900)}]}]})
+        else:
+            msg.update(type="text", text={"body": body, "preview_url": False})
+        r = httpx.post(url, json=msg, headers=headers, timeout=TIMEOUT)
+        if r.status_code >= 300:
+            try:
+                raise RuntimeError(f"WhatsApp {r.status_code}: {r.json().get('error', {}).get('message', '')[:200]}")
+            except ValueError:
+                raise RuntimeError(f"WhatsApp HTTP {r.status_code}")
+    _each(cfg.get("recipients") or [], one)
 
 
 def _send_email(cfg: dict, m: Message, smtp: dict) -> None:
@@ -254,6 +396,12 @@ def deliver(ctype: str, cfg: dict, m: Message, smtp: dict | None = None, retries
                 _send_webhook(cfg, m)
             elif ctype == "email":
                 _send_email(cfg, m, smtp or {})
+            elif ctype == "sms":
+                _send_sms(cfg, m)
+            elif ctype == "whatsapp":
+                _send_whatsapp(cfg, m)
+            elif ctype == "oncall":
+                return "On-call channels are sent through oncall.deliver_via (they need the schedule)."
             else:
                 return f"Unknown channel type {ctype}"
             return None

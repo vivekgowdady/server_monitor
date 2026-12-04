@@ -40,6 +40,8 @@ const Docs = lazy(() => import("./pages/Docs"));
 const Privacy = lazy(() => import("./pages/Privacy"));
 const Audit = lazy(() => import("./pages/Audit"));
 const DbHealth = lazy(() => import("./pages/DbHealth"));
+const OnCall = lazy(() => import("./pages/OnCall"));
+const ScheduledReports = lazy(() => import("./pages/ScheduledReports"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -94,6 +96,8 @@ export default function App() {
         <Route path="/dvr" element={<Gate allow={can("dvr")}><Dvr /></Gate>} />
         <Route path="/dvr/:hid" element={<Gate allow={can("dvr")}><DvrHospital /></Gate>} />
         <Route path="/reports" element={<Gate allow={can("reports")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Reports /></Suspense></Gate>} />
+        <Route path="/reports/scheduled" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><ScheduledReports /></Suspense></Gate>} />
+        <Route path="/oncall" element={<Gate allow={can("incidents")}><Suspense fallback={<div className="text-muted">Loading…</div>}><OnCall /></Suspense></Gate>} />
         <Route path="/incidents" element={<Gate allow={can("incidents")}><Incidents /></Gate>} />
         <Route path="/incidents/:id" element={<IncidentDetail />} />
         <Route path="/alerts" element={<Gate allow={isAdmin}><Alerts /></Gate>} />

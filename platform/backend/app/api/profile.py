@@ -5,6 +5,7 @@ My profile (any signed-in user), ported from the legacy auth.profile routes.
   POST   /api/profile/2fa/disable     {password, code}; refused when an admin requires 2FA
   POST   /api/profile/avatar          raw image body (PNG/JPEG/WEBP/GIF, ≤ 3 MB)
   DELETE /api/profile/avatar
+  PUT    /api/profile/phone           {phone}: for on-call SMS / WhatsApp (blank removes it)
   GET    /api/users/{id}/avatar       PNG (any signed-in user; ?v=<avatar_ver> for caching)
 
 2FA *setup* reuses /api/auth/2fa/setup and /api/auth/2fa/confirm.
@@ -121,6 +122,31 @@ async def upload_avatar(request: Request, db: Session = Depends(get_db), user: U
     """), {"u": user.id, "img": png, "t": datetime.now(timezone.utc)})
     user.avatar_ver = (user.avatar_ver or 0) + 1
     db.add(user)
+    return UserOut.of(user)
+
+
+class PhoneIn(BaseModel):
+    phone: str = Field(default="", max_length=30)
+
+
+def clean_phone(raw: str) -> str | None:
+    """E.164 or nothing; raises 422 with a readable message."""
+    from app.services import notify
+    if not raw.strip():
+        return None
+    try:
+        return notify.phones([raw])[0]
+    except notify.ChannelConfigError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.put("/profile/phone", response_model=UserOut)
+def set_phone(body: PhoneIn, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    before = user.phone or ""
+    user.phone = clean_phone(body.phone)
+    db.add(user)
+    audit.log(db, request, "user.phone", target=f"user:{user.id}", user=user,
+              detail={"changes": {"phone": [audit.mask_phone(before), audit.mask_phone(user.phone)]}})
     return UserOut.of(user)
 
 

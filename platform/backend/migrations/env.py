@@ -11,6 +11,7 @@ import app.models.dbhealth  # noqa: F401
 import app.models.cloud  # noqa: F401
 import app.models.incident  # noqa: F401
 import app.models.log  # noqa: F401
+import app.models.oncall  # noqa: F401
 import app.models.security  # noqa: F401
 import app.models.user  # noqa: F401
 from app.core.config import get_settings

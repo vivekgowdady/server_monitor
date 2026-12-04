@@ -35,7 +35,7 @@ from app.models.incident import (
 )
 from app.services import app_settings as settings_store
 from app.services import forecast as fc
-from app.services import notify
+from app.services import notify, oncall
 from app.services.metrics import as_json, effective_status, json_list, num as _num
 
 log = logging.getLogger("incident_engine")
@@ -274,7 +274,7 @@ def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=not
                 cfg = notify.decrypt_config(ch.config_enc)
                 if ch.type == "email" and smtp is None:
                     smtp = notify.smtp_settings(db)
-                err = sender(ch.type, cfg, message_for(inc, item.kind, public_url), smtp)
+                err = oncall.deliver_via(db, ch.type, cfg, message_for(inc, item.kind, public_url), smtp, sender)
             except notify.ChannelConfigError as e:
                 err = str(e)
             db.add(NotificationLog(at=now, incident_id=inc.id, channel_id=ch.id, channel_name=ch.name,

@@ -61,6 +61,7 @@ class UserOut(BaseModel):
     can_act: bool = True
     can_audit: bool = False
     recovery_codes_left: int = 0
+    phone: str = ""
 
     @classmethod
     def of(cls, u: User) -> "UserOut":
@@ -76,6 +77,7 @@ class UserOut(BaseModel):
             },
             role_label=access.ROLES.get(u.role, (u.role,))[0], pages=access.pages_of(u), can_act=access.can_act(u),
             can_audit=access.can_audit(u), recovery_codes_left=sessions.recovery_left(u) if u.totp_enabled else 0,
+            phone=u.phone or "",
         )
 
 

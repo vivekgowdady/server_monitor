@@ -19,7 +19,7 @@ from app.models.automation import ACTIONS, OPEN_STATUSES, TARGET_KEY, Automation
 from app.models.incident import SEVERITY_RANK, NotificationChannel, NotificationLog
 from app.services import app_settings as settings_store
 from app.services import metrics as m
-from app.services import notify
+from app.services import notify, oncall
 
 log = logging.getLogger("automation")
 TARGET_RE = re.compile(r"^[A-Za-z0-9_.@:+\\-][A-Za-z0-9 _.@:+\\-]{0,199}$")
@@ -260,7 +260,7 @@ def notify_approval(db: Session, act: AutomationAction, server_name: str, public
             cfg = notify.decrypt_config(ch.config_enc)
             if ch.type == "email" and smtp is None:
                 smtp = notify.smtp_settings(db)
-            err = sender(ch.type, cfg, msg, smtp)
+            err = oncall.deliver_via(db, ch.type, cfg, msg, smtp, sender)
         except notify.ChannelConfigError as e:
             err = str(e)
         db.add(NotificationLog(at=utcnow(), incident_id=None, channel_id=ch.id, channel_name=ch.name, kind="approval",

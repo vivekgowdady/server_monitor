@@ -22,6 +22,7 @@ export type User = {
   can_audit?: boolean;
   /** Unused 2FA recovery codes left. */
   recovery_codes_left?: number;
+  phone?: string;
 };
 
 type LoginResult = { two_factor_required: boolean; user: User | null };

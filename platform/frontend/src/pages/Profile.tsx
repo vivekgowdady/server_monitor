@@ -21,6 +21,7 @@ export default function Profile() {
   const [off, setOff] = useState({ password: "", code: "" });
   const [codes, setCodes] = useState<string[] | null>(null);
   const [regen, setRegen] = useState("");
+  const [phone, setPhone] = useState(user?.phone ?? "");
   const sessionFlash = useCallback((kind: "success" | "danger", msg: string) => setFlash({ kind, msg }), []);
   if (!user) return null;
 
@@ -37,6 +38,15 @@ export default function Profile() {
       setPw({ current: "", next: "", again: "" });
       setFlash({ kind: "success", msg: pw.next ? "Password changed. Other devices have been signed out." : "Email updated." });
     } catch (ex) { fail(ex); } finally { setBusy(false); }
+  }
+
+  async function savePhone(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const u = await api<User>("/profile/phone", { method: "PUT", body: { phone } });
+      setUser(u); setPhone(u.phone ?? "");
+      setFlash({ kind: "success", msg: u.phone ? "Phone saved." : "Phone removed." });
+    } catch (ex) { fail(ex); }
   }
 
   async function uploadPhoto(file: File) {
@@ -114,6 +124,14 @@ export default function Profile() {
             <div className="form-group"><label htmlFor="p-cur">Current password</label>
               <input id="p-cur" type="password" required value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} autoComplete="current-password" /></div>
             <div className="panel-actions"><button type="submit" className="btn btn-primary" disabled={busy}>Save changes</button></div>
+          </form>
+
+          <form className="panel" onSubmit={savePhone}>
+            <div className="panel-head"><div><div className="panel-title">Phone</div><div className="panel-sub">For on-call SMS / WhatsApp alerts only</div></div></div>
+            <div className="form-group"><label htmlFor="p-phone">Mobile number</label>
+              <input id="p-phone" className="mono" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+919876543210" autoComplete="tel" style={{ maxWidth: 260 }} />
+              <div className="field-hint">With the country code. Leave blank to remove it.</div></div>
+            <div className="panel-actions"><button type="submit" className="btn btn-ghost" disabled={phone === (user.phone ?? "")}>Save phone</button></div>
           </form>
 
           <div className="panel">

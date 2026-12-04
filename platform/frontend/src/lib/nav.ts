@@ -42,6 +42,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Operations",
     items: [
+      { label: "On-call", path: "/oncall", milestone: "live", page: "incidents", icon: "dot", hint: "Who answers incidents now; rotations and cover" },
       { label: "Automation", path: "/automation", milestone: "live", page: "automation", icon: "dot", hint: "Admin-approved restarts" },
     ],
   },
@@ -83,6 +84,7 @@ export const NAV: NavGroup[] = [
       { label: "Security", path: "/security", milestone: "live", page: "security", icon: "dot", hint: "Open ports, firewall, SSH, updates" },
       { label: "Audit log", path: "/audit", milestone: "live", icon: "dot", visible: (u) => !!u.can_audit, hint: "Who signed in, changed or exported what" },
       { label: "Backups", path: "/backups", milestone: "live", page: "backups", icon: "dot", hint: "Missed or failed backup jobs" },
+      { label: "Scheduled reports", path: "/reports/scheduled", milestone: "live", icon: "dot", visible: admin, hint: "Daily / weekly / monthly summaries by email" },
       { label: "Analytics", path: "/analytics", milestone: "live", page: "analytics", icon: "dot", hint: "Trends, uptime, incident stats" },
     ],
   },

@@ -38,6 +38,12 @@ def record(db: Session, action: str, *, actor_id: int | None = None, actor: str 
         _log.warning("audit write failed (%s): %s", action, e)
 
 
+def mask_phone(v: str | None) -> str:
+    """+919876543210 → +91•••••••210 (enough to tell numbers apart in the audit trail)."""
+    v = v or ""
+    return v if len(v) < 7 else v[:3] + "•" * (len(v) - 6) + v[-3:]
+
+
 def changes(before: dict, after: dict) -> dict:
     """Only the fields that changed: {field: [old, new]}."""
     out = {}

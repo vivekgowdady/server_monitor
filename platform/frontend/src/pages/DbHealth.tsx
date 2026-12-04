@@ -1,5 +1,5 @@
 /** DB Monitor → Database health: PostgreSQL, MySQL, MariaDB, MongoDB and Redis internals and graphs, read with a read-only account. */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { type Series } from "../components/Chart";
 import CloudMetrics, { COLORS, GraphCard, fmtBytes, fmtNum, type Unit } from "../components/CloudMetrics";
 import Icon from "../components/Icon";
@@ -207,6 +207,18 @@ function HostGraphs({ table, hours }: { table: string; hours: number }) {
                     series={[{ name: "CPU", data: pts(h.cpu), color: "g:ocean" }, { name: "Memory", data: pts(h.ram), color: "g:violet" }]} />;
 }
 
+/** Drivers write very long connection errors; show the first sentence and keep the rest one click away. */
+function ConnError({ msg }: { msg: string }) {
+  const short = msg.split(/\s*(?:\(configured timeouts|, Timeout:|Topology Description|[\r\n])/)[0].slice(0, 220);
+  return (
+    <div className="flash danger" style={{ margin: 0 }}>
+      <b>Can't connect.</b> {short}{short.length < msg.length && "…"}
+      {short.length < msg.length && <details style={{ marginTop: 6 }}><summary style={{ cursor: "pointer", fontSize: 12 }}>Full error</summary>
+        <div className="mono" style={{ fontSize: 11, wordBreak: "break-word", marginTop: 4 }}>{msg}</div></details>}
+    </div>
+  );
+}
+
 function DetailPanel({ id, hours }: { id: number; hours: number }) {
   const [d, setD] = useState<Detail | null>(null);
   useEffect(() => {
@@ -234,7 +246,7 @@ function DetailPanel({ id, hours }: { id: number; hours: number }) {
   const per = sn.persistence;
   return (
     <div style={{ display: "grid", gap: 14, padding: "8px 4px" }}>
-      {d.status === "down" && <div className="flash danger">Can't connect: {d.last_error}</div>}
+      {d.status === "down" && <ConnError msg={d.last_error} />}
       <div className="info-list" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(190px, 100%), 1fr))", gap: 8 }}>
         <div className="info-item"><div><b>{sn.connections ? `${sn.connections.total} / ${sn.connections.max ?? "—"}` : "—"}</b>
           <span>{sn.connections?.idle != null ? `${sn.connections.active} active · ${sn.connections.idle} idle · ${sn.connections.idle_in_tx} idle in transaction`
@@ -288,13 +300,21 @@ export default function DbHealth() {
   const [d, setD] = useState<{ targets: Target[]; can_manage: boolean } | null>(null);
   const [err, setErr] = useState("");
   const [notice, setNotice] = useState("");
-  const [open, setOpen] = useState<number | null>(null);
+  const [sel, setSel] = useState<number | null>(null);
+  const monitorRef = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [hours, setHours] = useState(6);
   const load = useCallback(() => api<{ targets: Target[]; can_manage: boolean }>("/db-health").then(setD).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
 
   const ts = d?.targets ?? [];
+  // The monitored database: the one picked, else the first reachable one (so there are graphs to see), else the first.
+  const cur = ts.find((t) => t.id === sel) ?? ts.find((t) => t.status === "ok") ?? ts[0];
+  const pick = (id: number, scroll = false) => {
+    setSel(id);
+    if (scroll) monitorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const ranges = <div className="filter-chips">{[1, 6, 24, 168].map((h) => <button key={h} type="button" className={`fchip${hours === h ? " active" : ""}`} onClick={() => setHours(h)}>{h < 24 ? `${h} h` : h === 24 ? "24 h" : "7 days"}</button>)}</div>;
   const down = ts.filter((t) => t.status === "down").length;
   const busy = ts.filter((t) => (t.conn_pct ?? 0) >= 85).length;
   const blocked = ts.reduce((a, t) => a + t.blocked, 0);
@@ -323,17 +343,36 @@ export default function DbHealth() {
           <div className="kpi-value">{secs(lag)}</div><div className="kpi-sub">across replicas</div></div>
       </div>
 
+      {cur && (
+        <div className="panel db-monitor" ref={monitorRef}>
+          <div className="panel-head">
+            <div><div className="panel-title">Monitoring · {cur.name}</div>
+              <div className="panel-sub">{ENGINES[cur.engine]?.label ?? cur.engine} {cur.version ?? ""}{cur.host ? ` · ${cur.host}${cur.port ? `:${cur.port}` : ""}` : ""} · checked {fmtAgo(cur.last_check_at)}</div></div>
+            {ranges}
+          </div>
+          {ts.length > 1 && (
+            <div className="db-pick" role="tablist" aria-label="Database to monitor">
+              {ts.map((t) => (
+                <button key={t.id} type="button" role="tab" aria-selected={t.id === cur.id} className={`db-pick-item${t.id === cur.id ? " on" : ""}`} onClick={() => pick(t.id)}>
+                  <span className={`db-pick-dot s-${t.status}`} />
+                  <span className="db-pick-text"><b>{t.name}</b>
+                    <small>{ENGINES[t.engine]?.label ?? t.engine} · {t.status === "down" ? "unreachable" : t.status === "ok"
+                      ? [t.cpu != null ? `${t.cpu.toFixed(0)}% CPU` : null, t.connections != null ? `${t.connections} conn` : null].filter(Boolean).join(" · ") || "up" : t.status}</small></span>
+                </button>))}
+            </div>)}
+          <DetailPanel key={cur.id} id={cur.id} hours={hours} />
+        </div>)}
+
       <div className="panel">
-        <div className="panel-head"><div><div className="panel-title">Databases</div><div className="panel-sub">Click a row for its graphs, queries, locks and replication</div></div>
-          <div className="filter-chips">{[1, 6, 24, 168].map((h) => <button key={h} type="button" className={`fchip${hours === h ? " active" : ""}`} onClick={() => setHours(h)}>{h < 24 ? `${h} h` : h === 24 ? "24 h" : "7 days"}</button>)}</div></div>
+        <div className="panel-head"><div><div className="panel-title">Databases</div><div className="panel-sub">Click a row to monitor it above</div></div></div>
         {!d ? <div className="text-muted">Loading…</div> : ts.length === 0 ? (
           <div className="empty-chart" style={{ minHeight: 140 }}><b>No databases yet</b>{d.can_manage ? "Add one with a read-only account to see its internals." : "An admin can add databases here."}</div>
         ) : (
           <div className="table-wrap"><table>
             <thead><tr><th>Database</th><th>Status</th><th>Connections</th><th className="hide-mobile">Throughput</th><th className="hide-mobile">CPU · memory</th><th className="hide-mobile">Cache hit</th>
               <th className="hide-mobile">Replication</th><th>Blocked / long</th><th className="hide-mobile">Size</th><th className="hide-mobile">Checked</th>{d.can_manage && <th />}</tr></thead>
-            <tbody>{ts.map((t) => [
-              <tr key={t.id} style={{ cursor: "pointer" }} onClick={() => setOpen(open === t.id ? null : t.id)}>
+            <tbody>{ts.map((t) => (
+              <tr key={t.id} className={cur?.id === t.id ? "db-row-on" : undefined} style={{ cursor: "pointer" }} onClick={() => pick(t.id, true)}>
                 <td><b>{t.name}</b><div className="text-muted" style={{ fontSize: 11 }}>{ENGINES[t.engine]?.label ?? t.engine} {t.version ?? ""}{t.group_name && ` · ${t.group_name}`}</div></td>
                 <td><span className={`badge ${BADGE[t.status]}`}>{t.status === "ok" ? "up" : t.status}</span></td>
                 <td>{t.connections != null ? <>{t.connections} / {t.max_connections}<div style={{ fontSize: 11, color: (t.conn_pct ?? 0) >= 85 ? "var(--red)" : "var(--text-muted)" }}>{t.conn_pct}%</div></> : "—"}</td>
@@ -355,8 +394,7 @@ export default function DbHealth() {
                     auth_source: t.options?.auth_source ?? "admin", srv: !!t.options?.srv, redis_db: t.options?.db ?? 0 })}>Edit</button>
                   <button className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }}
                           onClick={() => confirm(`Stop checking ${t.name} and delete its history?`) && act(`/db-health/${t.id}`, "DELETE", `${t.name} removed.`)}>Delete</button></td>}
-              </tr>,
-              open === t.id && <tr key={`${t.id}-d`}><td colSpan={d.can_manage ? 11 : 10} style={{ background: "var(--bg3)" }}><DetailPanel id={t.id} hours={hours} /></td></tr>])}
+              </tr>))}
             </tbody></table></div>)}
       </div>
       {form && <TargetForm initial={form} onClose={() => setForm(null)} onSaved={(m) => { setForm(null); setNotice(m); load(); }} />}

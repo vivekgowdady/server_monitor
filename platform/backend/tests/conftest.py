@@ -15,6 +15,7 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app.core import security  # noqa: E402
 from app.core.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import backup as _backup_models  # noqa: E402,F401
 from app.models import check as _check_models  # noqa: E402,F401
 from app.models import cloud as _cloud_models  # noqa: E402,F401
 from app.models import incident as _incident_models  # noqa: E402,F401

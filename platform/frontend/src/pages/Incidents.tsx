@@ -74,7 +74,7 @@ export default function Incidents() {
               <option value="">All severities</option>{SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source">
-              <option value="">All sources</option><option value="server">Servers</option><option value="dvr">DVRs</option><option value="dbmon">DB feeds</option><option value="check">Endpoint checks</option><option value="cloud">Cloud</option>
+              <option value="">All sources</option><option value="server">Servers</option><option value="dvr">DVRs</option><option value="dbmon">DB feeds</option><option value="check">Endpoint checks</option><option value="cloud">Cloud</option><option value="backup">Backups</option>
             </select>
             <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" aria-label="Search incidents" />
           </div>

@@ -46,6 +46,10 @@ except ImportError:
     appmon = None
 APPS_INTERVAL = int(_setting("APPS_INTERVAL", "60"))  # seconds between Docker / services snapshots
 try:
+    import inventory                                  # hardware inventory + security posture (read-only)
+except ImportError:
+    inventory = None
+try:
     import logmon                                     # journald / log files / Event Log (read-only)
 except ImportError:
     logmon = None
@@ -768,6 +772,7 @@ def collect_metrics():
         "gpu_info": get_gpu_info(),
         "system_info": get_system_info(),
         **(appmon.collect(APPS_INTERVAL) if appmon else {}),
+        **(inventory.collect() if inventory else {}),
         "disk_partitions": disk_partitions,
         "disk_io": {
             "read_mb": round(dio.read_bytes / 1024**2, 2) if dio else 0,

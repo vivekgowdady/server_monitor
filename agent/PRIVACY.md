@@ -12,6 +12,11 @@ health of this computer. This notice explains what it does and does not do.
   GPU load, memory, temperature and power where available.
 - **Running programs:** the names, process IDs, status and CPU/memory use of
   the busiest processes, and the names and status of PM2 applications.
+- **Hardware and security settings** (a few times a day): manufacturer, model
+  and serial number, CPU, memory and disk models and sizes, whether it is a
+  virtual machine, which network ports are open and by which program, firewall
+  and antivirus status, SSH login settings, pending updates and reboots, and
+  the number of failed SSH logins.
 - **Containers and services:** names and state of Docker containers and
   system services (read-only).
 - **Warning and error log messages:** from the system log (journald or

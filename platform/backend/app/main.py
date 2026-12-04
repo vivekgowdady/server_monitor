@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api import (
-    agents, alerts, auth, checks, cloud, dbmon, dvr, home, incidents, logs, overview, profile, reports, review, routing, servers,
+    agents, alerts, auth, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, overview, profile, reports, review, routing, servers,
     settings, terminal, users,
 )
 from app.core.config import get_settings
@@ -77,10 +77,11 @@ def create_app() -> FastAPI:
         # Session cookies are SameSite=Lax; additionally require a custom
         # header on every state-changing call. Browsers can't send it
         # cross-site without a CORS preflight, which this API never allows.
-        # /api/agent/* is called by installers with a token, never a cookie.
+        # /api/agent/* is called by installers with a token, never a cookie;
+        # /api/ping/<token> by backup jobs (the token is the credential).
         path = request.url.path
         if request.method not in _SAFE_METHODS and path.startswith("/api/") \
-                and not path.startswith("/api/agent/") \
+                and not path.startswith(("/api/agent/", "/api/ping/")) \
                 and request.headers.get("x-requested-with") != "XMLHttpRequest":
             return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
         return await call_next(request)
@@ -116,6 +117,9 @@ def create_app() -> FastAPI:
     app.include_router(terminal.router, prefix="/api")
     app.include_router(review.router, prefix="/api")
     app.include_router(cloud.router, prefix="/api")
+    app.include_router(inventory.router, prefix="/api")
+    app.include_router(backups.router, prefix="/api")
+    app.include_router(insights.router, prefix="/api")
     return app
 
 

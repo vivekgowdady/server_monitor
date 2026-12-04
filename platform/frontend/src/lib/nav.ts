@@ -47,19 +47,19 @@ export const NAV: NavGroup[] = [
     label: "Infrastructure",
     items: [
       { label: "CCTV / DVR", path: "/dvr", milestone: "live", icon: "dot", visible: (u) => u.permissions.dvr, hint: "NVR connectivity per hospital" },
-      { label: "Virtual machines", path: "/vms", milestone: "Later", icon: "dot" },
+      { label: "Virtual machines", path: "/vms", milestone: "live", icon: "dot", visible: servers, hint: "VMs found by agents, and EC2" },
       { label: "Cloud resources", path: "/cloud", milestone: "live", icon: "dot", visible: servers, hint: "AWS EC2, RDS, S3" },
       { label: "Agents", path: "/agents", milestone: "live", icon: "dot", visible: admin, hint: "Install on Linux or Windows" },
-      { label: "Hardware inventory", path: "/inventory", milestone: "Later", icon: "dot" },
+      { label: "Hardware inventory", path: "/inventory", milestone: "live", icon: "dot", visible: servers, hint: "Model, serial, CPU, memory, disks" },
     ],
   },
   {
     label: "Network",
     items: [
       { label: "Endpoints", path: "/network/endpoints", milestone: "live", icon: "dot", visible: servers, hint: "HTTP, TCP, SSL, RTSP checks" },
-      { label: "Network devices", path: "/network/devices", milestone: "Later", icon: "dot" },
-      { label: "VPN", path: "/network/vpn", milestone: "Later", icon: "dot" },
-      { label: "Topology", path: "/network/topology", milestone: "Later", icon: "dot" },
+      { label: "Network devices", path: "/network/devices", milestone: "live", icon: "dot", visible: servers, hint: "Routers, switches, firewalls by ping" },
+      { label: "VPN", path: "/network/vpn", milestone: "live", icon: "dot", visible: servers, hint: "Site-to-site tunnels" },
+      { label: "Topology", path: "/network/topology", milestone: "live", icon: "dot", visible: servers, hint: "Sites and what runs there" },
     ],
   },
   {
@@ -78,9 +78,9 @@ export const NAV: NavGroup[] = [
       { label: "Logs", path: "/logs", milestone: "live", icon: "dot", visible: servers, hint: "Warnings and errors from every server" },
       { label: "AI review", path: "/review", milestone: "live", icon: "dot", visible: admin, hint: "AI summary of the whole fleet" },
       { label: "SQL terminal", path: "/terminal", milestone: "live", icon: "dot", visible: admin, hint: "Read-only queries on metric tables" },
-      { label: "Security", path: "/security", milestone: "Later", icon: "dot", visible: admin },
-      { label: "Backups", path: "/backups", milestone: "Later", icon: "dot" },
-      { label: "Analytics", path: "/analytics", milestone: "Later", icon: "dot" },
+      { label: "Security", path: "/security", milestone: "live", icon: "dot", visible: servers, hint: "Open ports, firewall, SSH, updates" },
+      { label: "Backups", path: "/backups", milestone: "live", icon: "dot", visible: servers, hint: "Missed or failed backup jobs" },
+      { label: "Analytics", path: "/analytics", milestone: "live", icon: "dot", visible: servers, hint: "Trends, uptime, incident stats" },
     ],
   },
 ];

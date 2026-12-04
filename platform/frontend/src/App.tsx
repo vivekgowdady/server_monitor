@@ -29,6 +29,12 @@ const Apps = lazy(() => import("./pages/Apps"));
 const Terminal = lazy(() => import("./pages/Terminal"));
 const Review = lazy(() => import("./pages/Review"));
 const Cloud = lazy(() => import("./pages/Cloud"));
+const Inventory = lazy(() => import("./pages/Inventory"));
+const Vms = lazy(() => import("./pages/Vms"));
+const Security = lazy(() => import("./pages/Security"));
+const Backups = lazy(() => import("./pages/Backups"));
+const Topology = lazy(() => import("./pages/Topology"));
+const Analytics = lazy(() => import("./pages/Analytics"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -64,6 +70,10 @@ export default function App() {
         <Route path="/logs" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
         {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
           <Route key={k} path={`/apps/${k}`} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
+        {([["/inventory", <Inventory />], ["/vms", <Vms />], ["/security", <Security />], ["/backups", <Backups />],
+           ["/network/topology", <Topology />], ["/analytics", <Analytics />],
+           ["/network/devices", <Endpoints mode="device" />], ["/network/vpn", <Endpoints mode="vpn" />]] as [string, JSX.Element][]).map(([p, el]) => (
+          <Route key={p} path={p} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
         <Route path="/cloud" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
         <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
         <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />

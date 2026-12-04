@@ -12,7 +12,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-KINDS = ("tcp", "rtsp", "http", "ssl")
+KINDS = ("tcp", "rtsp", "http", "ssl", "ping")
+CATEGORIES = ("endpoint", "device", "vpn")   # Network → Endpoints / Network devices / VPN
+DEVICE_TYPES = ("router", "switch", "firewall", "access_point", "nvr", "camera", "printer", "ups", "server", "other")
 INTERVALS = (30, 60, 120, 300, 600, 900, 1800, 3600)
 
 
@@ -42,6 +44,9 @@ class EndpointCheck(Base):
     last_change_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     cert_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    category: Mapped[str] = mapped_column(String(10), default="endpoint")
+    device_type: Mapped[str] = mapped_column(String(20), default="")
+    packet_loss: Mapped[float | None] = mapped_column(Float)          # last ping, %
 
 
 class EndpointCheckResult(Base):

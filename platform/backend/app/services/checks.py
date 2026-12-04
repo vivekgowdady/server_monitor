@@ -6,6 +6,8 @@ Endpoint checks: probes and the background runner.
   http   GET a URL: expected status codes, optional text the page must contain;
          for https also the certificate's expiry
   ssl    TLS handshake to host[:port]: trusted? expired? expiring soon?
+  ping   ICMP echo (the system ping command, no extra privileges): replies,
+         average round trip and packet loss; 50 %+ loss shows as a warning
 
 A check is "down" only after `fail_threshold` failures in a row (one failure
 shows as "warning" while it is being confirmed), so a blip never pages anyone.
@@ -15,6 +17,8 @@ import logging
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -50,7 +54,8 @@ class Probe:
     latency_ms: float | None
     message: str
     cert_expires_at: datetime | None = None
-    cert_warning: str = ""
+    cert_warning: str = ""          # any "up, but…" warning (certificate due, packet loss)
+    packet_loss: float | None = None
 
 
 # ── targets ──────────────────────────────────────────────────────────────────
@@ -243,6 +248,74 @@ def probe_http(c: dict, now: datetime) -> Probe:
     return p
 
 
+PING_COUNT = 4
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-:]{0,252}$")
+
+
+def valid_ping_host(host: str) -> bool:
+    """A bare host name or IP: never something ping could read as an option, never host:port."""
+    if not _HOST_RE.match(host or ""):
+        return False
+    if ":" in host:                                   # only an IPv6 address may contain colons
+        import ipaddress  # noqa: PLC0415
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+    return True
+
+
+def parse_ping(out: str) -> tuple[int, int, float | None]:
+    """(sent, received, average ms) from Linux / macOS / Windows ping output."""
+    sent = recv = 0
+    m = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", out)
+    if m:
+        sent, recv = int(m.group(1)), int(m.group(2))
+    else:
+        m = re.search(r"Sent = (\d+), Received = (\d+)", out)
+        if m:
+            sent, recv = int(m.group(1)), int(m.group(2))
+    avg = None
+    m = re.search(r"= [\d.]+/([\d.]+)/", out)                    # rtt min/avg/max/mdev = a/b/c/d ms
+    if m:
+        avg = float(m.group(1))
+    else:
+        m = re.search(r"Average = (\d+)ms", out)
+        if m:
+            avg = float(m.group(1))
+    if recv and "TTL expired" in out and "Reply from" not in out.replace("TTL expired", ""):
+        recv = 0                                                  # Windows counts router errors as replies
+    return sent, recv, avg
+
+
+def probe_ping(host: str, timeout: float) -> Probe:
+    if not valid_ping_host(host):
+        return Probe(False, None, "Enter a host name or IP address")
+    per = max(1, int(timeout))
+    if sys.platform == "win32":
+        cmd = ["ping", "-n", str(PING_COUNT), "-w", str(per * 1000), host]
+    else:
+        cmd = ["ping", "-n", "-c", str(PING_COUNT), "-W", str(per), "-i", "0.3", host]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=per * PING_COUNT + 5, errors="replace",
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except FileNotFoundError:
+        return Probe(False, None, "The ping command isn't installed on this server")
+    except subprocess.TimeoutExpired:
+        return Probe(False, None, "Timed out", packet_loss=100.0)
+    sent, recv, avg = parse_ping(r.stdout + r.stderr)
+    if not sent:
+        if "could not find host" in r.stdout.lower() or "unknown host" in (r.stdout + r.stderr).lower() \
+                or "name or service not known" in r.stderr.lower():
+            return Probe(False, None, "Host name not found")
+        return Probe(False, None, (r.stderr or r.stdout).strip()[:200] or "No replies", packet_loss=100.0)
+    loss = round((sent - recv) * 100 / sent, 1)
+    if not recv:
+        return Probe(False, None, f"No replies ({sent} sent)", packet_loss=100.0)
+    msg = f"{recv}/{sent} replies" + (f", average {avg:g} ms" if avg is not None else "")
+    return Probe(True, avg, msg, packet_loss=loss, cert_warning=f"{loss:g}% packet loss" if loss >= 50 else "")
+
+
 def probe(c: dict, now: datetime | None = None) -> Probe:
     """Run one check (a plain dict of its settings). Never raises."""
     now = now or utcnow()
@@ -256,6 +329,8 @@ def probe(c: dict, now: datetime | None = None) -> Probe:
             return probe_ssl(c["target"], c["timeout_secs"], c["verify_tls"], c["cert_warn_days"], now)
         if c["kind"] == "http":
             return probe_http(c, now)
+        if c["kind"] == "ping":
+            return probe_ping(c["target"].strip(), c["timeout_secs"])
         return Probe(False, None, f"Unknown check type {c['kind']}")
     except ValueError as e:
         return Probe(False, None, str(e))
@@ -287,6 +362,7 @@ def apply(db: Session, c: EndpointCheck, p: Probe, now: datetime) -> None:
     c.last_latency_ms = p.latency_ms
     if p.cert_expires_at is not None:
         c.cert_expires_at = p.cert_expires_at
+    c.packet_loss = p.packet_loss
     db.add(EndpointCheckResult(check_id=c.id, ts=now, ok=p.ok, status=status, latency_ms=p.latency_ms, message=message[:500]))
 
 
@@ -324,6 +400,9 @@ def purge(db: Session, now: datetime) -> int:
     # Agent logs follow the same retention.
     from app.models.log import LogEntry  # noqa: PLC0415
     n += db.execute(delete(LogEntry).where(LogEntry.ts < now - timedelta(days=days))).rowcount or 0
+    from app.models.backup import BackupRun  # noqa: PLC0415
+    # Backup history is short and useful for longer: keep at least 30 days.
+    n += db.execute(delete(BackupRun).where(BackupRun.ts < now - timedelta(days=max(days, 30)))).rowcount or 0
     return n
 
 

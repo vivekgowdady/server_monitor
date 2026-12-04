@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.api.servers import servers_user
 from app.core.db import get_db
-from app.models.check import INTERVALS, KINDS, EndpointCheck, EndpointCheckResult
+from app.models.check import CATEGORIES, DEVICE_TYPES, INTERVALS, KINDS, EndpointCheck, EndpointCheckResult
 from app.models.user import User
 from app.services import checks as runner
 
@@ -52,6 +52,8 @@ class CheckIn(BaseModel):
     cert_warn_days: int = Field(default=14, ge=1, le=365)
     enabled: bool = True
     alerts_enabled: bool = True
+    category: str = "endpoint"
+    device_type: str = ""
 
     @field_validator("name", "target", "group_name", "keyword", "expected_status")
     @classmethod
@@ -63,6 +65,20 @@ class CheckIn(BaseModel):
     def _kind(cls, v: str) -> str:
         if v not in KINDS:
             raise ValueError(f"Type must be one of {', '.join(KINDS)}")
+        return v
+
+    @field_validator("category")
+    @classmethod
+    def _category(cls, v: str) -> str:
+        if v not in CATEGORIES:
+            raise ValueError(f"Category must be one of {', '.join(CATEGORIES)}")
+        return v
+
+    @field_validator("device_type")
+    @classmethod
+    def _device_type(cls, v: str) -> str:
+        if v and v not in DEVICE_TYPES:
+            raise ValueError(f"Device type must be one of {', '.join(DEVICE_TYPES)}")
         return v
 
     @field_validator("interval_secs")
@@ -80,6 +96,9 @@ class CheckIn(BaseModel):
                 raise ValueError("Enter a full URL starting with http:// or https://")
             if not runner.validate_expected(self.expected_status):
                 raise ValueError("Expected status: use codes, ranges or classes, e.g. 200-399, 200,204 or 2xx")
+        elif self.kind == "ping":
+            if not runner.valid_ping_host(t):
+                raise ValueError("Target: enter a host name or IP address (no port)")
         else:
             try:
                 runner.split_host_port(t, None if self.kind == "tcp" else {"rtsp": 554, "ssl": 443}[self.kind])
@@ -115,6 +134,7 @@ def _out(c: EndpointCheck, stats: dict | None = None) -> dict:
         "status": c.status, "last_checked_at": _iso(c.last_checked_at), "last_latency_ms": c.last_latency_ms,
         "last_message": c.last_message, "last_change_at": _iso(c.last_change_at),
         "consecutive_failures": c.consecutive_failures, "cert_expires_at": _iso(exp), "cert_days_left": days,
+        "category": c.category or "endpoint", "device_type": c.device_type or "", "packet_loss": c.packet_loss,
         **(stats or {"uptime_24h": None, "avg_latency_24h": None, "samples_24h": 0}),
     }
 
@@ -127,15 +147,18 @@ def _get(db: Session, check_id: int) -> EndpointCheck:
 
 
 @router.get("")
-def list_checks(db: Session = Depends(get_db), user: User = Depends(servers_user)):
+def list_checks(category: str | None = None, db: Session = Depends(get_db), user: User = Depends(servers_user)):
     stats = _stats_24h(db)
-    items = [_out(c, stats.get(c.id)) for c in db.scalars(select(EndpointCheck).order_by(EndpointCheck.group_name, EndpointCheck.name))]
+    q = select(EndpointCheck).order_by(EndpointCheck.group_name, EndpointCheck.name)
+    if category in CATEGORIES:
+        q = q.where(EndpointCheck.category == category)
+    items = [_out(c, stats.get(c.id)) for c in db.scalars(q)]
     counts = {s: sum(1 for c in items if c["status"] == s) for s in ("up", "warning", "down", "pending", "paused")}
     lat = [c["avg_latency_24h"] for c in items if c["avg_latency_24h"] is not None]
     return {"checks": items, "summary": {**counts, "total": len(items),
                                          "certs_expiring_30d": sum(1 for c in items if c["cert_days_left"] is not None and c["cert_days_left"] <= 30),
                                          "avg_latency_ms": round(sum(lat) / len(lat), 1) if lat else None},
-            "can_manage": user.is_admin, "kinds": list(KINDS), "intervals": list(INTERVALS)}
+            "can_manage": user.is_admin, "kinds": list(KINDS), "intervals": list(INTERVALS), "device_types": list(DEVICE_TYPES)}
 
 
 @router.get("/{check_id}/history")
@@ -214,5 +237,5 @@ def run(check_id: int, db: Session = Depends(get_db), _: User = Depends(require_
 def test(body: CheckIn, _: User = Depends(require_admin)):
     p = runner.probe({**body.model_dump(), "id": 0})
     exp = p.cert_expires_at
-    return {"ok": p.ok, "latency_ms": p.latency_ms, "message": p.message, "cert_warning": p.cert_warning,
+    return {"ok": p.ok, "latency_ms": p.latency_ms, "message": p.message, "cert_warning": p.cert_warning, "packet_loss": p.packet_loss,
             "cert_expires_at": _iso(exp)}

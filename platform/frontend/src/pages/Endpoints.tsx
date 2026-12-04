@@ -4,7 +4,9 @@ import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDateTime, fmtDuration } from "../lib/format";
 
-type Kind = "tcp" | "rtsp" | "http" | "ssl";
+type Kind = "tcp" | "rtsp" | "http" | "ssl" | "ping";
+/** One page, three uses: Network → Endpoints, Network devices and VPN. */
+export type Mode = "endpoint" | "device" | "vpn";
 type Check = {
   id: number; name: string; kind: Kind; target: string; group_name: string; interval_secs: number; timeout_secs: number;
   fail_threshold: number; expected_status: string; keyword: string; verify_tls: boolean; cert_warn_days: number;
@@ -12,19 +14,33 @@ type Check = {
   last_checked_at: string | null; last_latency_ms: number | null; last_message: string; last_change_at: string | null;
   consecutive_failures: number; cert_expires_at: string | null; cert_days_left: number | null;
   uptime_24h: number | null; avg_latency_24h: number | null; samples_24h: number;
+  category: Mode; device_type: string; packet_loss: number | null;
 };
 type Summary = { up: number; warning: number; down: number; pending: number; paused: number; total: number;
   certs_expiring_30d: number; avg_latency_ms: number | null };
-type ListOut = { checks: Check[]; summary: Summary; can_manage: boolean; intervals: number[] };
+type ListOut = { checks: Check[]; summary: Summary; can_manage: boolean; intervals: number[]; device_types: string[] };
 type Hist = { check: Check; hours: number; points: { t: string; ok: boolean; status: string; latency_ms: number | null }[];
   failures: { t: string; status: string; message: string }[]; uptime: number | null; samples: number;
   avg_latency_ms: number | null; p95_latency_ms: number | null };
-type TestOut = { ok: boolean; latency_ms: number | null; message: string; cert_warning: string; cert_expires_at: string | null };
+type TestOut = { ok: boolean; latency_ms: number | null; message: string; cert_warning: string; cert_expires_at: string | null; packet_loss?: number | null };
 
-const KIND_LABEL: Record<Kind, string> = { tcp: "TCP port", rtsp: "RTSP (NVR / camera)", http: "HTTP / HTTPS", ssl: "SSL certificate" };
-const KIND_SHORT: Record<Kind, string> = { tcp: "TCP", rtsp: "RTSP", http: "HTTP", ssl: "SSL" };
+const KIND_LABEL: Record<Kind, string> = { tcp: "TCP port", rtsp: "RTSP (NVR / camera)", http: "HTTP / HTTPS", ssl: "SSL certificate", ping: "Ping (ICMP)" };
+const KIND_SHORT: Record<Kind, string> = { tcp: "TCP", rtsp: "RTSP", http: "HTTP", ssl: "SSL", ping: "Ping" };
 const PLACEHOLDER: Record<Kind, string> = { tcp: "10.0.0.5:5432", rtsp: "192.168.1.20  (port 554 by default)",
-  http: "https://api.example.com/health", ssl: "example.com  (port 443 by default)" };
+  http: "https://api.example.com/health", ssl: "example.com  (port 443 by default)", ping: "192.168.1.1" };
+const DEVICE_LABEL: Record<string, string> = { router: "Router", switch: "Switch", firewall: "Firewall", access_point: "Access point",
+  nvr: "NVR", camera: "Camera", printer: "Printer", ups: "UPS", server: "Server", other: "Other" };
+const MODE: Record<Mode, { title: string; sub: string; add: string; noun: string; kinds: Kind[]; group: string; groupHint: string; empty: string }> = {
+  endpoint: { title: "Endpoints", sub: "Port, RTSP, HTTP and certificate checks, run from this server on a schedule", add: "+ Add check",
+    noun: "check", kinds: ["http", "tcp", "rtsp", "ssl", "ping"], group: "Group (optional)", groupHint: "e.g. Kangaroo Care NVRs",
+    empty: "Add one to watch a port, an NVR's RTSP service, a website or API, or a certificate." },
+  device: { title: "Network devices", sub: "Routers, switches, firewalls, access points and other devices, watched by ping or port", add: "+ Add device",
+    noun: "device", kinds: ["ping", "tcp", "http"], group: "Site", groupHint: "e.g. Vatika hospital",
+    empty: "Add your routers, switches, firewalls and access points. Each is pinged on a schedule; packet loss and response time are recorded." },
+  vpn: { title: "VPN", sub: "Site-to-site tunnels, checked by reaching an address on the far side", add: "+ Add tunnel",
+    noun: "tunnel", kinds: ["ping", "tcp"], group: "Remote site", groupHint: "e.g. JP Nagar clinic",
+    empty: "Add a tunnel by pinging an address that is only reachable through it (the remote router's LAN IP), so a down tunnel shows as down." },
+};
 const STATUS_BADGE: Record<Check["status"], string> = { up: "badge-online", down: "badge-offline", warning: "badge-warning",
   pending: "badge-info", paused: "badge-info" };
 const every = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : s < 3600 ? `${s / 60} minutes` : "1 hour");
@@ -42,19 +58,23 @@ function Modal({ title, onClose, children, width }: { title: string; onClose: ()
 }
 
 const BLANK = { name: "", kind: "http" as Kind, target: "", group_name: "", interval_secs: 60, timeout_secs: 10, fail_threshold: 2,
-  expected_status: "200-399", keyword: "", verify_tls: true, cert_warn_days: 14, enabled: true, alerts_enabled: true };
+  expected_status: "200-399", keyword: "", verify_tls: true, cert_warn_days: 14, enabled: true, alerts_enabled: true,
+  category: "endpoint" as Mode, device_type: "" };
 
-function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | null; intervals: number[]; onClose: () => void; onSaved: (m: string) => void }) {
-  const [f, setF] = useState(initial ? { ...BLANK, ...initial } : BLANK);
+function CheckForm({ initial, intervals, onClose, onSaved, mode = "endpoint", deviceTypes = [] }: { initial: Check | null; intervals: number[];
+  onClose: () => void; onSaved: (m: string) => void; mode?: Mode; deviceTypes?: string[] }) {
+  const M = MODE[mode];
+  const [f, setF] = useState(initial ? { ...BLANK, ...initial } : { ...BLANK, category: mode, kind: M.kinds[0], timeout_secs: mode === "endpoint" ? 10 : 2,
+    device_type: mode === "device" ? "router" : "" });
   const [err, setErr] = useState("");
   const [test, setTest] = useState<TestOut | null>(null);
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => { setF((p) => ({ ...p, [k]: v })); setTest(null); };
   const body = () => {
     const { name, kind, target, group_name, interval_secs, timeout_secs, fail_threshold, expected_status, keyword, verify_tls,
-      cert_warn_days, enabled, alerts_enabled } = f;
+      cert_warn_days, enabled, alerts_enabled, category, device_type } = f;
     return { name, kind, target, group_name, interval_secs, timeout_secs, fail_threshold, expected_status, keyword, verify_tls,
-      cert_warn_days, enabled, alerts_enabled };
+      cert_warn_days, enabled, alerts_enabled, category, device_type };
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -62,7 +82,7 @@ function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | 
     try {
       if (initial) await api(`/checks/${initial.id}`, { method: "PUT", body: body() });
       else await api("/checks", { method: "POST", body: body() });
-      onSaved(initial ? `Check '${f.name}' saved.` : `Check '${f.name}' added. First result within a few seconds.`);
+      onSaved(initial ? `'${f.name}' saved.` : `'${f.name}' added. First result within a few seconds.`);
     } catch (ex) { setErr(ex instanceof Error ? ex.message : "Could not save"); }
   }
   async function runTest() {
@@ -73,19 +93,27 @@ function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | 
   }
   const tls = f.kind === "ssl" || (f.kind === "http" && f.target.toLowerCase().startsWith("https"));
   return (
-    <Modal title={initial ? `Edit check: ${initial.name}` : "Add endpoint check"} onClose={onClose} width={640}>
+    <Modal title={initial ? `Edit ${M.noun}: ${initial.name}` : mode === "endpoint" ? "Add endpoint check" : `Add ${M.noun}`} onClose={onClose} width={640}>
       <form onSubmit={submit}>
         <div className="grid-2">
           <div className="form-group"><label htmlFor="k-name">Name</label>
-            <input id="k-name" type="text" required maxLength={120} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Billing API" /></div>
-          <div className="form-group"><label htmlFor="k-kind">Type</label>
+            <input id="k-name" type="text" required maxLength={120} value={f.name} onChange={(e) => set("name", e.target.value)}
+                   placeholder={mode === "device" ? "Core switch" : mode === "vpn" ? "HQ ⇄ JP Nagar" : "Billing API"} /></div>
+          <div className="form-group"><label htmlFor="k-kind">{mode === "endpoint" ? "Type" : "Check by"}</label>
             <select id="k-kind" value={f.kind} onChange={(e) => set("kind", e.target.value as Kind)}>
-              {(Object.keys(KIND_LABEL) as Kind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+              {M.kinds.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
             </select></div>
         </div>
-        <div className="form-group"><label htmlFor="k-target">{f.kind === "http" ? "URL" : "Host and port"}</label>
+        {mode === "device" && (
+          <div className="form-group"><label htmlFor="k-dt">Device type</label>
+            <select id="k-dt" value={f.device_type} onChange={(e) => set("device_type", e.target.value)}>
+              {deviceTypes.map((t) => <option key={t} value={t}>{DEVICE_LABEL[t] ?? t}</option>)}
+            </select></div>
+        )}
+        <div className="form-group"><label htmlFor="k-target">{f.kind === "http" ? "URL" : f.kind === "ping" ? (mode === "vpn" ? "Address on the far side of the tunnel" : "Host name or IP") : "Host and port"}</label>
           <input id="k-target" type="text" required className="mono" value={f.target} onChange={(e) => set("target", e.target.value)} placeholder={PLACEHOLDER[f.kind]} />
-          {f.kind === "rtsp" && <div className="field-hint">Sends an RTSP OPTIONS request. A camera asking for a login still counts as up.</div>}</div>
+          {f.kind === "rtsp" && <div className="field-hint">Sends an RTSP OPTIONS request. A camera asking for a login still counts as up.</div>}
+          {f.kind === "ping" && <div className="field-hint">Sends 4 pings. Up when any reply comes back; 50% or more loss shows as a warning.</div>}</div>
         <div className="grid-3">
           <div className="form-group"><label htmlFor="k-int">Check every</label>
             <select id="k-int" value={f.interval_secs} onChange={(e) => set("interval_secs", Number(e.target.value))}>
@@ -114,8 +142,9 @@ function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | 
               Require a trusted certificate</label>
           </div>
         )}
-        <div className="form-group"><label htmlFor="k-grp">Group (optional)</label>
-          <input id="k-grp" type="text" maxLength={120} value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="e.g. Kangaroo Care NVRs" /></div>
+        <div className="form-group"><label htmlFor="k-grp">{M.group}</label>
+          <input id="k-grp" type="text" maxLength={120} value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder={M.groupHint} />
+          {mode !== "endpoint" && <div className="field-hint">Used to group devices and tunnels by site on the Topology page.</div>}</div>
         <div style={{ display: "flex", gap: 20, flexWrap: "wrap", marginBottom: 12 }}>
           <label className="checkbox-row" style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input type="checkbox" checked={f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Check is on</label>
@@ -125,6 +154,7 @@ function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | 
         {test && (
           <div className={`flash ${test.ok ? (test.cert_warning ? "warning" : "success") : "danger"}`} style={{ display: "block", marginBottom: 12 }}>
             <b>{test.ok ? "Works" : "Fails"}</b>{test.latency_ms != null && ` · ${ms(test.latency_ms)}`} · {test.message}
+            {test.packet_loss != null && test.packet_loss > 0 && ` · ${test.packet_loss}% loss`}
             {test.cert_warning && <div>{test.cert_warning}</div>}
             {test.cert_expires_at && !test.cert_warning && <div>Certificate valid until {fmtDateTime(test.cert_expires_at)}</div>}
           </div>
@@ -133,7 +163,7 @@ function CheckForm({ initial, intervals, onClose, onSaved }: { initial: Check | 
         <div className="modal-footer">
           <button type="button" className="btn btn-ghost" disabled={busy || !f.target} onClick={runTest} style={{ marginRight: "auto" }}>{busy ? "Testing…" : "Test now"}</button>
           <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn btn-primary">{initial ? "Save check" : "Add check"}</button>
+          <button type="submit" className="btn btn-primary">{initial ? "Save" : M.add.replace("+ ", "")}</button>
         </div>
       </form>
     </Modal>
@@ -191,7 +221,8 @@ function HistoryModal({ check, onClose }: { check: Check; onClose: () => void })
   );
 }
 
-export default function Endpoints() {
+export default function Endpoints({ mode = "endpoint" }: { mode?: Mode }) {
+  const M = MODE[mode];
   const [d, setD] = useState<ListOut | null>(null);
   const [flash, setFlash] = useState<{ kind: string; msg: string } | null>(null);
   const [filter, setFilter] = useState<"all" | "down" | "warning" | "up" | "paused">("all");
@@ -200,7 +231,7 @@ export default function Endpoints() {
   const [view, setView] = useState<Check | null>(null);
   const [running, setRunning] = useState<number | null>(null);
 
-  const load = useCallback(() => api<ListOut>("/checks").then(setD).catch((e) => setFlash({ kind: "danger", msg: e.message })), []);
+  const load = useCallback(() => api<ListOut>(`/checks?category=${mode}`).then(setD).catch((e) => setFlash({ kind: "danger", msg: e.message })), [mode]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
 
   async function runNow(c: Check) {
@@ -210,8 +241,8 @@ export default function Endpoints() {
     finally { setRunning(null); }
   }
   async function remove(c: Check) {
-    if (!confirm(`Delete the check '${c.name}' and its history?`)) return;
-    try { await api(`/checks/${c.id}`, { method: "DELETE" }); setFlash({ kind: "success", msg: `Check '${c.name}' deleted.` }); load(); }
+    if (!confirm(`Delete the ${M.noun} '${c.name}' and its history?`)) return;
+    try { await api(`/checks/${c.id}`, { method: "DELETE" }); setFlash({ kind: "success", msg: `'${c.name}' deleted.` }); load(); }
     catch (e) { setFlash({ kind: "danger", msg: e instanceof Error ? e.message : "Could not delete" }); }
   }
 
@@ -223,8 +254,8 @@ export default function Endpoints() {
   return (
     <>
       <div className="page-header">
-        <div><h1>Endpoints</h1><p>Port, RTSP, HTTP and certificate checks, run from this server on a schedule</p></div>
-        {d?.can_manage && <button className="btn btn-primary" onClick={() => setEdit("new")}>+ Add check</button>}
+        <div><h1>{M.title}</h1><p>{M.sub}</p></div>
+        {d?.can_manage && <button className="btn btn-primary" onClick={() => setEdit("new")}>{M.add}</button>}
       </div>
       {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
 
@@ -249,24 +280,26 @@ export default function Endpoints() {
             {([["all", "All"], ["down", `Down (${s?.down ?? 0})`], ["warning", `Warning (${s?.warning ?? 0})`], ["up", `Up (${s?.up ?? 0})`], ["paused", `Paused (${s?.paused ?? 0})`]] as const).map(([k, l]) => (
               <button key={k} type="button" className={`fchip${filter === k ? " active" : ""}`} onClick={() => setFilter(k)}>{l}</button>))}
           </div>
-          <input type="search" placeholder="Search name, target or group…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
+          <input type="search" placeholder={mode === "endpoint" ? "Search name, target or group…" : "Search name, address or site…"} value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
         </div>
         {d && d.checks.length === 0 ? (
-          <div className="empty-chart" style={{ minHeight: 160 }}><b>No checks yet</b>
-            {d.can_manage ? "Add one to watch a port, an NVR's RTSP service, a website or API, or a certificate." : "An admin can add checks."}</div>
+          <div className="empty-chart" style={{ minHeight: 160 }}><b>Nothing added yet</b>
+            {d.can_manage ? M.empty : "An admin can add them."}</div>
         ) : (
           <div className="table-wrap"><table>
             <thead><tr><th>Check</th><th>Type</th><th>Target</th><th>Status</th><th>Response</th><th className="hide-mobile">Uptime 24h</th>
               <th className="hide-mobile">Certificate</th><th className="hide-mobile">Last check</th>{d?.can_manage && <th />}</tr></thead>
             <tbody>{shown.map((c) => (
               <tr key={c.id} style={{ cursor: "pointer" }} onClick={() => setView(c)}>
-                <td><div style={{ fontWeight: 600 }}>{c.name}</div>{c.group_name && <div className="text-muted" style={{ fontSize: 12 }}>{c.group_name}</div>}</td>
+                <td><div style={{ fontWeight: 600 }}>{c.name}</div>
+                  {(c.group_name || c.device_type) && <div className="text-muted" style={{ fontSize: 12 }}>{[c.device_type && (DEVICE_LABEL[c.device_type] ?? c.device_type), c.group_name].filter(Boolean).join(" · ")}</div>}</td>
                 <td><span className="meta-chip">{KIND_SHORT[c.kind]}</span></td>
                 <td className="mono" style={{ fontSize: 12, maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={c.target}>{c.target}</td>
                 <td><span className={`badge ${STATUS_BADGE[c.status]}`}>{c.status}</span>
                   {c.last_message && c.status !== "up" && <div style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: 280 }}>{c.last_message}</div>}
                   {c.status === "down" && c.last_change_at && <div style={{ fontSize: 11, color: "var(--red)" }}>for {fmtDuration((Date.now() - Date.parse(c.last_change_at)) / 1000)}</div>}</td>
-                <td>{ms(c.last_latency_ms)}</td>
+                <td>{ms(c.last_latency_ms)}{c.kind === "ping" && c.packet_loss != null && c.packet_loss > 0 &&
+                  <div style={{ fontSize: 11, color: c.packet_loss >= 50 ? "var(--red)" : "var(--yellow)" }}>{c.packet_loss}% loss</div>}</td>
                 <td className="hide-mobile" style={{ color: c.uptime_24h != null && c.uptime_24h < 99 ? "var(--yellow)" : undefined }}>
                   {c.uptime_24h == null ? "—" : `${c.uptime_24h.toFixed(c.uptime_24h === 100 || c.uptime_24h === 0 ? 0 : 2)}%`}</td>
                 <td className="hide-mobile" style={{ color: c.cert_days_left != null && c.cert_days_left <= c.cert_warn_days ? "var(--yellow)" : undefined }}>
@@ -286,7 +319,7 @@ export default function Endpoints() {
         )}
       </div>
 
-      {edit && d && <CheckForm initial={edit === "new" ? null : edit} intervals={d.intervals} onClose={() => setEdit(null)}
+      {edit && d && <CheckForm initial={edit === "new" ? null : edit} intervals={d.intervals} mode={mode} deviceTypes={d.device_types} onClose={() => setEdit(null)}
                                onSaved={(m) => { setEdit(null); setFlash({ kind: "success", msg: m }); load(); }} />}
       {view && <HistoryModal check={view} onClose={() => setView(null)} />}
     </>

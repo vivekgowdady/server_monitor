@@ -30,7 +30,7 @@ class Incident(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(300))           # e.g. server:machine_x:cpu
     rule: Mapped[str] = mapped_column(String(50))
-    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud
+    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud | backup
     severity: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(15), default="open")
     title: Mapped[str] = mapped_column(String(300))
@@ -150,5 +150,7 @@ DEFAULT_RULES = [
     ("log_errors", "Error burst in logs", "medium", 50.0, 0),
     ("cloud_unhealthy", "Cloud resource unhealthy", "high", None, 0),
     ("cloud_cpu", "High CPU on cloud resource", "medium", 90.0, 15),
+    ("backup_missed", "Backup didn't run", "high", None, 0),
+    ("backup_failed", "Backup failed", "high", None, 0),
 ]
 RULE_LABELS = {r[0]: r[1] for r in DEFAULT_RULES}

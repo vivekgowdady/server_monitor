@@ -302,7 +302,7 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
-                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud)):
+                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -488,7 +488,7 @@ def _collect_dbmon(cur, rules, open_keys):
                                 active=active, muted=not (w["alerts_enabled"] and loc["alerts_enabled"]), **base)
 
 
-_KIND_LABEL = {"tcp": "TCP", "rtsp": "RTSP", "http": "HTTP", "ssl": "SSL"}
+_KIND_LABEL = {"tcp": "TCP", "rtsp": "RTSP", "http": "HTTP", "ssl": "SSL", "ping": "Ping"}
 
 
 def _collect_checks(cur, rules, open_keys):
@@ -586,6 +586,30 @@ def _collect_cloud(cur, rules, open_keys):
             yield Condition(key=key, rule="cloud_cpu", title=f"High CPU on {label}", value=v,
                             detail=f"{label} ({where}) CPU {v}% (limit {rule.threshold:g}%).",
                             active=None if stale or v is None else _metric(rule, key, open_keys, v), **base)
+
+
+def _collect_backups(cur, rules, open_keys):
+    """Backup jobs that missed their schedule or reported a failure."""
+    want_missed, want_failed = "backup_missed" in rules, "backup_failed" in rules
+    if not (want_missed or want_failed):
+        return
+    cur.execute("""SELECT id, name, group_name, enabled, alerts_enabled, every_hours, grace_minutes, created_at,
+                          last_ok_at, last_ping_at, last_status, last_message FROM backup_jobs""")
+    now = utcnow()
+    for j in cur.fetchall():
+        base = dict(source="backup", muted=not j["alerts_enabled"])
+        name = j["name"] + (f" ({j['group_name']})" if j["group_name"] else "")
+        last_ok = _aware(j["last_ok_at"])
+        due = (last_ok or _aware(j["created_at"]) or now) + timedelta(hours=j["every_hours"] or 24, minutes=j["grace_minutes"] or 0)
+        if want_missed:
+            since = f"last success {last_ok.astimezone():%d %b %H:%M}" if last_ok else "it has never reported success"
+            yield Condition(key=f"backup:{j['id']}:missed", rule="backup_missed", title=f"Backup didn't run: {name}",
+                            detail=f"No successful run of {name} within {j['every_hours']:g} h + {j['grace_minutes']} min grace ({since}).",
+                            active=bool(j["enabled"]) and now > due and j["last_status"] != "fail", **base)
+        if want_failed:
+            yield Condition(key=f"backup:{j['id']}:failed", rule="backup_failed", title=f"Backup failed: {name}",
+                            detail=f"{name} reported a failure" + (f": {str(j['last_message'])[:300]}" if j["last_message"] else "."),
+                            active=bool(j["enabled"]) and j["last_status"] == "fail", **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

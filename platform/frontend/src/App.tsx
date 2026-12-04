@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Layout from "./components/Layout";
 import { useAuth } from "./lib/auth";
 import { allNavItems, hasPage } from "./lib/nav";
@@ -60,6 +60,24 @@ function Gate({ allow, children }: { allow: boolean; children: JSX.Element }) {
   return allow ? children : <Navigate to="/" replace />;
 }
 
+/** Unknown address inside the app: say so (instead of silently showing Home) and offer a way on. */
+function NotFound() {
+  const loc = useLocation();
+  return (
+    <div className="panel" style={{ maxWidth: 560, margin: "48px auto" }}>
+      <div className="empty-chart" style={{ minHeight: 180 }}>
+        <b>Page not found</b>
+        <span>There is no page at <code>{loc.pathname}</code>. It may have moved, or the link has a typo.</span>
+        <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 14 }}>
+          <Link to="/" className="btn btn-primary btn-sm">Go to Home</Link>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.history.back()}>Back</button>
+        </div>
+        <span className="text-muted" style={{ fontSize: 12, marginTop: 10 }}>Tip: press Ctrl K to search for any page.</span>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const { user } = useAuth();
   const pending = allNavItems().filter((i) => i.milestone !== "live");
@@ -117,7 +135,7 @@ export default function App() {
             element={<Gate allow={!item.visible || (!!user && item.visible(user))}><Placeholder item={item} /></Gate>}
           />
         ))}
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   );

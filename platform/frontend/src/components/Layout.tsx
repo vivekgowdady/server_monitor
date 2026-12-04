@@ -190,7 +190,7 @@ export default function Layout() {
   useEffect(() => setDrawer(false), [location.pathname]);
   const urgent = useUrgentIncidents();
   if (!user) return null;
-  const pageTitle = OTHER_TITLES[location.pathname] ?? findNavItem(location.pathname)?.label ?? "Dashboard";
+  const pageTitle = OTHER_TITLES[location.pathname] ?? findNavItem(location.pathname)?.label ?? (location.pathname === "/" ? "Dashboard" : "Page not found");
   const adminTabs = tabsFor(user, "admin");
 
   return (

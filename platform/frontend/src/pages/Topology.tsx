@@ -85,7 +85,7 @@ export default function Topology() {
         <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing to draw yet</b>
           Sites come from server locations, DVR hospitals, the Site of each network device and VPN tunnel, and cloud regions.</div></div>
       ) : (
-        <div style={{ borderTop: "3px solid var(--border)", paddingTop: 0, display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: "0 14px" }}>
+        <div style={{ borderTop: "3px solid var(--border)", paddingTop: 0, display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(min(300px, 100%),1fr))", gap: "0 14px" }}>
           {shown.map((s) => <SiteCard key={s.name} s={s} />)}
         </div>
       )}

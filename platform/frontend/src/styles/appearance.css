@@ -23,6 +23,22 @@ td > .toggle, td > label.toggle{display:inline-block;}
 .filter-chips + * input[type=search],.panel input[type=search]{height:36px;}
 /* Inputs, selects and textareas look disabled when they are. */
 input:disabled,select:disabled,textarea:disabled{opacity:.65;cursor:not-allowed;}
+/* KPI rows with 7 or 8 tiles: two even rows of 4 instead of 6 + a lonely 1–2. */
+@media(min-width:1101px){
+  .kpi-grid:has(> :nth-child(7):last-child),.kpi-grid:has(> :nth-child(8):last-child){grid-template-columns:repeat(4,minmax(0,1fr));}
+}
+/* Banners: text with links or code flows as a sentence (as flex items each piece became its own column on phones). */
+.flash{display:block;}
+.flash > code{word-break:break-word;}
+/* Filter rows (server / level / region dropdowns and a search box next to filter chips): each control was 100% wide
+   inside an auto-width group, so they stacked one under another instead of sitting in one row. */
+.panel-head > div[style*="flex"] > select,.panel-head > div[style*="flex"] > input[type=search],
+.panel > div[style*="flex"] > div[style*="flex"] > select,.panel > div[style*="flex"] > div[style*="flex"] > input[type=search]{
+  width:auto;flex:1 1 170px;min-width:150px;}
+/* Small number inputs in table cells (thresholds, minutes) kept at least 3 digits wide when the table is squeezed. */
+td > input[type=number]{min-width:68px;}
+/* Phones: the ☰ menu reaches every page, so the cut-off strip of top tabs is hidden there. */
+@media(max-width:600px){ #appbar .navtabs{display:none;} }
 
 /* ═════════ density ═════════ */
 :root[data-density="comfortable"]{

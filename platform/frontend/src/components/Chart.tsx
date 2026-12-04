@@ -88,6 +88,8 @@ export default function Chart({ series, height = 240, unit = "", max, thresholds
       },
       xAxis: {
         type: "time", axisLine: { lineStyle: { color: grid } }, axisTick: { show: false },
+        // Fewer ticks on narrow charts (phones, graph grids) so time and date labels don't run into each other.
+        splitNumber: Math.max(2, Math.floor((ref.current?.clientWidth ?? 600) / 110)),
         axisLabel: { color: text, hideOverlap: true }, splitLine: { show: false },
       },
       yAxis: {

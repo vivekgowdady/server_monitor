@@ -55,7 +55,7 @@ export default function Analytics() {
           <div className="kpi-value">{i?.auto_resolved ?? "—"}</div><div className="kpi-sub">of {i?.total ?? 0} incidents</div></div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(380px,1fr))", gap: 14, marginBottom: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(380px, 100%),1fr))", gap: 14, marginBottom: 14 }}>
         <div className="panel"><div className="panel-head"><div><div className="panel-title">Fleet load</div><div className="panel-sub">Daily average across servers</div></div></div>
           {d && d.trend.length ? <Chart height={220} series={trend} unit="%" max={100} /> : <div className="empty-chart" style={{ minHeight: 160 }}>{d ? "No metrics in this period." : "Loading…"}</div>}</div>
         <div className="panel"><div className="panel-head"><div><div className="panel-title">Incidents per day</div><div className="panel-sub">Opened</div></div></div>
@@ -81,7 +81,7 @@ export default function Analytics() {
           </table></div>)}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(300px, 100%),1fr))", gap: 14 }}>
         <div className="panel"><div className="panel-head"><div><div className="panel-title">Most frequent rules</div><div className="panel-sub">What raises incidents</div></div></div>
           <div className="table-wrap"><table><tbody>{i?.by_rule.map((r) => <tr key={r.rule}><td>{r.label}</td><td style={{ textAlign: "right" }}><b>{r.count}</b></td></tr>)}
             {i && i.by_rule.length === 0 && <tr><td className="text-muted">No incidents.</td></tr>}</tbody></table></div></div>

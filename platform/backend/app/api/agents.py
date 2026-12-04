@@ -19,7 +19,7 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/inventory.py     its hardware inventory / security posture module
   GET  /api/agent/actions.py       its opt-in recovery actions module
   GET  /api/agent/windows          InfraPulseAgent.exe, when built
-  GET  /api/agent/privacy          the agent privacy policy (Markdown)
+  GET  /api/agent/privacy          the agent privacy policy (Markdown; a browser is sent to the /privacy page)
   GET  /api/agent/connect-info     the server address, so an installer given the
                                    dashboard address can find where to send data
 """
@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -180,7 +180,10 @@ def actions_source():
 
 
 @router.get("/agent/privacy", response_class=PlainTextResponse)
-def privacy_policy():
+def privacy_policy(request: Request):
+    # People opening the link in a browser get the formatted page; the installer (curl) and the app get the text.
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/privacy#agent", status_code=307)
     return PlainTextResponse(PRIVACY.read_text(encoding="utf-8").replace("\r\n", "\n"), media_type="text/markdown")
 
 

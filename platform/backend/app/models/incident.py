@@ -30,7 +30,7 @@ class Incident(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(300))           # e.g. server:machine_x:cpu
     rule: Mapped[str] = mapped_column(String(50))
-    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud | backup | security | database
+    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud | backup | security | database | network
     severity: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(15), default="open")
     title: Mapped[str] = mapped_column(String(300))
@@ -159,5 +159,8 @@ DEFAULT_RULES = [
     ("db_replication_lag", "Database replication lag", "high", 300.0, 5),
     ("db_blocked", "Blocked database sessions", "medium", 5.0, 5),
     ("db_long_query", "Long-running database query", "medium", 1800.0, 0),
+    ("snmp_down", "Network device not answering SNMP", "high", None, 5),
+    ("net_if_down", "Watched network interface down", "high", None, 2),
+    ("net_if_util", "Network interface saturated", "medium", 90.0, 10),
 ]
 RULE_LABELS = {r[0]: r[1] for r in DEFAULT_RULES}

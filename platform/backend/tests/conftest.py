@@ -24,6 +24,7 @@ from app.models import cloud as _cloud_models  # noqa: E402,F401
 from app.models import incident as _incident_models  # noqa: E402,F401
 from app.models import log as _log_models  # noqa: E402,F401
 from app.models import oncall as _oncall_models  # noqa: E402,F401
+from app.models import network as _network_models  # noqa: E402,F401
 from app.models import security as _security_models  # noqa: E402,F401
 from app.models.user import User  # noqa: E402
 

@@ -66,11 +66,12 @@ def purge_old_data() -> dict:
                     conn.rollback()
                     result["errors"] += 1
                     log.warning("purge: skipped table %s: %s", tbl, e)
-            try:                                   # database-health trend samples
-                result["metric_rows"] += _batched_delete(conn, "db_samples", "ts", days)
-            except Exception as e:
-                conn.rollback()
-                log.warning("purge: db_samples skipped: %s", e)
+            for extra in ("db_samples", "snmp_samples"):      # database-health / SNMP trend samples
+                try:
+                    result["metric_rows"] += _batched_delete(conn, extra, "ts", days)
+                except Exception as e:
+                    conn.rollback()
+                    log.warning("purge: %s skipped: %s", extra, e)
             try:
                 result["alert_rows"] = _batched_delete(conn, "alert_log", "sent_at", days)
             except Exception as e:

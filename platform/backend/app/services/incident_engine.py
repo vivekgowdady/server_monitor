@@ -303,7 +303,7 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
                        ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups),
-                       ("security", _collect_security), ("database", _collect_databases)):
+                       ("security", _collect_security), ("database", _collect_databases), ("network", _collect_network)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -703,6 +703,44 @@ def _collect_databases(cur, rules, open_keys):
             yield Condition(key=key, rule="db_long_query", title=f"Long-running query on {label}", value=float(longest),
                             detail=f"A query or transaction has been running {longest // 60} min (limit {r.threshold / 60:g} min).",
                             active=longest >= r.threshold if known else None, **base)
+
+
+def _collect_network(cur, rules, open_keys):
+    """SNMP devices: not answering; watched interfaces down or saturated."""
+    if not any(n in rules for n in ("snmp_down", "net_if_down", "net_if_util")):
+        return
+    cur.execute("""SELECT id, name, host, enabled, alerts_enabled, interval_secs, status, last_error, last_poll_at,
+                          watch_ifaces, snapshot FROM snmp_devices""")
+    now = utcnow()
+    for d in cur.fetchall():
+        if not d["enabled"]:
+            continue
+        base = dict(source="network", muted=not d["alerts_enabled"])
+        label = f"{d['name']} ({d['host']})"
+        last = _aware(d["last_poll_at"])
+        stale = last is None or now - last > timedelta(seconds=3 * (d["interval_secs"] or 300) + 120)
+        down = d["status"] == "down"
+        if "snmp_down" in rules:
+            yield Condition(key=f"snmp:{d['id']}:down", rule="snmp_down", title=f"Network device not answering: {label}",
+                            detail=f"{label} doesn't answer SNMP: {d['last_error'] or 'no reply'}",
+                            active=None if stale or d["status"] == "unknown" else down, **base)
+        snap = as_json(d["snapshot"]) or {}
+        known = not (stale or down or not snap)
+        watched = {int(x) for x in (as_json(d["watch_ifaces"]) or []) if str(x).isdigit()}
+        for i in snap.get("interfaces") or []:
+            if i.get("index") not in watched:
+                continue
+            nm = i.get("name") or i.get("index")
+            nice = f"{nm}{' (' + i['alias'] + ')' if i.get('alias') else ''} on {d['name']}"
+            if "net_if_down" in rules:
+                yield Condition(key=f"snmp:{d['id']}:if{i['index']}:down", rule="net_if_down", title=f"Interface down: {nice}",
+                                detail=f"{nice} is {i.get('oper')} (administratively {i.get('admin')}).",
+                                active=(i.get("oper") != "up" and i.get("admin") != "down") if known else None, **base)
+            if "net_if_util" in rules:
+                r, key, v = rules["net_if_util"], f"snmp:{d['id']}:if{i['index']}:util", num(i.get("util_pct"))
+                yield Condition(key=key, rule="net_if_util", title=f"Interface saturated: {nice}", value=v,
+                                detail=f"{v}% of {i.get('speed_mbps')} Mbit/s in use (limit {r.threshold:g}%).",
+                                active=_metric(r, key, open_keys, v) if known else None, **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

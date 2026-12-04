@@ -31,6 +31,12 @@ const SECTIONS: Section[] = [
     how: ["Rules: severity, threshold and how long a problem must last.", "Machines / DB Monitor: per server or feed, which alert emails go out and to whom.",
       "Channels: email, Telegram, Slack, Teams, webhook, SMS (Twilio or any HTTP gateway), WhatsApp (Twilio or Meta Cloud API) and “On-call person”.",
       "An On-call person channel reaches whoever is on call on a schedule by email, and by SMS / WhatsApp to the phone on their profile, through an SMS / WhatsApp channel's provider account."] },
+  { id: "snmp", title: "SNMP & discovery", path: "/network/snmp",
+    what: "Routers, switches, firewalls and UPSes read over SNMP v2c: every interface's state, traffic, use and errors, and the device's CPU and uptime.",
+    how: ["Admins: Add device with its IP and read-only community string; Test checks it answers. After the first poll, Edit → tick the uplinks / WAN ports to watch: they raise an incident when down or above the saturation threshold (Alerts → Rules).",
+      "Click a device to see its interfaces and traffic chart; click an interface to chart it.",
+      "Discovery (admins) ping-sweeps a private range of up to 256 addresses from the platform server, then lists open ports, names and a type guess; tick hosts to add them to Network devices.",
+      "Traceroute shows the path from the platform server to a host, router by router. Set PLATFORM_NETTOOLS=0 to turn traceroute and discovery off."] },
   { id: "oncall", title: "On-call", path: "/oncall",
     what: "Who answers incidents right now: rotations that hand over daily or weekly at a set local time, with a primary and a secondary.",
     how: ["Admins: New schedule → name, time zone, hand-over time, first day, and the people in order.",
@@ -112,7 +118,7 @@ const ROLES: [string, string, string][] = [
 // Product requirements coverage (PRD sections) — kept short and honest.
 const COVERAGE: [string, string, "done" | "partial" | "todo"][] = [
   ["2. Server monitoring", "CPU per core, load, I/O wait, steal, temperature, RAM breakdown, swap, disks, I/O, disk-full prediction, GPUs, hardware inventory, OS, failed units", "partial"],
-  ["3. Network monitoring", "Interfaces, ping / TCP / HTTP / SSL / RTSP checks, devices, VPN, topology (no SNMP, traceroute or discovery yet)", "partial"],
+  ["3. Network monitoring", "Interfaces, ping / TCP / HTTP / SSL / RTSP checks, devices, VPN, topology, SNMP v2c polling (interfaces, traffic, errors, CPU) with link-down / saturation incidents, traceroute, subnet discovery (no SNMP v3, NetFlow or LLDP maps)", "done"],
   ["4. Applications", "Processes, PM2, Docker, systemd & Windows services, web / API checks (no APM tracing)", "partial"],
   ["5. Databases", "DB Monitor data-feed watches; Database health for PostgreSQL / MySQL: connections, long-running and blocked queries, top statements, replication lag, cache hit, sizes, wraparound, with incidents (no MongoDB / SQL Server / Redis)", "done"],
   ["6. Security", "Open ports, firewall, SSH config, failed SSH logins, antivirus, updates and pending security updates, reboots, CVE matching (OSV.dev, Linux packages), file-integrity monitoring (no Windows CVEs)", "done"],

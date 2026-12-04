@@ -123,3 +123,22 @@ def test_edit_and_delete_are_admin_only(client):
     r = client.put("/api/servers/machine_allowed_one", json={"system_name": "x", "location": "y"}, headers=HDR)
     assert r.status_code == 403
     assert client.delete("/api/servers/machine_allowed_one?confirm=srv1", headers=HDR).status_code == 403
+
+
+def test_bulk_group(client, db_session):
+    from sqlalchemy import text
+    login(client, "viewer", "Viewer@123")
+    assert client.post("/api/servers/bulk-group", json={"tables": ["machine_allowed_one"], "organization": "X"}, headers=HDR).status_code == 403
+    login(client, "admin", "Admin@123")
+    r = client.post("/api/servers/bulk-group", json={"tables": ["machine_allowed_one", "machine_nope", "bad;name"],
+                                                     "organization": "  City   Hospital ", "department": "Radiology"}, headers=HDR)
+    assert r.status_code == 200 and r.json()["updated"] == 1
+    with db_session() as s:
+        assert s.execute(text("SELECT organization, department FROM machine_registry WHERE table_name = 'machine_allowed_one'")).one() \
+            == ("City Hospital", "Radiology")
+    client.post("/api/servers/bulk-group", json={"tables": ["machine_allowed_one"], "department": ""}, headers=HDR)
+    with db_session() as s:
+        assert s.execute(text("SELECT organization, department FROM machine_registry WHERE table_name = 'machine_allowed_one'")).one() \
+            == ("City Hospital", "")
+    assert client.post("/api/servers/bulk-group", json={"tables": ["machine_allowed_one"]}, headers=HDR).status_code == 422
+    assert client.post("/api/servers/bulk-group", json={"tables": ["machine_allowed_one"], "organization": "<script>"}, headers=HDR).status_code == 422

@@ -12,7 +12,8 @@ Servers API (M2), ported from the legacy blueprints/servers.py.
   GET  /api/servers/apps                    PM2 / Docker / services of every server you can see
   GET  /api/servers/{t}/alerts              alert log page (?offset=&limit=)
   POST /api/servers/{t}/toggle-alerts       mute / unmute alert emails (admin)
-  PUT  /api/servers/{t}                     rename / move to another location (admin)
+  PUT  /api/servers/{t}                     rename, location, organization, department (admin)
+  POST /api/servers/bulk-group              set organization / department of many servers (admin)
   DELETE /api/servers/{t}?confirm=<name>    delete the server and all its data (admin)
 
 Access: admins see every server; other users need can_view_servers and see
@@ -28,7 +29,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, require_admin
@@ -40,7 +41,7 @@ from app.services import metrics as m
 router = APIRouter(prefix="/servers", tags=["servers"])
 
 _REGISTRY_COLS = ("system_name, location, table_name, os_type, hostname, public_ip, "
-                  "registered_at, last_seen, status, alerts_enabled")
+                  "registered_at, last_seen, status, alerts_enabled, organization, department")
 
 
 def servers_user(user: User = Depends(current_user)) -> User:
@@ -91,7 +92,7 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
     thresholds = {"cpu": th.get("cpu") or 90, "ram": th.get("ram") or 90, "disk": th.get("disk") or 85}
 
     if allowed is not None and not allowed:
-        return {"servers": [], "thresholds": thresholds}
+        return {"servers": [], "thresholds": thresholds, "can_manage": user.is_admin}
     if allowed is None:
         cur.execute(f"SELECT {_REGISTRY_COLS} FROM machine_registry ORDER BY system_name, location")
     else:
@@ -124,7 +125,7 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
         s["pm2"] = m.pm2_summary(m.parse_pm2(row.get("pm2")))
         s["hot"] = ((s["cpu"] or 0) >= thresholds["cpu"] or (s["ram"] or 0) >= thresholds["ram"]
                     or (s["disk"] or 0) >= thresholds["disk"])
-    return {"servers": servers, "thresholds": thresholds}
+    return {"servers": servers, "thresholds": thresholds, "can_manage": user.is_admin}
 
 
 @router.get("/disk-forecast")
@@ -348,6 +349,26 @@ def alert_log(table_name: str, offset: int = Query(0, ge=0), limit: int = Query(
 class ServerEdit(BaseModel):
     system_name: str = Field(min_length=1, max_length=60)
     location: str = Field(min_length=1, max_length=60)
+    organization: str | None = Field(default=None, max_length=80)     # None = leave as it is
+    department: str | None = Field(default=None, max_length=80)
+
+
+class BulkGroup(BaseModel):
+    tables: list[str] = Field(min_length=1, max_length=1000)
+    organization: str | None = Field(default=None, max_length=80)     # None = leave as it is, "" = clear
+    department: str | None = Field(default=None, max_length=80)
+
+
+_GROUP_RE = re.compile(r"^[A-Za-z0-9 ._@()&/,'\-]{0,80}$")
+
+
+def _group_value(label: str, v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = " ".join(v.split())
+    if not _GROUP_RE.match(v):
+        raise HTTPException(422, f"{label}: use letters, numbers, spaces and . _ - @ ( ) & / , ' only.")
+    return v
 
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9 ._@()\-]{1,60}$")
@@ -362,9 +383,11 @@ def edit_server(table_name: str, body: ServerEdit, db: Session = Depends(get_db)
     for label, v in (("Name", name), ("Location", loc)):
         if not _LABEL_RE.match(v):
             raise HTTPException(422, f"{label}: use letters, numbers, spaces and . _ - @ ( ) only.")
+    org, dept = _group_value("Organization", body.organization), _group_value("Department", body.department)
     cur = raw_cursor(db)
     old = _registry_row(cur, table_name)
-    cur.execute("UPDATE machine_registry SET system_name = %s, location = %s WHERE table_name = %s", (name, loc, table_name))
+    cur.execute("UPDATE machine_registry SET system_name = %s, location = %s, organization = COALESCE(%s, organization), "
+                "department = COALESCE(%s, department) WHERE table_name = %s", (name, loc, org, dept, table_name))
     # Keep the server's alert history attached (the legacy alert log is keyed by name@location).
     old_key, new_key = f"{old['system_name']}@{old['location']}", f"{name}@{loc}"
     if old_key != new_key:
@@ -374,7 +397,22 @@ def edit_server(table_name: str, body: ServerEdit, db: Session = Depends(get_db)
             cur.execute("RELEASE SAVEPOINT ak")
         except Exception:
             cur.execute("ROLLBACK TO SAVEPOINT ak")
-    return {"server": {**old, "system_name": name, "location": loc}}
+    return {"server": {**old, "system_name": name, "location": loc,
+                       "organization": old.get("organization") if org is None else org,
+                       "department": old.get("department") if dept is None else dept}}
+
+
+@router.post("/bulk-group")
+def bulk_group(body: BulkGroup, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Set the organization and / or department of several servers at once."""
+    org, dept = _group_value("Organization", body.organization), _group_value("Department", body.department)
+    if org is None and dept is None:
+        raise HTTPException(422, "Choose an organization or a department to set.")
+    tables = [t for t in dict.fromkeys(body.tables) if m.TABLE_RE.match(t)]
+    res = db.execute(text("UPDATE machine_registry SET organization = COALESCE(:o, organization), "
+                          "department = COALESCE(:d, department) WHERE table_name IN :t")
+                     .bindparams(bindparam("t", expanding=True)), {"o": org, "d": dept, "t": tables})
+    return {"updated": res.rowcount or 0}
 
 
 # Rows about one server in other tables (legacy and platform); missing tables are skipped.

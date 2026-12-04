@@ -38,7 +38,8 @@ def db_session():
             "CREATE TABLE user_hospital_access (user_id INTEGER, hospital_id INTEGER)",
             """CREATE TABLE machine_registry (table_name TEXT, system_name TEXT, location TEXT, os_type TEXT,
                    hostname TEXT, public_ip TEXT, registered_at TIMESTAMP, last_seen TIMESTAMP, status TEXT,
-                   alerts_enabled BOOLEAN DEFAULT 1, actions_allowed TEXT, actions_seen_at TIMESTAMP)""",
+                   alerts_enabled BOOLEAN DEFAULT 1, actions_allowed TEXT, actions_seen_at TIMESTAMP,
+                   organization TEXT DEFAULT '', department TEXT DEFAULT '')""",
             """CREATE TABLE alert_config (id INTEGER PRIMARY KEY, alert_type TEXT UNIQUE, enabled BOOLEAN DEFAULT 1,
                    threshold FLOAT, cooldown_minutes INTEGER DEFAULT 10, notify_emails TEXT DEFAULT '', updated_at TIMESTAMP)""",
             "INSERT INTO alert_config (alert_type, enabled, threshold) VALUES ('offline', 1, NULL), ('online', 0, NULL), "

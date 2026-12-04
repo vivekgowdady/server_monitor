@@ -7,7 +7,7 @@
  * Recent Alerts, Process Status, PM2 per user, GPU Load Overview, Alert History.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
 import { DiskForecastCard } from "../components/DiskForecast";
 import { RecentLogsCard } from "../components/RecentLogs";
@@ -18,7 +18,7 @@ import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
 
 // ── types ──
 type Thr = Record<string, number[]>;
-type Server = { system_name: string; location: string; table_name: string; os_type: string | null; os_version: string | null;
+type Server = { system_name: string; location: string; table_name: string; organization?: string; department?: string; os_type: string | null; os_version: string | null;
   hostname: string | null; public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string; alerts_enabled: boolean };
 type Info = { server: Server; thresholds: Thr; can_manage: boolean };
 type Disk = { mountpoint: string; device: string; fstype: string; total_gb: number | null; used_gb: number | null; free_gb: number | null; percent: number | null };
@@ -802,6 +802,7 @@ function AlertHistory({ table }: { table: string }) {
 // ── page ──
 export default function ServerDetail() {
   const { table = "" } = useParams();
+  const navigate = useNavigate();
   const [info, setInfo] = useState<Info | null>(null);
   const [fatal, setFatal] = useState<{ status: number; msg: string } | null>(null);
   const [live, liveErr] = usePoll(() => api<Live>(`/servers/${table}/live`), 3000, [table]);
@@ -869,6 +870,8 @@ export default function ServerDetail() {
             </div>
             <div className="server-meta">
               <span className="meta-chip"><b>{s.location}</b></span>
+              {s.organization && <span className="meta-chip">{s.organization}</span>}
+              {s.department && <span className="meta-chip">{s.department}</span>}
               {s.os_type && <span className="meta-chip">{s.os_type}</span>}
               {s.hostname && <span className="meta-chip mono">{s.hostname}</span>}
               <span className="meta-chip">Last seen <b className="mono">{fmtAgo(live?.last_seen ?? s.last_seen)}</b></span>
@@ -887,8 +890,10 @@ export default function ServerDetail() {
             </label>
           )}
           <span className="hero-chip"><span className="pulse" /> Live · updates every 3s</span>
-          {info.can_manage && <ServerManage table={table} name={s.system_name} location={s.location} online={online}
-            onRenamed={(n, l) => setInfo({ ...info, server: { ...info.server, system_name: n, location: l } })} />}
+          {info.can_manage && <ServerManage server={{ ...s, status }}
+            onChanged={(x) => setInfo({ ...info, server: { ...info.server, system_name: x.system_name, location: x.location,
+              organization: x.organization ?? "", department: x.department ?? "" } })}
+            onDeleted={() => navigate("/servers", { replace: true })} />}
         </div>
       </div>
       {liveErr && <div className="flash-messages"><div className="flash danger">Live data: {liveErr}</div></div>}

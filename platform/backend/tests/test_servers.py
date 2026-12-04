@@ -116,3 +116,10 @@ def test_status_comes_from_last_seen_not_the_stored_flag():
     assert m.effective_status(None, now) == "offline"                          # never reported
     assert m.effective_status((now - timedelta(seconds=5)).isoformat(), now) == "online"
     assert m.effective_status(datetime(2026, 12, 1, 11, 59, 50), now) == "online"   # naive = UTC
+
+
+def test_edit_and_delete_are_admin_only(client):
+    login(client, "viewer", "Viewer@123")
+    r = client.put("/api/servers/machine_allowed_one", json={"system_name": "x", "location": "y"}, headers=HDR)
+    assert r.status_code == 403
+    assert client.delete("/api/servers/machine_allowed_one?confirm=srv1", headers=HDR).status_code == 403

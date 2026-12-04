@@ -12,16 +12,20 @@ Servers API (M2), ported from the legacy blueprints/servers.py.
   GET  /api/servers/apps                    PM2 / Docker / services of every server you can see
   GET  /api/servers/{t}/alerts              alert log page (?offset=&limit=)
   POST /api/servers/{t}/toggle-alerts       mute / unmute alert emails (admin)
+  PUT  /api/servers/{t}                     rename / move to another location (admin)
+  DELETE /api/servers/{t}?confirm=<name>    delete the server and all its data (admin)
 
 Access: admins see every server; other users need can_view_servers and see
 only the servers listed for them in user_server_access (same as legacy).
 """
 import csv
 import io
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 from sqlalchemy import text
@@ -339,6 +343,69 @@ def alert_log(table_name: str, offset: int = Query(0, ge=0), limit: int = Query(
                    WHERE machine_key = %s ORDER BY sent_at DESC LIMIT %s OFFSET %s""", (key, limit, offset))
     return {"total": total, "offset": offset, "limit": limit,
             "alerts": [{k: _iso(v) for k, v in r.items()} for r in cur.fetchall()]}
+
+
+class ServerEdit(BaseModel):
+    system_name: str = Field(min_length=1, max_length=60)
+    location: str = Field(min_length=1, max_length=60)
+
+
+_LABEL_RE = re.compile(r"^[A-Za-z0-9 ._@()\-]{1,60}$")
+
+
+@router.put("/{table_name}")
+def edit_server(table_name: str, body: ServerEdit, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Rename how a server is shown. Its agent keeps reporting into the same table: the
+    ingest API never overwrites the name on re-registration."""
+    check_access(db, user, table_name)
+    name, loc = body.system_name.strip(), body.location.strip()
+    for label, v in (("Name", name), ("Location", loc)):
+        if not _LABEL_RE.match(v):
+            raise HTTPException(422, f"{label}: use letters, numbers, spaces and . _ - @ ( ) only.")
+    cur = raw_cursor(db)
+    old = _registry_row(cur, table_name)
+    cur.execute("UPDATE machine_registry SET system_name = %s, location = %s WHERE table_name = %s", (name, loc, table_name))
+    # Keep the server's alert history attached (the legacy alert log is keyed by name@location).
+    old_key, new_key = f"{old['system_name']}@{old['location']}", f"{name}@{loc}"
+    if old_key != new_key:
+        cur.execute("SAVEPOINT ak")
+        try:
+            cur.execute("UPDATE alert_log SET machine_key = %s WHERE machine_key = %s", (new_key, old_key))
+            cur.execute("RELEASE SAVEPOINT ak")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT ak")
+    return {"server": {**old, "system_name": name, "location": loc}}
+
+
+# Rows about one server in other tables (legacy and platform); missing tables are skipped.
+_SERVER_REFS = (("user_server_access", "table_name"), ("machine_alert_overrides", "table_name"),
+                ("log_entries", "server_table"), ("automation_rules", "table_name"), ("automation_actions", "table_name"),
+                ("maintenance_windows", "server_table"))
+
+
+@router.delete("/{table_name}")
+def delete_server(table_name: str, confirm: str = Query(..., max_length=60), db: Session = Depends(get_db),
+                  user: User = Depends(require_admin)):
+    """Delete a server and ALL its data (metrics, logs, access, overrides, automation).
+    `confirm` must be the server's current name. A still-running agent registers again
+    as a new server, so uninstall the agent first to remove a server for good."""
+    check_access(db, user, table_name)
+    cur = raw_cursor(db)
+    reg = _registry_row(cur, table_name)
+    if confirm.strip() != (reg["system_name"] or ""):
+        raise HTTPException(422, "Type the server's name exactly to confirm.")
+    removed = {}
+    for tbl, col in _SERVER_REFS:
+        cur.execute("SAVEPOINT ref")
+        try:
+            cur.execute(sql.SQL("DELETE FROM {} WHERE {} = %s").format(sql.Identifier(tbl), sql.Identifier(col)), (table_name,))
+            removed[tbl] = cur.rowcount
+            cur.execute("RELEASE SAVEPOINT ref")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT ref")
+    cur.execute("DELETE FROM machine_registry WHERE table_name = %s", (table_name,))
+    cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(table_name)))
+    return {"deleted": table_name, "name": reg["system_name"], "removed": removed}
 
 
 @router.post("/{table_name}/toggle-alerts")

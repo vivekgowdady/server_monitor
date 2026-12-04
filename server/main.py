@@ -390,6 +390,12 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
         boot_time = None  # malformed value from an agent shouldn't 500 the whole push
 
     async with pool.acquire() as conn:
+        # Deleted in InfraPulse (Servers → Delete) while this worker still had it cached:
+        # answer 404 so the agent registers again, instead of failing on a missing table.
+        if not await conn.fetchval("SELECT 1 FROM machine_registry WHERE table_name = $1", table_name):
+            registered_tables.discard(table_name)
+            _columns_ok.discard(table_name)
+            raise HTTPException(404, f"Unknown machine table: {table_name!r}")
         if table_name not in _columns_ok:
             await conn.execute("SET lock_timeout = '3s'")
             try:

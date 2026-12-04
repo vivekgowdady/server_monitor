@@ -11,6 +11,7 @@ import { Link, useParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
 import { DiskForecastCard } from "../components/DiskForecast";
 import { RecentLogsCard } from "../components/RecentLogs";
+import { ServerManage } from "../components/ServerManage";
 import EChart, { paint, token } from "../components/EChart";
 import { api, ApiError } from "../lib/api";
 import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
@@ -886,6 +887,8 @@ export default function ServerDetail() {
             </label>
           )}
           <span className="hero-chip"><span className="pulse" /> Live · updates every 3s</span>
+          {info.can_manage && <ServerManage table={table} name={s.system_name} location={s.location} online={online}
+            onRenamed={(n, l) => setInfo({ ...info, server: { ...info.server, system_name: n, location: l } })} />}
         </div>
       </div>
       {liveErr && <div className="flash-messages"><div className="flash danger">Live data: {liveErr}</div></div>}

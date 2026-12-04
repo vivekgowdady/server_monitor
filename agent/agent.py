@@ -891,6 +891,11 @@ def main():
                 timeout=5
             )
 
+            if resp.status_code == 404:
+                # The server no longer knows this machine (deleted in InfraPulse): register again.
+                log.warning("Server didn't know this machine; registering again.")
+                table_name = register()
+                continue
             if resp.status_code == 200:
                 count += 1
                 gpu_count = len(data['gpu_info'])

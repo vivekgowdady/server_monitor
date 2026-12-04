@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.incident import (

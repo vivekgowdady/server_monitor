@@ -28,7 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from app.api.auth import LoginOut, _ip_gate, _set_cookie, _sign_in
+from app.api.auth import _ip_gate, _set_cookie, _sign_in
 from app.api.deps import client_ip
 from app.core.config import get_settings
 from app.core.db import get_db

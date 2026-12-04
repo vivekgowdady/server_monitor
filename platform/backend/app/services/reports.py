@@ -11,7 +11,6 @@ the same numbers:
 Naive datetimes are compared in the DB session timezone (Asia/Kolkata, set in
 app.core.db), same as the legacy app.
 """
-import json
 import math
 import re
 from datetime import datetime, timedelta

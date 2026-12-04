@@ -153,6 +153,31 @@ def test_topology_groups_by_site(client, db_session):
     assert {n["type"] for n in sites["City Hospital"]["nodes"]} == {"dvr"}
 
 
+def test_topology_graph_links_databases_and_sites(client, db_session):
+    from app.api.insights import _server_nets
+    from app.models.dbhealth import DbTarget
+    with db_session() as s:
+        s.add_all([DbTarget(name="orders", engine="postgresql", host="10.1.1.5", port=5432, username="m", server_table="machine_allowed_one", created_at=NOW),
+                   DbTarget(name="cache", engine="redis", host="redis.example.com", port=6379, username="", group_name="Shared", created_at=NOW)])
+        s.commit()
+    login(client, "admin", "Admin@123")
+    d = client.get("/api/topology").json()
+    ids = {n["id"]: n for n in d["graph"]["nodes"]}
+    pairs = {(e["source"], e["target"]) for e in d["graph"]["edges"]}
+    db_ids = {n["name"]: n["id"] for n in d["graph"]["nodes"] if n["type"] == "database"}
+    assert ("srv:machine_allowed_one", db_ids["orders"]) in pairs          # attached to the server it runs on
+    assert ("site:Shared", db_ids["cache"]) in pairs and ("hub", "site:Shared") in pairs
+    assert ("site:site1", "srv:machine_allowed_one") in pairs and ids["hub"]["type"] == "hub"
+    srv = next(x for x in d["servers"] if x["table_name"] == "machine_allowed_one")
+    assert srv["databases"] == ["orders"] and srv["site"] == "site1"
+    # interfaces: real LAN kept with its netmask, virtual / link-local / loopback dropped, old agents assume /24
+    nets = _server_nets([{"name": "eth0", "up": True, "ipv4": ["192.168.4.20"], "ipv4_cidr": ["192.168.4.20/22"]},
+                         {"name": "docker0", "up": True, "ipv4": ["172.17.0.1"]},
+                         {"name": "Wi-Fi", "up": True, "ipv4": ["10.0.0.7", "169.254.1.1"]},
+                         {"name": "eth9", "up": False, "ipv4": ["10.9.9.9"]}])
+    assert [(x["iface"], x["net"]) for x in nets] == [("eth0", "192.168.4.0/22"), ("Wi-Fi", "10.0.0.0/24")]
+
+
 def test_analytics_incident_stats(client, db_session):
     with db_session() as s:
         for k in range(3):

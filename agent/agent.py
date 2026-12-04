@@ -668,6 +668,20 @@ def _failed_units():
     return [line.split()[0] for line in out.splitlines() if line.strip()][:50]
 
 
+def _cidrs(addrs):
+    """['192.168.1.5/24', ...] from psutil addresses with a netmask."""
+    out = []
+    for a in addrs:
+        if a.family != socket.AF_INET or not a.netmask:
+            continue
+        try:
+            prefix = sum(bin(int(x)).count("1") for x in a.netmask.split("."))
+        except ValueError:
+            continue
+        out.append(f"{a.address}/{prefix}")
+    return out
+
+
 def _interfaces():
     now = time.time()
     try:
@@ -689,7 +703,8 @@ def _interfaces():
         if not st.isup and not real_ip:
             continue                                    # unplugged / disabled / unused virtual adapters
         nic = {"name": name, "ipv4": ipv4[:3], "mac": mac, "up": bool(st.isup),
-               "speed_mbps": st.speed or None, "mtu": st.mtu or None}
+               "speed_mbps": st.speed or None, "mtu": st.mtu or None,
+               "ipv4_cidr": _cidrs(addrs.get(name, []))[:3]}             # address/prefix: which subnet (Topology)
         if c:
             prev[name] = (c.bytes_recv, c.bytes_sent)
             nic.update(rx_bytes=c.bytes_recv, tx_bytes=c.bytes_sent, errors_in=c.errin, errors_out=c.errout,

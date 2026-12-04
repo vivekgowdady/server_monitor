@@ -37,3 +37,6 @@ tr.machine-row:hover .srv-name-txt{color:var(--accent);}
 .mute-switch .alerts-toggle-knob{position:absolute;top:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s;}
 .fleet-grid{display:grid;grid-template-columns:1fr 2fr;gap:16px;margin-bottom:22px;}
 @media(max-width:1000px){.fleet-grid{grid-template-columns:1fr;}}
+
+/* Topology: map + details side by side; stacked on narrow screens */
+@media (max-width: 900px){ .topo-grid{grid-template-columns:minmax(0,1fr) !important;} }

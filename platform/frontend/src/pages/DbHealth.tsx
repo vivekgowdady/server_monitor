@@ -4,6 +4,7 @@ import { type Series } from "../components/Chart";
 import CloudMetrics, { COLORS, GraphCard, fmtBytes, fmtNum, type Unit } from "../components/CloudMetrics";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { nameFromUrl, parseDbUrl } from "../lib/dburl";
 import { fmtAgo, fmtDuration } from "../lib/format";
 
 type Engine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis";
@@ -104,11 +105,29 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "success" | "danger" | "warning"; text: string } | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
+  // New databases start from a connection URL; editing (the saved password isn't shown) starts with the fields.
+  const [mode, setMode] = useState<"url" | "fields">(initial.id ? "fields" : "url");
+  const [url, setUrl] = useState("");
+  const [urlErr, setUrlErr] = useState("");
+  const [urlNotes, setUrlNotes] = useState<string[]>([]);
+  const [autoName, setAutoName] = useState(!initial.name);
+  function applyUrl(v: string) {
+    setUrl(v); setMsg(null);
+    if (!v.trim()) { setUrlErr(""); setUrlNotes([]); return; }
+    try {
+      const p = parseDbUrl(v);
+      setF((x) => ({ ...x, engine: p.engine, host: p.host, port: p.port, username: p.username, password: p.password || (x.id ? "" : x.password),
+        dbname: p.dbname, ssl: p.ssl, srv: p.srv, auth_source: p.auth_source, redis_db: p.redis_db, name: autoName || !x.name ? nameFromUrl(p) : x.name }));
+      setUrlErr(""); setUrlNotes(p.notes);
+    } catch (e) { setUrlErr(e instanceof Error ? e.message : "Not a connection URL"); setUrlNotes([]); }
+  }
+  const urlBlocked = mode === "url" && (!url.trim() || !!urlErr) && !f.id;
   const body = () => ({ ...f, port: Number(f.port), interval_secs: Number(f.interval_secs), redis_db: Number(f.redis_db), server_table: f.server_table || null });
   const [servers, setServers] = useState<{ table_name: string; system_name: string; location: string }[]>([]);
   useEffect(() => { api<{ servers: { table_name: string; system_name: string; location: string }[] }>("/servers").then((x) => setServers(x.servers)).catch(() => undefined); }, []);
 
   async function test() {
+    if (urlBlocked) { setMsg({ kind: "danger", text: urlErr || "Paste a connection URL first." }); return; }
     setBusy(true); setMsg(null);
     try {
       const r = await api<{ ok: boolean; error?: string; version?: string; role?: string; connections?: number; notes?: string[] }>(
@@ -118,7 +137,10 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
     } catch (e) { setMsg({ kind: "danger", text: e instanceof Error ? e.message : "Could not connect" }); } finally { setBusy(false); }
   }
   async function save(e: FormEvent) {
-    e.preventDefault(); setBusy(true); setMsg(null);
+    e.preventDefault();
+    if (urlBlocked) { setMsg({ kind: "danger", text: urlErr || "Paste a connection URL first." }); return; }
+    if (!f.host) { setMsg({ kind: "danger", text: "Enter the host, or paste a connection URL." }); return; }
+    setBusy(true); setMsg(null);
     try {
       await api(f.id ? `/db-health/${f.id}` : "/db-health", { method: f.id ? "PUT" : "POST", body: body() });
       onSaved(f.id ? "Database saved." : "Database added. The first check runs within a minute.");
@@ -127,12 +149,38 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
   return (
     <Modal title={f.id ? `Edit ${initial.name}` : "Add a database"} onClose={onClose}>
       <form onSubmit={save}>
+        <div className="db-conn-mode" role="tablist" aria-label="How to connect">
+          <button type="button" role="tab" aria-selected={mode === "url"} className={mode === "url" ? "on" : ""} onClick={() => setMode("url")}>Connection URL</button>
+          <button type="button" role="tab" aria-selected={mode === "fields"} className={mode === "fields" ? "on" : ""} onClick={() => setMode("fields")}>Separate fields</button>
+        </div>
+        {mode === "url" && (
+          <div className="form-group">
+            <label htmlFor="d-url">Connection URL</label>
+            <input id="d-url" className="mono" value={url} onChange={(e) => applyUrl(e.target.value)} autoComplete="off" spellCheck={false} autoFocus={!f.id}
+                   placeholder="postgresql://monitor:password@db.example.com:5432/postgres?sslmode=require" />
+            {urlErr ? <div className="field-hint" style={{ color: "var(--red)" }}>{urlErr}</div>
+              : url.trim() ? (
+                <div className="db-url-parsed">
+                  <span><b>{ENGINES[f.engine].label}</b></span>
+                  <span>{f.srv ? `${f.host} (DNS seed list)` : `${f.host}:${f.port}`}</span>
+                  {f.engine === "redis" ? <span>database {f.redis_db}</span> : f.engine === "mongodb" ? <span>auth database {f.auth_source}</span> : f.dbname && <span>database {f.dbname}</span>}
+                  <span>{f.username ? `user ${f.username}` : "no user"}</span>
+                  <span>{f.password ? "password set" : f.id ? "password: saved one kept" : "no password"}</span>
+                  <span>{({ disable: "no TLS", prefer: "TLS if available", require: "TLS required", "verify-full": "TLS + certificate check" } as Record<string, string>)[f.ssl]}</span>
+                  <button type="button" className="link-btn" onClick={() => setMode("fields")}>Review fields</button>
+                </div>)
+              : <div className="field-hint">Paste the URL your app uses, ideally with a read-only monitoring user: <code>postgresql://</code>, <code>mysql://</code>, <code>mariadb://</code>,
+                  {" "}<code>mongodb://</code>, <code>mongodb+srv://</code>, <code>redis://</code> or <code>rediss://</code>. It's split into the fields below; the password is stored encrypted, never as the URL.</div>}
+            {urlNotes.map((n) => <div key={n} className="field-hint" style={{ color: "var(--yellow)" }}>{n}</div>)}
+          </div>)}
         <div className="grid-2">
-          <div className="form-group"><label htmlFor="d-name">Name</label><input id="d-name" required value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="orders-primary" /></div>
-          <div className="form-group"><label htmlFor="d-eng">Type</label>
+          <div className="form-group"><label htmlFor="d-name">Name</label><input id="d-name" required value={f.name} onChange={(e) => { setAutoName(false); set("name", e.target.value); }} placeholder="orders-primary" /></div>
+          {mode === "fields" ? <div className="form-group"><label htmlFor="d-eng">Type</label>
             <select id="d-eng" value={f.engine} onChange={(e) => { const en = e.target.value as Engine; setF((x) => ({ ...x, engine: en, port: ENGINES[en].port })); }}>
               {(Object.keys(ENGINES) as Engine[]).map((k) => <option key={k} value={k}>{ENGINES[k].label}</option>)}</select></div>
+            : <div className="form-group"><label htmlFor="d-grp0">Group (optional)</label><input id="d-grp0" value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="City Hospital" /></div>}
         </div>
+        {mode === "fields" && <>
         <div className="grid-2">
           <div className="form-group"><label htmlFor="d-host">Host</label><input id="d-host" required value={f.host} onChange={(e) => set("host", e.target.value)} placeholder="10.0.0.5" /></div>
           <div className="form-group"><label htmlFor="d-port">Port</label><input id="d-port" type="number" required min={1} max={65535} value={f.port} onChange={(e) => set("port", Number(e.target.value))} /></div>
@@ -151,8 +199,9 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
               <option value="prefer">Use TLS if available</option><option value="require">Require TLS</option>
               <option value="verify-full">Require TLS + verify certificate</option><option value="disable">No TLS</option></select></div>
         </div>
+        </>}
         <div className="grid-2">
-          <div className="form-group"><label htmlFor="d-grp">Group (optional)</label><input id="d-grp" value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="City Hospital" /></div>
+          {mode === "fields" && <div className="form-group"><label htmlFor="d-grp">Group (optional)</label><input id="d-grp" value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="City Hospital" /></div>}
           <div className="form-group"><label htmlFor="d-int">Check every (seconds)</label><input id="d-int" type="number" min={15} max={3600} value={f.interval_secs} onChange={(e) => set("interval_secs", Number(e.target.value))} /></div>
         </div>
         <div className="form-group"><label htmlFor="d-srv">Runs on server (optional)</label>
@@ -162,7 +211,7 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
           <div className="field-hint">Adds that server's CPU and memory graphs next to the database's. AWS RDS hosts are linked to their CloudWatch graphs automatically.</div></div>
         {([["enabled", "Check this database"], ["alerts_enabled", "Open incidents (unreachable, connections, replication lag, blocked or long queries)"],
           ["collect_queries", "Show query text (literals are replaced by ?, so values aren't stored)"],
-          ...(f.engine === "mongodb" ? [["srv", "DNS seed list (mongodb+srv://, e.g. MongoDB Atlas)"]] as const : [])] as const).map(([k, l]) => (
+          ...(f.engine === "mongodb" && mode === "fields" ? [["srv", "DNS seed list (mongodb+srv://, e.g. MongoDB Atlas)"]] as const : [])] as const).map(([k, l]) => (
           <label key={k} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
             <span className="toggle"><input type="checkbox" checked={f[k]} onChange={(e) => set(k, e.target.checked)} /><span className="toggle-slider" /></span>{l}</label>))}
         <p className="field-hint">{HINT[f.engine]}</p>

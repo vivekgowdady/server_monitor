@@ -125,3 +125,12 @@
 .db-monitor { scroll-margin-top: 120px; }
 tr.db-row-on > td { background: var(--bg3); }
 tr.db-row-on > td:first-child { box-shadow: 3px 0 0 var(--accent) inset; }
+
+/* Add a database: connection URL or separate fields */
+.db-conn-mode { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--bg3); border: 1px solid var(--border); margin-bottom: 14px; }
+.db-conn-mode button { border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+.db-conn-mode button.on { background: var(--bg2); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .15); }
+.db-url-parsed { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.db-url-parsed > span { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--bg3); border: 1px solid var(--border); }
+.db-url-parsed .link-btn { background: none; border: 0; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 3px 4px; }
+#d-url { font-size: 12.5px; }

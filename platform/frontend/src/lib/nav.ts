@@ -98,14 +98,22 @@ export const NAV: NavGroup[] = [
   },
 ];
 
-const allowed = (u: User) => (i: NavItem) => (!i.page || hasPage(u, i.page)) && (!i.visible || i.visible(u));
+export const allowed = (u: User) => (i: NavItem) => (!i.page || hasPage(u, i.page)) && (!i.visible || i.visible(u));
 
-export function tabsFor(user: User, kind: "main" | "admin"): NavItem[] {
-  return NAV.flatMap((g) => g.items).filter((i) => i.tab === kind && allowed(user)(i));
+/** The standard top tabs (Settings → Appearance → Top bar tabs can change them per browser). */
+export const DEFAULT_TABS: string[] = NAV.flatMap((g) => g.items).filter((i) => i.tab).map((i) => i.path);
+
+/** Pages shown as tabs, in the chosen order. Users / Settings keep their place after the divider. */
+export function tabsFor(user: User, kind: "main" | "admin", chosen?: string[] | null): NavItem[] {
+  const all = allNavItems();
+  return (chosen ?? DEFAULT_TABS).map((p) => all.find((i) => i.path === p)).filter((i): i is NavItem => !!i)
+    .filter((i) => allowed(user)(i) && (i.tab === "admin") === (kind === "admin"));
 }
 
-export function moreFor(user: User): NavGroup[] {
-  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.tab && allowed(user)(i)) }))
+/** Everything that isn't a tab, by group: the "More" menu and the side bar's sections. */
+export function moreFor(user: User, chosen?: string[] | null): NavGroup[] {
+  const tabs = new Set(chosen ?? DEFAULT_TABS);
+  return NAV.map((g) => ({ ...g, label: g.label === "Main" ? "General" : g.label, items: g.items.filter((i) => !tabs.has(i.path) && allowed(user)(i)) }))
     .filter((g) => g.items.length > 0);
 }
 

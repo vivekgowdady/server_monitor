@@ -1,6 +1,8 @@
 /** Settings → Appearance (also at /appearance for everyone): saved in this browser, applied at once. */
 import type { ReactNode } from "react";
 import { ACCENTS, DEFAULTS, resetAppearance, resolvedTheme, setAppearance, useAppearance, type Appearance } from "../lib/appearance";
+import { useAuth } from "../lib/auth";
+import { allowed, DEFAULT_TABS, NAV, type NavItem } from "../lib/nav";
 import Icon from "./Icon";
 
 const Check = () => (
@@ -35,6 +37,58 @@ function Section({ icon, title, sub, children, action }: { icon: string; title: 
       </div>
       {children}
     </section>
+  );
+}
+
+/** Which pages sit in the top bar (or pinned at the top of the side bar), in order. The rest stay under More. */
+function TopTabs() {
+  const a = useAppearance();
+  const { user } = useAuth();
+  if (!user) return null;
+  const can = allowed(user);
+  const all = NAV.flatMap((g) => g.items);
+  const byPath = (p: string) => all.find((i) => i.path === p);
+  const tabs = (a.topTabs ?? DEFAULT_TABS).filter((p) => { const i = byPath(p); return !!i && can(i); });
+  const isDefault = a.topTabs === null;
+  // Keep any saved tabs this account can't see, so another admin's choice in the same browser isn't lost.
+  const hidden = (a.topTabs ?? DEFAULT_TABS).filter((p) => !tabs.includes(p));
+  const save = (next: string[]) => setAppearance({ topTabs: [...next, ...hidden] });
+  const move = (i: number, d: -1 | 1) => { const n = [...tabs]; [n[i], n[i + d]] = [n[i + d], n[i]]; save(n); };
+  const label = (i: NavItem) => (i.tab === "admin" ? `${i.label} (admin)` : i.label);
+  const groups = NAV.map((g) => ({ label: g.label === "Main" ? "General" : g.label, items: g.items.filter((i) => can(i) && !tabs.includes(i.path)) }))
+    .filter((g) => g.items.length > 0);
+  return (
+    <Section icon="grid" title="Top bar tabs" sub={a.nav === "side" ? "Pinned at the top of the side bar. Everything else is in sections below them."
+      : "Pages shown as tabs under the header. Everything else is under More."}
+             action={<button type="button" className="btn btn-ghost btn-sm" disabled={isDefault} onClick={() => setAppearance({ topTabs: null })}
+                             title={isDefault ? "You're using the standard tabs" : "Back to the standard tabs"}>{isDefault ? "Standard tabs" : "Reset tabs"}</button>}>
+      <div className="ap-sub-title">In the top bar <span>{tabs.length}</span></div>
+      {tabs.length === 0 ? <div className="text-muted" style={{ fontSize: 12.5, padding: "6px 0" }}>No tabs: every page is under More.</div> : (
+        <ol className="ap-tabs">
+          {tabs.map((p, n) => {
+            const i = byPath(p)!;
+            return (
+              <li key={p} className="ap-tab">
+                <span className="ap-tab-ico">{i.icon === "dot" ? <Icon name="grid" /> : <Icon name={i.icon} />}</span>
+                <span className="ap-tab-label">{label(i)}</span>
+                <button type="button" className="ap-tab-btn" disabled={n === 0} onClick={() => move(n, -1)} aria-label={`Move ${i.label} left`} title="Move left">←</button>
+                <button type="button" className="ap-tab-btn" disabled={n === tabs.length - 1} onClick={() => move(n, 1)} aria-label={`Move ${i.label} right`} title="Move right">→</button>
+                <button type="button" className="ap-tab-btn ap-tab-x" onClick={() => save(tabs.filter((x) => x !== p))} aria-label={`Remove ${i.label}`} title="Move to More">✕</button>
+              </li>);
+          })}
+        </ol>)}
+      {a.nav === "top" && tabs.some((p) => byPath(p)?.tab === "admin") && <p className="ap-tip" style={{ marginTop: 8 }}>Admin pages (marked “admin”) sit after the divider on the right of the bar.</p>}
+      <div className="ap-sub-title" style={{ marginTop: 14 }}>Add a tab <small>click a page to put it in the top bar</small></div>
+      {groups.length === 0 ? <div className="text-muted" style={{ fontSize: 12.5 }}>Every page is already a tab.</div> : groups.map((g) => (
+        <div key={g.label} className="ap-add-group">
+          <span className="ap-add-label">{g.label}</span>
+          <div className="ap-add-items">
+            {g.items.map((i) => (
+              <button key={i.path} type="button" className="ap-add" title={i.hint ?? i.label} onClick={() => save([...tabs, i.path])}>
+                <span aria-hidden="true">+</span>{label(i)}</button>))}
+          </div>
+        </div>))}
+    </Section>
   );
 }
 
@@ -103,6 +157,8 @@ export default function AppearanceSettings() {
             <Options k="sideCollapsed" label="Side bar" options={[[false, "Full"], [true, "Icons only"]]} /></Row>}
           <p className="ap-tip"><kbd>Ctrl</kbd> <kbd>K</kbd> or <kbd>/</kbd> searches servers, incidents, devices and pages from anywhere.</p>
         </Section>
+
+        <TopTabs />
 
         <Section icon="eye" title="Preview" sub="Cards, buttons and tables with these choices.">
           <div className="ap-preview">

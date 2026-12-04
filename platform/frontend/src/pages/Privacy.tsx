@@ -32,11 +32,12 @@ export default function Privacy() {
             <h3>What it stores</h3>
             <ul>
               <li><strong>Your account:</strong> username, email, role, which pages and servers you can open, a hashed password (never the
-                password itself), your two-factor secret if you turned it on, your profile photo if you added one, and when you last signed in.</li>
+                password itself), your two-factor secret if you turned it on, your profile photo if you added one, your mobile number if you or an administrator added one (used only for on-call SMS / WhatsApp), and when you last signed in.</li>
               <li><strong>Monitoring data</strong> sent by the agents (see part 2), results of endpoint, ping and backup checks, cloud
                 inventory read with the read-only keys an administrator entered, and incidents with their notes and history.</li>
-              <li><strong>Audit trails:</strong> who acknowledged, assigned or resolved incidents and who requested, approved or rejected
-                recovery actions, with times.</li>
+              <li><strong>Audit trails:</strong> sign-ins (including failed attempts) with IP address and browser, changes made in the app,
+                exports, who acknowledged, assigned or resolved incidents and who requested, approved or rejected recovery actions, with times.
+                Kept at least 180 days.</li>
               <li><strong>Settings:</strong> secrets such as email passwords, cloud keys, Google sign-in secrets and notification tokens are
                 stored encrypted and are never shown again in the browser.</li>
             </ul>
@@ -47,12 +48,14 @@ export default function Privacy() {
             <p>People your administrator has given an account, limited to the pages and servers assigned to them. Super Admins see everything.</p>
             <h3>When data leaves the platform</h3>
             <ul>
-              <li><strong>Notifications</strong> go to the channels an administrator set up (email, Telegram, Slack, Microsoft Teams, webhooks).</li>
+              <li><strong>Notifications</strong> go to the channels an administrator set up (email, Telegram, Slack, Microsoft Teams, webhooks, SMS and WhatsApp). SMS and WhatsApp go through the provider the administrator chose (Twilio, Meta or their own gateway), which receives the phone number and a short incident summary. Scheduled reports are emailed to the addresses an administrator lists.</li>
               <li><strong>Google sign-in</strong> (if turned on): Google tells the platform your email address when you choose to sign in with Google.</li>
               <li><strong>Password reset:</strong> a one-time code is emailed to your account address through the organisation's mail server.</li>
               <li><strong>AI review</strong> (only when an administrator runs it): server names, metrics and incident titles are sent to
                 Google Gemini to write a summary. Log messages, passwords and settings are never sent.</li>
               <li><strong>Cloud monitoring:</strong> the platform calls the cloud provider's read-only APIs with the keys an administrator entered.</li>
+              <li><strong>Vulnerability matching</strong> (only if an administrator turns it on): the names and versions of installed
+                operating-system packages are sent to OSV.dev, Google's open vulnerability database. No host names, IPs or other data.</li>
             </ul>
             <p>Nothing is sold or shared with anyone else.</p>
             <h3>How long it is kept</h3>

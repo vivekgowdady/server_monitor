@@ -15,7 +15,7 @@ import json
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -27,6 +27,7 @@ from app.core import access
 from app.core.db import get_db
 from app.core.validators import Email
 from app.models.user import User
+from app.services import audit, sessions
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -202,7 +203,7 @@ def get_user(user_id: int, db: Session = Depends(get_db), _: User = Depends(requ
 
 
 @router.post("", status_code=201)
-def create_user(body: UserCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def create_user(body: UserCreate, request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     _taken(db, body)
     u = User(password_hash=generate_password_hash(body.password), totp_enabled=False)
     _apply(u, body)
@@ -212,12 +213,16 @@ def create_user(body: UserCreate, db: Session = Depends(get_db), _: User = Depen
     except IntegrityError:
         raise HTTPException(409, "Username or email already exists.")
     _set_access(db, u.id, body.role, body.server_access, body.hospital_access)
-    return _out(u, *_access(db, u.id))
+    out = _out(u, *_access(db, u.id))
+    audit.log(db, request, "user.create", target=f"user:{u.id} {u.username}", detail={"after": audit.scrub(out)})
+    return out
 
 
 @router.put("/{user_id}")
-def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def update_user(user_id: int, body: UserUpdate, request: Request, db: Session = Depends(get_db),
+                admin: User = Depends(require_admin)):
     u = _get(db, user_id)
+    before = _out(u, *_access(db, user_id))
     _taken(db, body, exclude_id=user_id)
     if u.is_admin and u.is_active and (body.role != "admin" or not body.is_active):
         others = db.scalar(select(func.count()).select_from(User).where(
@@ -232,18 +237,27 @@ def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db), _
     except IntegrityError:
         raise HTTPException(409, "Username or email already exists.")
     _set_access(db, u.id, body.role, body.server_access, body.hospital_access)
-    return _out(u, *_access(db, u.id))
+    ended = sessions.revoke_user(db, u.id, admin.id) if (body.password or not u.is_active) else 0
+    out = _out(u, *_access(db, u.id))
+    detail = {"changes": audit.changes(before, out)}
+    if body.password:
+        detail["password_set"] = True
+    if ended:
+        detail["sessions_ended"] = ended
+    audit.log(db, request, "user.update", target=f"user:{u.id} {u.username}", detail=detail)
+    return out
 
 
 @router.post("/{user_id}/reset-2fa")
-def reset_2fa(user_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def reset_2fa(user_id: int, request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     u = _get(db, user_id)
-    u.totp_secret, u.totp_enabled = None, False
+    u.totp_secret, u.totp_enabled, u.totp_recovery = None, False, None
+    audit.log(db, request, "user.2fa_reset", target=f"user:{u.id} {u.username}")
     return _out(u)
 
 
 @router.delete("/{user_id}", status_code=204)
-def delete_user(user_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def delete_user(user_id: int, request: Request, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     if user_id == admin.id:
         raise HTTPException(400, "You can't delete your own account.")
     u = _get(db, user_id)
@@ -254,4 +268,7 @@ def delete_user(user_id: int, db: Session = Depends(get_db), admin: User = Depen
             raise HTTPException(400, "This is the last active admin.")
     db.execute(text("DELETE FROM user_server_access WHERE user_id = :u"), {"u": user_id})
     db.execute(text("DELETE FROM user_hospital_access WHERE user_id = :u"), {"u": user_id})
+    sessions.revoke_user(db, user_id, admin.id)
+    audit.log(db, request, "user.delete", target=f"user:{user_id} {u.username}",
+              detail={"before": audit.scrub(_out(u, *_access(db, user_id)))})
     db.delete(u)

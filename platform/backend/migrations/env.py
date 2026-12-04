@@ -3,12 +3,17 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+import app.models.audit  # noqa: F401
 import app.models.automation  # noqa: F401
 import app.models.backup  # noqa: F401
 import app.models.check  # noqa: F401
+import app.models.dbhealth  # noqa: F401
 import app.models.cloud  # noqa: F401
 import app.models.incident  # noqa: F401
 import app.models.log  # noqa: F401
+import app.models.oncall  # noqa: F401
+import app.models.network  # noqa: F401
+import app.models.security  # noqa: F401
 import app.models.user  # noqa: F401
 from app.core.config import get_settings
 from app.core.db import Base

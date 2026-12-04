@@ -35,7 +35,7 @@ from app.models.incident import (
 )
 from app.services import app_settings as settings_store
 from app.services import forecast as fc
-from app.services import notify
+from app.services import notify, oncall
 from app.services.metrics import as_json, effective_status, json_list, num as _num
 
 log = logging.getLogger("incident_engine")
@@ -274,7 +274,7 @@ def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=not
                 cfg = notify.decrypt_config(ch.config_enc)
                 if ch.type == "email" and smtp is None:
                     smtp = notify.smtp_settings(db)
-                err = sender(ch.type, cfg, message_for(inc, item.kind, public_url), smtp)
+                err = oncall.deliver_via(db, ch.type, cfg, message_for(inc, item.kind, public_url), smtp, sender)
             except notify.ChannelConfigError as e:
                 err = str(e)
             db.add(NotificationLog(at=now, incident_id=inc.id, channel_id=ch.id, channel_name=ch.name,
@@ -302,7 +302,8 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
-                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups)):
+                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups),
+                       ("security", _collect_security), ("database", _collect_databases), ("network", _collect_network)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -610,6 +611,136 @@ def _collect_backups(cur, rules, open_keys):
             yield Condition(key=f"backup:{j['id']}:failed", rule="backup_failed", title=f"Backup failed: {name}",
                             detail=f"{name} reported a failure" + (f": {str(j['last_message'])[:300]}" if j["last_message"] else "."),
                             active=bool(j["enabled"]) and j["last_status"] == "fail", **base)
+
+
+def _collect_security(cur, rules, open_keys):
+    """Unacknowledged changes to critical files, and vulnerabilities at or above the score threshold."""
+    want_fim, want_vuln = "file_changed" in rules, "vuln_critical" in rules
+    if not (want_fim or want_vuln):
+        return
+    cur.execute("SELECT table_name, system_name, location, alerts_enabled FROM machine_registry")
+    machines = {r["table_name"]: r for r in cur.fetchall()}
+    if want_fim:
+        cur.execute("""SELECT table_name, COUNT(*) AS n, MIN(path) AS path FROM fim_events
+                       WHERE acknowledged_at IS NULL AND severity = 'high' GROUP BY table_name""")
+        fim = {r["table_name"]: r for r in cur.fetchall()}
+        for t, m in machines.items():
+            key = f"server:{t}:fim"
+            f = fim.get(t)
+            if f is None and key not in open_keys:
+                continue
+            n = int(f["n"]) if f else 0
+            yield Condition(key=key, rule="file_changed", source="security", server_table=t, muted=not m["alerts_enabled"],
+                            title=f"Critical file changed on {m['system_name']} ({m['location']})", value=float(n),
+                            detail=(f"{n} unacknowledged change(s) to security-critical files, e.g. {f['path']}. "
+                                    "Check it was expected, then acknowledge it on the Security page.") if f else "",
+                            active=n > 0)
+    if want_vuln:
+        limit = rules["vuln_critical"].threshold or 9.0
+        cur.execute("""SELECT f.table_name, COUNT(DISTINCT f.vuln_id) AS n, MAX(a.score) AS top
+                       FROM vuln_findings f JOIN vuln_advisories a ON a.id = f.vuln_id
+                       WHERE a.score >= %s OR (a.score IS NULL AND a.severity = 'critical')
+                       GROUP BY f.table_name""", (limit,))
+        vul = {r["table_name"]: r for r in cur.fetchall()}
+        for t, m in machines.items():
+            key = f"server:{t}:vulns"
+            v = vul.get(t)
+            if v is None and key not in open_keys:
+                continue
+            n = int(v["n"]) if v else 0
+            yield Condition(key=key, rule="vuln_critical", source="security", server_table=t, muted=not m["alerts_enabled"],
+                            title=f"Critical vulnerabilities on {m['system_name']} ({m['location']})", value=float(n),
+                            detail=f"{n} known vulnerabilit{'y' if n == 1 else 'ies'} scoring {limit:g}+ in installed packages. "
+                                   "Install the security updates (Security page lists them).", active=n > 0)
+
+
+def _collect_databases(cur, rules, open_keys):
+    """Database health targets: unreachable, connections near the limit, replication lag, blocked sessions, long queries."""
+    names = ("db_down", "db_connections", "db_replication_lag", "db_blocked", "db_long_query")
+    if not any(n in rules for n in names):
+        return
+    cur.execute("""SELECT id, name, engine, enabled, alerts_enabled, interval_secs, status, last_error, last_check_at, snapshot
+                   FROM db_targets""")
+    now = utcnow()
+    for t in cur.fetchall():
+        if not t["enabled"]:
+            continue                                   # paused: open incidents close as "no longer monitored"
+        base = dict(source="database", muted=not t["alerts_enabled"])
+        label = f"{t['name']} ({'PostgreSQL' if t['engine'] == 'postgresql' else 'MySQL'})"
+        last = _aware(t["last_check_at"])
+        stale = last is None or now - last > timedelta(seconds=3 * (t["interval_secs"] or 60) + 120)
+        down = t["status"] == "down"
+        if "db_down" in rules:
+            yield Condition(key=f"db:{t['id']}:down", rule="db_down", title=f"Database unreachable: {label}",
+                            detail=f"{label} can't be reached: {t['last_error'] or 'no answer'}",
+                            active=None if stale or t["status"] == "unknown" else down, **base)
+        snap = t["snapshot"] if isinstance(t["snapshot"], dict) else {}
+        known = not (stale or down or not snap)
+        conn = snap.get("connections") or {}
+        if "db_connections" in rules:
+            r, key, v = rules["db_connections"], f"db:{t['id']}:conn", num(conn.get("pct"))
+            yield Condition(key=key, rule="db_connections", title=f"Connections near the limit on {label}", value=v,
+                            detail=f"{conn.get('total')} of {conn.get('max')} connections in use ({v}%, limit {r.threshold:g}%).",
+                            active=_metric(r, key, open_keys, v) if known else None, **base)
+        if "db_replication_lag" in rules:
+            r, key = rules["db_replication_lag"], f"db:{t['id']}:lag"
+            rep = snap.get("replication") or {}
+            v = num(rep.get("lag_secs"))
+            broken = rep.get("role") == "replica" and (rep.get("io_running") == "No" or rep.get("sql_running") == "No")
+            yield Condition(key=key, rule="db_replication_lag", title=f"Replication lag on {label}", value=v,
+                            detail=(f"Replication stopped: {rep.get('error') or 'replica threads not running'}." if broken
+                                    else f"Replica is {v:g} s behind (limit {r.threshold:g} s)." if v is not None else ""),
+                            active=(broken or (v is not None and v >= r.threshold)) if known else None, **base)
+        if "db_blocked" in rules:
+            r, key = rules["db_blocked"], f"db:{t['id']}:blocked"
+            n = len(snap.get("blocked") or [])
+            yield Condition(key=key, rule="db_blocked", title=f"Blocked sessions on {label}", value=float(n),
+                            detail=f"{n} session(s) waiting on locks held by others (limit {r.threshold:g}).",
+                            active=n >= r.threshold if known else None, **base)
+        if "db_long_query" in rules:
+            r, key = rules["db_long_query"], f"db:{t['id']}:long"
+            longest = max((x.get("seconds") or 0 for x in snap.get("long_running") or []), default=0)
+            yield Condition(key=key, rule="db_long_query", title=f"Long-running query on {label}", value=float(longest),
+                            detail=f"A query or transaction has been running {longest // 60} min (limit {r.threshold / 60:g} min).",
+                            active=longest >= r.threshold if known else None, **base)
+
+
+def _collect_network(cur, rules, open_keys):
+    """SNMP devices: not answering; watched interfaces down or saturated."""
+    if not any(n in rules for n in ("snmp_down", "net_if_down", "net_if_util")):
+        return
+    cur.execute("""SELECT id, name, host, enabled, alerts_enabled, interval_secs, status, last_error, last_poll_at,
+                          watch_ifaces, snapshot FROM snmp_devices""")
+    now = utcnow()
+    for d in cur.fetchall():
+        if not d["enabled"]:
+            continue
+        base = dict(source="network", muted=not d["alerts_enabled"])
+        label = f"{d['name']} ({d['host']})"
+        last = _aware(d["last_poll_at"])
+        stale = last is None or now - last > timedelta(seconds=3 * (d["interval_secs"] or 300) + 120)
+        down = d["status"] == "down"
+        if "snmp_down" in rules:
+            yield Condition(key=f"snmp:{d['id']}:down", rule="snmp_down", title=f"Network device not answering: {label}",
+                            detail=f"{label} doesn't answer SNMP: {d['last_error'] or 'no reply'}",
+                            active=None if stale or d["status"] == "unknown" else down, **base)
+        snap = as_json(d["snapshot"]) or {}
+        known = not (stale or down or not snap)
+        watched = {int(x) for x in (as_json(d["watch_ifaces"]) or []) if str(x).isdigit()}
+        for i in snap.get("interfaces") or []:
+            if i.get("index") not in watched:
+                continue
+            nm = i.get("name") or i.get("index")
+            nice = f"{nm}{' (' + i['alias'] + ')' if i.get('alias') else ''} on {d['name']}"
+            if "net_if_down" in rules:
+                yield Condition(key=f"snmp:{d['id']}:if{i['index']}:down", rule="net_if_down", title=f"Interface down: {nice}",
+                                detail=f"{nice} is {i.get('oper')} (administratively {i.get('admin')}).",
+                                active=(i.get("oper") != "up" and i.get("admin") != "down") if known else None, **base)
+            if "net_if_util" in rules:
+                r, key, v = rules["net_if_util"], f"snmp:{d['id']}:if{i['index']}:util", num(i.get("util_pct"))
+                yield Condition(key=key, rule="net_if_util", title=f"Interface saturated: {nice}", value=v,
+                                detail=f"{v}% of {i.get('speed_mbps')} Mbit/s in use (limit {r.threshold:g}%).",
+                                active=_metric(r, key, open_keys, v) if known else None, **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

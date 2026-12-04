@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../lib/api";
 import { useAuth, type User } from "../lib/auth";
+import { RecoveryCodes } from "../components/SessionsPanel";
 
 type Setup = { secret: string; otpauth_uri: string; qr_svg: string };
 
@@ -11,6 +12,7 @@ export default function TwoFactorSetup() {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<(User & { recovery_codes: string[] }) | null>(null);
 
   useEffect(() => {
     api<Setup>("/auth/2fa/setup", { method: "POST" }).then(setSetup).catch((e) => setError(e.message));
@@ -20,7 +22,7 @@ export default function TwoFactorSetup() {
     e.preventDefault();
     setBusy(true); setError("");
     try {
-      setUser(await api<User>("/auth/2fa/confirm", { method: "POST", body: { code } }));
+      setDone(await api<User & { recovery_codes: string[] }>("/auth/2fa/confirm", { method: "POST", body: { code } }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not verify the code");
     } finally { setBusy(false); }
@@ -41,7 +43,7 @@ export default function TwoFactorSetup() {
           </ol>
         </div>
         <div className="auth-body">
-          {setup ? (
+          {done ? <RecoveryCodes codes={done.recovery_codes} onDone={() => setUser(done)} /> : setup ? (
             <div style={{ display: "flex", gap: 16, alignItems: "center", marginBottom: 18, flexWrap: "wrap" }}>
               <img src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`} alt="2FA QR code"
                    width={150} height={150} style={{ background: "#fff", borderRadius: 12, padding: 6 }} />
@@ -58,7 +60,7 @@ export default function TwoFactorSetup() {
               <span>{error}</span>
             </div>
           )}
-          <form onSubmit={submit}>
+          {!done && <form onSubmit={submit}>
             <div className="field">
               <input id="code" className="code" placeholder=" " inputMode="numeric" autoComplete="one-time-code"
                      required maxLength={6} pattern="\d{6}" value={code}
@@ -69,7 +71,7 @@ export default function TwoFactorSetup() {
               <button type="button" className="btn btn-text" onClick={logout}>Sign out</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !setup}>{busy ? "Checking…" : "Turn on 2FA"}</button>
             </div>
-          </form>
+          </form>}
         </div>
       </main>
     </div>

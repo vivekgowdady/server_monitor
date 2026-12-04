@@ -15,12 +15,17 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app.core import security  # noqa: E402
 from app.core.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import audit as _audit_models  # noqa: E402,F401
 from app.models import automation as _automation_models  # noqa: E402,F401
 from app.models import backup as _backup_models  # noqa: E402,F401
 from app.models import check as _check_models  # noqa: E402,F401
+from app.models import dbhealth as _dbhealth_models  # noqa: E402,F401
 from app.models import cloud as _cloud_models  # noqa: E402,F401
 from app.models import incident as _incident_models  # noqa: E402,F401
 from app.models import log as _log_models  # noqa: E402,F401
+from app.models import oncall as _oncall_models  # noqa: E402,F401
+from app.models import network as _network_models  # noqa: E402,F401
+from app.models import security as _security_models  # noqa: E402,F401
 from app.models.user import User  # noqa: E402
 
 HDR = {"X-Requested-With": "XMLHttpRequest"}
@@ -126,4 +131,6 @@ def client(db_session):
     for limiter in (security.login_limiter, security.two_factor_limiter):
         limiter._hits.clear()
     security._used_codes.clear()
+    from app.services import policy
+    policy.reset_cache()
     return TestClient(app)

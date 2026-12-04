@@ -5,12 +5,13 @@ My profile (any signed-in user), ported from the legacy auth.profile routes.
   POST   /api/profile/2fa/disable     {password, code}; refused when an admin requires 2FA
   POST   /api/profile/avatar          raw image body (PNG/JPEG/WEBP/GIF, ≤ 3 MB)
   DELETE /api/profile/avatar
+  PUT    /api/profile/phone           {phone}: for on-call SMS / WhatsApp (blank removes it)
   GET    /api/users/{id}/avatar       PNG (any signed-in user; ?v=<avatar_ver> for caching)
 
 2FA *setup* reuses /api/auth/2fa/setup and /api/auth/2fa/confirm.
 """
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -18,13 +19,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 from werkzeug.security import generate_password_hash
 
-from app.api.auth import UserOut, _set_cookie
+from app.api.auth import UserOut, session_cookie
 from app.api.deps import current_user
-from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.security import SESSION_COOKIE, check_totp, make_token, verify_password
+from app.core.security import check_totp, verify_password
 from app.core.validators import Email
 from app.models.user import User
+from app.services import audit, sessions
 
 router = APIRouter(tags=["profile"])
 
@@ -44,7 +45,7 @@ class DisableIn(BaseModel):
 
 
 @router.put("/profile", response_model=UserOut)
-def update_profile(body: ProfileIn, response: Response, db: Session = Depends(get_db),
+def update_profile(body: ProfileIn, request: Request, response: Response, db: Session = Depends(get_db),
                    user: User = Depends(current_user)):
     if not verify_password(user.password_hash, body.current_password):
         raise HTTPException(400, "Your current password is not correct.")
@@ -61,10 +62,10 @@ def update_profile(body: ProfileIn, response: Response, db: Session = Depends(ge
         user.password_hash = generate_password_hash(body.new_password)
         # The password change ends every other session; re-issue this one so
         # the person who just changed it stays signed in.
-        s = get_settings()
-        _set_cookie(response, SESSION_COOKIE,
-                    make_token(user.id, user.fingerprint(), "session", timedelta(days=s.session_days)),
-                    s.session_days * 86400)
+        sid = getattr(request.state, "session_id", None)
+        session_cookie(response, user, sid)
+        ended = sessions.revoke_user(db, user.id, user.id, keep=sid)
+        audit.log(db, request, "user.password_changed", target=f"user:{user.id}", detail={"other_sessions_ended": ended})
         changed = True
     if not changed:
         raise HTTPException(400, "Nothing to change.")
@@ -73,8 +74,9 @@ def update_profile(body: ProfileIn, response: Response, db: Session = Depends(ge
 
 
 @router.post("/profile/2fa/disable", response_model=UserOut)
-def disable_2fa(body: DisableIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    if user.totp_required:
+def disable_2fa(body: DisableIn, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from app.services import policy  # noqa: PLC0415
+    if policy.two_factor_required(db, user):
         raise HTTPException(400, "Your administrator requires 2FA on this account.")
     if not user.totp_enabled:
         raise HTTPException(400, "2FA is not turned on.")
@@ -82,8 +84,9 @@ def disable_2fa(body: DisableIn, db: Session = Depends(get_db), user: User = Dep
         raise HTTPException(400, "Incorrect password.")
     if not check_totp(user.totp_secret, user.id, body.code):
         raise HTTPException(400, "Enter a current code from your authenticator app.")
-    user.totp_secret, user.totp_enabled = None, False
+    user.totp_secret, user.totp_enabled, user.totp_recovery = None, False, None
     db.add(user)
+    audit.log(db, request, "user.2fa_disabled", target=f"user:{user.id}")
     return UserOut.of(user)
 
 
@@ -119,6 +122,31 @@ async def upload_avatar(request: Request, db: Session = Depends(get_db), user: U
     """), {"u": user.id, "img": png, "t": datetime.now(timezone.utc)})
     user.avatar_ver = (user.avatar_ver or 0) + 1
     db.add(user)
+    return UserOut.of(user)
+
+
+class PhoneIn(BaseModel):
+    phone: str = Field(default="", max_length=30)
+
+
+def clean_phone(raw: str) -> str | None:
+    """E.164 or nothing; raises 422 with a readable message."""
+    from app.services import notify
+    if not raw.strip():
+        return None
+    try:
+        return notify.phones([raw])[0]
+    except notify.ChannelConfigError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.put("/profile/phone", response_model=UserOut)
+def set_phone(body: PhoneIn, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    before = user.phone or ""
+    user.phone = clean_phone(body.phone)
+    db.add(user)
+    audit.log(db, request, "user.phone", target=f"user:{user.id}", user=user,
+              detail={"changes": {"phone": [audit.mask_phone(before), audit.mask_phone(user.phone)]}})
     return UserOut.of(user)
 
 

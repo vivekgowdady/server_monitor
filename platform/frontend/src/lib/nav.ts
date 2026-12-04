@@ -42,12 +42,14 @@ export const NAV: NavGroup[] = [
   {
     label: "Operations",
     items: [
+      { label: "On-call", path: "/oncall", milestone: "live", page: "incidents", icon: "dot", hint: "Who answers incidents now; rotations and cover" },
       { label: "Automation", path: "/automation", milestone: "live", page: "automation", icon: "dot", hint: "Admin-approved restarts" },
     ],
   },
   {
     label: "Infrastructure",
     items: [
+      { label: "Database health", path: "/databases/health", milestone: "live", page: "dbmon", icon: "dot", hint: "PostgreSQL / MySQL: slow queries, locks, replication" },
       { label: "CCTV / DVR", path: "/dvr", milestone: "live", page: "dvr", icon: "dot", hint: "NVR connectivity per hospital" },
       { label: "Virtual machines", path: "/vms", milestone: "live", page: "inventory", icon: "dot", hint: "VMs found by agents, and EC2" },
       { label: "Cloud resources", path: "/cloud", milestone: "live", page: "cloud", icon: "dot", hint: "AWS EC2, RDS, S3" },
@@ -60,6 +62,7 @@ export const NAV: NavGroup[] = [
       { label: "Endpoints", path: "/network/endpoints", milestone: "live", page: "network", icon: "dot", hint: "HTTP, TCP, SSL, RTSP checks" },
       { label: "Network devices", path: "/network/devices", milestone: "live", page: "network", icon: "dot", hint: "Routers, switches, firewalls by ping" },
       { label: "VPN", path: "/network/vpn", milestone: "live", page: "network", icon: "dot", hint: "Site-to-site tunnels" },
+      { label: "SNMP & discovery", path: "/network/snmp", milestone: "live", page: "network", icon: "dot", hint: "Interfaces and traffic over SNMP, subnet scan, traceroute" },
       { label: "Topology", path: "/network/topology", milestone: "live", page: "network", icon: "dot", hint: "Sites and what runs there" },
     ],
   },
@@ -80,7 +83,9 @@ export const NAV: NavGroup[] = [
       { label: "AI review", path: "/review", milestone: "live", icon: "dot", visible: admin, hint: "AI summary of the whole fleet" },
       { label: "SQL terminal", path: "/terminal", milestone: "live", icon: "dot", visible: admin, hint: "Read-only queries on metric tables" },
       { label: "Security", path: "/security", milestone: "live", page: "security", icon: "dot", hint: "Open ports, firewall, SSH, updates" },
+      { label: "Audit log", path: "/audit", milestone: "live", icon: "dot", visible: (u) => !!u.can_audit, hint: "Who signed in, changed or exported what" },
       { label: "Backups", path: "/backups", milestone: "live", page: "backups", icon: "dot", hint: "Missed or failed backup jobs" },
+      { label: "Scheduled reports", path: "/reports/scheduled", milestone: "live", icon: "dot", visible: admin, hint: "Daily / weekly / monthly summaries by email" },
       { label: "Analytics", path: "/analytics", milestone: "live", page: "analytics", icon: "dot", hint: "Trends, uptime, incident stats" },
     ],
   },

@@ -123,6 +123,20 @@ def require_actor(user: User = Depends(current_user)) -> User:
     return user
 
 
+AUDIT_ROLES = {"auditor", "security_analyst"}
+
+
+def can_audit(user: User) -> bool:
+    """Who may read the audit trail: Super Admins, Auditors and Security Analysts."""
+    return user.is_admin or (user.role in AUDIT_ROLES and "security" in pages_of(user))
+
+
+def require_auditor(user: User = Depends(current_user)) -> User:
+    if not can_audit(user):
+        raise HTTPException(403, "Only admins, auditors and security analysts can read the audit log.")
+    return user
+
+
 def legacy_flags(pages: list[str]) -> dict[str, bool]:
     """Keep the legacy app's feature flags in line with the pages given."""
     return {"can_view_servers": bool(SERVER_PAGES & set(pages)), "can_view_dvr": "dvr" in pages,

@@ -58,8 +58,9 @@ def exposed(sec: dict) -> list[dict]:
     return sorted(by_port.values(), key=lambda p: p["port"])
 
 
-def findings(inv: dict | None) -> list[dict]:
-    """Security findings for one server: [{severity, title, detail}]."""
+def findings(inv: dict | None, vulns: dict | None = None, fim: dict | None = None) -> list[dict]:
+    """Security findings for one server: [{severity, title, detail}].
+    vulns: {critical, high, …} counts of matched CVEs; fim: {high, medium} unacknowledged file changes."""
     if not inv:
         return []
     s = inv.get("security") or {}
@@ -95,6 +96,22 @@ def findings(inv: dict | None) -> list[dict]:
         add("medium" if upd >= 20 else "low", f"{upd} pending package updates", "Install updates during a maintenance window.")
     if s.get("reboot_required"):
         add("low", "Reboot required", "Updates are installed but only take effect after a restart.")
+    su = s.get("security_updates") or {}
+    if isinstance(su.get("count"), int) and su["count"] > 0:
+        sev = su.get("by_severity") or {}
+        urgent = (sev.get("critical") or 0) + (sev.get("important") or 0)
+        names = ", ".join((su.get("packages") or [])[:6])
+        add("high" if urgent or su["count"] >= 10 else "medium", f"{su['count']} security update(s) not installed",
+            f"{names}{'…' if su['count'] > 6 else ''}. Install them during a maintenance window.")
+    v = vulns or {}
+    if v.get("critical") or v.get("high"):
+        add("high" if v.get("critical") else "medium",
+            f"{v.get('critical', 0)} critical / {v.get('high', 0)} high known vulnerabilities in installed packages",
+            "Matched against OSV.dev. Open the server below for the CVEs and the fixed versions.")
+    f = fim or {}
+    if f.get("high") or f.get("medium"):
+        add("high" if f.get("high") else "medium", f"{(f.get('high') or 0) + (f.get('medium') or 0)} unacknowledged change(s) to watched files",
+            "Accounts, sudoers, SSH keys or startup files changed. Check each was expected, then acknowledge it.")
     out.sort(key=lambda f: SEVERITY_ORDER[f["severity"]])
     return out
 

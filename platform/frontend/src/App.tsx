@@ -38,6 +38,12 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Automation = lazy(() => import("./pages/Automation"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Privacy = lazy(() => import("./pages/Privacy"));
+const Audit = lazy(() => import("./pages/Audit"));
+const DbHealth = lazy(() => import("./pages/DbHealth"));
+const OnCall = lazy(() => import("./pages/OnCall"));
+const NetworkTools = lazy(() => import("./pages/NetworkTools"));
+const AppearanceSettings = lazy(() => import("./components/AppearanceSettings"));
+const ScheduledReports = lazy(() => import("./pages/ScheduledReports"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -69,6 +75,9 @@ export default function App() {
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={can("home") ? <Suspense fallback={<div className="text-muted">Loading…</div>}><Overview /></Suspense> : <Navigate to={landing} replace />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/appearance" element={<Suspense fallback={<div className="text-muted">Loading…</div>}>
+          <div className="page-header"><div><h1>Appearance</h1><p>Theme, colours, density, text size and navigation, for this browser</p></div></div>
+          <AppearanceSettings /></Suspense>} />
         <Route path="/agents" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Agents /></Suspense></Gate>} />
         <Route path="/servers" element={<Gate allow={can("servers")}><Servers /></Gate>} />
         <Route path="/servers/:table" element={<Gate allow={can("servers")}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
@@ -84,12 +93,17 @@ export default function App() {
           <Route key={p} path={p} element={<Gate allow={can(page)}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
         <Route path="/docs" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Docs /></Suspense>} />
         <Route path="/cloud" element={<Gate allow={can("cloud")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
+        <Route path="/audit" element={<Gate allow={!!user?.can_audit}><Suspense fallback={<div className="text-muted">Loading…</div>}><Audit /></Suspense></Gate>} />
         <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
         <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={can("dbmon")}><DbMonitor /></Gate>} />
+        <Route path="/databases/health" element={<Gate allow={can("dbmon")}><Suspense fallback={<div className="text-muted">Loading…</div>}><DbHealth /></Suspense></Gate>} />
         <Route path="/dvr" element={<Gate allow={can("dvr")}><Dvr /></Gate>} />
         <Route path="/dvr/:hid" element={<Gate allow={can("dvr")}><DvrHospital /></Gate>} />
         <Route path="/reports" element={<Gate allow={can("reports")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Reports /></Suspense></Gate>} />
+        <Route path="/reports/scheduled" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><ScheduledReports /></Suspense></Gate>} />
+        <Route path="/network/snmp" element={<Gate allow={can("network")}><Suspense fallback={<div className="text-muted">Loading…</div>}><NetworkTools /></Suspense></Gate>} />
+        <Route path="/oncall" element={<Gate allow={can("incidents")}><Suspense fallback={<div className="text-muted">Loading…</div>}><OnCall /></Suspense></Gate>} />
         <Route path="/incidents" element={<Gate allow={can("incidents")}><Incidents /></Gate>} />
         <Route path="/incidents/:id" element={<IncidentDetail />} />
         <Route path="/alerts" element={<Gate allow={isAdmin}><Alerts /></Gate>} />

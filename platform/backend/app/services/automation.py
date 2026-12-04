@@ -12,14 +12,14 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.models.automation import ACTIONS, OPEN_STATUSES, TARGET_KEY, AutomationAction, AutomationEvent, AutomationRule
 from app.models.incident import SEVERITY_RANK, NotificationChannel, NotificationLog
 from app.services import app_settings as settings_store
 from app.services import metrics as m
-from app.services import notify
+from app.services import notify, oncall
 
 log = logging.getLogger("automation")
 TARGET_RE = re.compile(r"^[A-Za-z0-9_.@:+\\-][A-Za-z0-9 _.@:+\\-]{0,199}$")
@@ -160,6 +160,16 @@ def approve(db: Session, act: AutomationAction, admin_id: int) -> None:
     allowed, _ = allowed_actions(db, act.table_name)
     if act.action not in allowed:
         raise AutomationError("The server no longer allows this action (its agent opted out).", 409)
+    from app.services import policy  # noqa: PLC0415
+    if not policy.flag(db, "automation_enabled", True):
+        raise AutomationError("Automation is stopped (Settings → Security → emergency stop). Nothing can be approved.", 423)
+    cap = policy.int_setting(db, "automation_max_per_hour", 0)
+    if cap:
+        recent = db.scalar(select(func.count()).select_from(AutomationAction).where(
+            AutomationAction.table_name == act.table_name, AutomationAction.approved_at >= utcnow() - timedelta(hours=1)))
+        if recent >= cap:
+            raise AutomationError(f"This server already had {recent} recovery action(s) approved in the last hour "
+                                  f"(limit {cap}). Wait, or raise the limit in Settings → Security.", 429)
     act.status, act.approved_by, act.approved_at = "approved", admin_id, utcnow()
     event(db, act, "approved", admin_id, "Approved; the agent picks it up within about 15 seconds.")
 
@@ -250,7 +260,7 @@ def notify_approval(db: Session, act: AutomationAction, server_name: str, public
             cfg = notify.decrypt_config(ch.config_enc)
             if ch.type == "email" and smtp is None:
                 smtp = notify.smtp_settings(db)
-            err = sender(ch.type, cfg, msg, smtp)
+            err = oncall.deliver_via(db, ch.type, cfg, msg, smtp, sender)
         except notify.ChannelConfigError as e:
             err = str(e)
         db.add(NotificationLog(at=utcnow(), incident_id=None, channel_id=ch.id, channel_name=ch.name, kind="approval",

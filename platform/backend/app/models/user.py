@@ -6,7 +6,7 @@ schema (db.py); Alembic here is told to ignore it (see migrations/env.py).
 import hashlib
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, Text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -43,6 +43,8 @@ class User(Base):
     reset_otp_hash: Mapped[str | None] = mapped_column(Text)
     reset_otp_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reset_otp_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    totp_recovery: Mapped[str | None] = mapped_column(Text)              # JSON list of hashed one-time recovery codes
+    phone: Mapped[str | None] = mapped_column(String(20))                # E.164, for on-call SMS / WhatsApp
 
     @property
     def is_admin(self) -> bool:

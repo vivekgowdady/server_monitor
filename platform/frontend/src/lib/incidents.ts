@@ -2,7 +2,7 @@ export type Severity = "critical" | "high" | "medium" | "low" | "info";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
 
 export type Incident = {
-  id: number; key: string; rule: string; rule_label: string; source: "server" | "dvr" | "dbmon" | "check" | "cloud" | "backup";
+  id: number; key: string; rule: string; rule_label: string; source: "server" | "dvr" | "dbmon" | "check" | "cloud" | "backup" | "security" | "database" | "network";
   severity: Severity; status: "open" | "acknowledged" | "resolved"; title: string; detail: string;
   server_table: string | null; hospital_id: number | null; watch_id: number | null;
   opened_at: string; last_seen_at: string; acknowledged_at: string | null; acknowledged_by: string | null;
@@ -13,11 +13,11 @@ export type Incident = {
 
 export type Summary = {
   open: number; acknowledged: number; by_severity: Record<Severity, number>;
-  by_source: Record<"server" | "dvr" | "dbmon" | "check" | "cloud" | "backup", number>; unassigned: number;
+  by_source: Record<"server" | "dvr" | "dbmon" | "check" | "cloud" | "backup" | "security" | "database" | "network", number>; unassigned: number;
   resolved_24h: number; opened_30d: number; mtta_minutes: number | null; mttr_minutes: number | null;
 };
 
-export const SOURCE_LABEL: Record<string, string> = { server: "Server", dvr: "DVR", dbmon: "DB feed", check: "Endpoint check", cloud: "Cloud", backup: "Backup" };
+export const SOURCE_LABEL: Record<string, string> = { server: "Server", dvr: "DVR", dbmon: "DB feed", check: "Endpoint check", cloud: "Cloud", backup: "Backup", security: "Security", database: "Database", network: "Network device" };
 export const SUPPRESSED_LABEL: Record<string, string> = {
   muted: "Alerts muted for this item", maintenance: "Maintenance window", master_off: "All alerts switched off",
 };
@@ -30,6 +30,9 @@ export function subjectLink(i: Incident): string | null {
   if (i.source === "check") return "/network/endpoints";
   if (i.source === "cloud") return "/cloud";
   if (i.source === "backup") return "/backups";
+  if (i.source === "security") return "/security";
+  if (i.source === "database") return "/databases/health";
+  if (i.source === "network") return "/network/snmp";
   return null;
 }
 

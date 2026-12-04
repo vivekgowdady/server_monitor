@@ -49,8 +49,23 @@ function RulesTab({ flash }: { flash: Notify }) {
 }
 
 // ── Channels ──
-type Channel = { id: number; name: string; type: string; enabled: boolean; purpose: string; min_severity: string; notify_resolved: boolean; config: Record<string, string | string[]>; config_error: string | null };
-const TYPE_LABEL: Record<string, string> = { email: "Email", telegram: "Telegram", slack: "Slack", teams: "Microsoft Teams", webhook: "Webhook" };
+type Channel = { id: number; name: string; type: string; enabled: boolean; purpose: string; min_severity: string; notify_resolved: boolean; config: Record<string, string | string[] | number | boolean | null>; config_error: string | null };
+const TYPE_LABEL: Record<string, string> = { email: "Email", telegram: "Telegram", slack: "Slack", teams: "Microsoft Teams", webhook: "Webhook",
+  sms: "SMS", whatsapp: "WhatsApp", oncall: "On-call person" };
+const PHONES: [string, string, string] = ["recipients", "Phone numbers", "+919876543210, +14155550100  (with country code)"];
+const TWILIO: [string, string, string][] = [["account_sid", "Twilio account SID", "AC…"], ["auth_token", "Twilio auth token", "from the Twilio console"]];
+/** Fields that depend on the provider (SMS / WhatsApp); other types use FIELDS. */
+function fieldsFor(type: string, provider: string): [string, string, string][] {
+  if (type === "sms") return provider === "http"
+    ? [["url", "Gateway URL", "https://sms.example.com/send"], ["token", "Bearer token (optional)", "sent as Authorization: Bearer …"], PHONES]
+    : [...TWILIO, ["from_number", "From", "+14155550100 or a sender ID like INFRAPLS"], PHONES];
+  if (type === "whatsapp") return provider === "meta"
+    ? [["phone_number_id", "Phone number ID", "from Meta → WhatsApp → API setup"], ["access_token", "Access token", "permanent system-user token"],
+       ["template_name", "Template name (optional)", "incident_alert"], ["template_lang", "Template language", "en"], PHONES]
+    : [...TWILIO, ["from_number", "WhatsApp sender", "+14155238886"], PHONES];
+  return FIELDS[type] ?? [];
+}
+const OPTIONAL = new Set(["secret", "token", "template_name", "template_lang"]);
 const FIELDS: Record<string, [string, string, string][]> = {
   email: [["recipients", "Recipients", "ops@example.com, oncall@example.com"]],
   telegram: [["bot_token", "Bot token", "123456789:AA…  (from @BotFather)"], ["chat_id", "Chat ID", "-1001234567890"]],
@@ -64,15 +79,24 @@ const HELP: Record<string, string> = {
   webhook: "Receives JSON {event, incident{…}}. With a secret, the body is signed: X-InfraPulse-Signature: sha256=<HMAC>.",
   slack: "Slack → Apps → Incoming Webhooks → Add to a channel.",
   teams: "Teams channel → Connectors / Workflows → Incoming Webhook.",
+  sms: "Twilio, or any HTTP SMS gateway (receives JSON {to, text}). Messages are kept short: severity, title and link.",
+  whatsapp: "Twilio WhatsApp or the Meta WhatsApp Cloud API. To message people who haven't written to you in 24 hours, Meta needs an approved template with one body variable {{1}}.",
+  oncall: "Reaches whoever is on call on a schedule (Alerts → On-call) at the moment of the incident: by email, and by SMS / WhatsApp to the phone on their profile, using another channel's provider account (that channel can stay off).",
 };
+type Sched = { id: number; name: string };
 
-function ChannelModal({ ch, onClose, onSaved }: { ch: Channel | null; onClose: () => void; onSaved: (m: string) => void }) {
+function ChannelModal({ ch, all, onClose, onSaved }: { ch: Channel | null; all: Channel[]; onClose: () => void; onSaved: (m: string) => void }) {
   const [f, setF] = useState(() => ({
     name: ch?.name ?? "", type: ch?.type ?? "telegram", enabled: ch?.enabled ?? true, purpose: ch?.purpose ?? "primary",
     min_severity: ch?.min_severity ?? "high", notify_resolved: ch?.notify_resolved ?? true,
-    config: Object.fromEntries(Object.entries(ch?.config ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v])) as Record<string, string>,
+    config: Object.fromEntries(Object.entries(ch?.config ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v == null ? "" : String(v)])) as Record<string, string>,
   }));
   const [err, setErr] = useState("");
+  const [scheds, setScheds] = useState<Sched[]>([]);
+  useEffect(() => { if (f.type === "oncall") api<{ schedules: Sched[] }>("/oncall").then((d) => setScheds(d.schedules)).catch(() => setScheds([])); }, [f.type]);
+  const cfg = (k: string, v: string) => setF((x) => ({ ...x, config: { ...x.config, [k]: v } }));
+  const provider = f.config.provider || (f.type === "sms" || f.type === "whatsapp" ? "twilio" : "");
+  const providers = f.type === "sms" ? [["twilio", "Twilio"], ["http", "HTTP gateway"]] : f.type === "whatsapp" ? [["twilio", "Twilio"], ["meta", "Meta WhatsApp Cloud API"]] : [];
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
@@ -87,15 +111,37 @@ function ChannelModal({ ch, onClose, onSaved }: { ch: Channel | null; onClose: (
         <div className="grid-2">
           <div className="form-group"><label htmlFor="c-name">Name</label><input id="c-name" required maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="On-call Telegram" /></div>
           <div className="form-group"><label htmlFor="c-type">Type</label>
-            <select id="c-type" value={f.type} disabled={!!ch} onChange={(e) => setF({ ...f, type: e.target.value, config: {} })}>
+            <select id="c-type" value={f.type} disabled={!!ch} onChange={(e) => setF({ ...f, type: e.target.value, config: e.target.value === "oncall" ? { email: "true" } : {} })}>
               {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select></div>
         </div>
-        {FIELDS[f.type].map(([k, label, ph]) => (
+        {providers.length > 0 && <div className="form-group"><label htmlFor="c-provider">Provider</label>
+          <select id="c-provider" value={provider} onChange={(e) => cfg("provider", e.target.value)}>
+            {providers.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>}
+        {f.type === "oncall" && <>
+          <div className="grid-2">
+            <div className="form-group"><label htmlFor="c-sched">Schedule</label>
+              <select id="c-sched" required value={f.config.schedule_id ?? ""} onChange={(e) => cfg("schedule_id", e.target.value)}>
+                <option value="">{scheds.length ? "Choose…" : "No schedules yet (Alerts → On-call)"}</option>
+                {scheds.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+            <div className="form-group"><label htmlFor="c-who">Who</label>
+              <select id="c-who" value={f.config.who || "primary"} onChange={(e) => cfg("who", e.target.value)}>
+                <option value="primary">Primary on call</option><option value="secondary">Secondary (next in the rotation)</option></select></div>
+          </div>
+          <div className="grid-2">
+            {(["sms", "whatsapp"] as const).map((t) => (
+              <div key={t} className="form-group"><label htmlFor={`c-${t}`}>{t === "sms" ? "SMS through" : "WhatsApp through"}</label>
+                <select id={`c-${t}`} value={f.config[`${t}_channel_id`] ?? ""} onChange={(e) => cfg(`${t}_channel_id`, e.target.value)}>
+                  <option value="">Don't send {t === "sms" ? "SMS" : "WhatsApp"}</option>
+                  {all.filter((c) => c.type === t).map((c) => <option key={c.id} value={c.id}>{c.name}{c.enabled ? "" : " (off)"}</option>)}</select></div>))}
+          </div>
+          <label className="toggle-wrap" style={{ margin: "0 0 14px", color: "var(--text)", fontSize: 13 }}><span className="toggle"><input type="checkbox" checked={f.config.email !== "false"} onChange={(e) => cfg("email", String(e.target.checked))} /><span className="toggle-slider" /></span>Also email them</label>
+        </>}
+        {fieldsFor(f.type, provider).map(([k, label, ph]) => (
           <div key={k} className="form-group"><label htmlFor={`c-${k}`}>{label}</label>
-            <input id={`c-${k}`} value={f.config[k] ?? ""} placeholder={ph} autoComplete="off" className={k === "chat_id" ? "mono" : undefined}
-                   required={!(k === "secret") && !(ch && String(f.config[k] ?? "").startsWith("••••"))}
-                   onChange={(e) => setF({ ...f, config: { ...f.config, [k]: e.target.value } })} /></div>
+            <input id={`c-${k}`} value={f.config[k] ?? ""} placeholder={ph} autoComplete="off" className={["chat_id", "account_sid", "phone_number_id", "recipients"].includes(k) && f.type !== "email" ? "mono" : undefined}
+                   required={!OPTIONAL.has(k) && !(ch && String(f.config[k] ?? "").startsWith("••••"))}
+                   onChange={(e) => cfg(k, e.target.value)} /></div>
         ))}
         <div className="field-hint" style={{ marginTop: -6, marginBottom: 14 }}>{HELP[f.type]}{ch ? " Masked values (••••) are kept unless you type a new one." : ""}</div>
         <div className="grid-2">
@@ -153,7 +199,8 @@ export function ChannelsTab({ flash }: { flash: Notify }) {
           <div className="ch-main">
             <div className="ch-name">{c.name} {!c.enabled && <span className="badge badge-warning">off</span>} {c.purpose === "escalation" && <span className="badge badge-admin">escalation</span>}</div>
             <div className="ch-sub">{TYPE_LABEL[c.type]} · {c.min_severity === "critical" ? "critical only" : `${c.min_severity}+`}{c.notify_resolved ? " · resolved notices" : ""}
-              {c.config.chat_id ? ` · chat ${c.config.chat_id}` : ""}{Array.isArray(c.config.recipients) ? ` · ${c.config.recipients.join(", ")}` : ""}</div>
+              {c.config.chat_id ? ` · chat ${c.config.chat_id}` : ""}{Array.isArray(c.config.recipients) ? ` · ${c.config.recipients.join(", ")}` : ""}
+              {c.config.provider ? ` · ${c.config.provider}` : ""}{c.type === "oncall" ? ` · ${c.config.who === "secondary" ? "secondary" : "primary"} on call` : ""}</div>
             {c.config_error && <div className="ch-sub" style={{ color: "var(--red)" }}>{c.config_error}</div>}
           </div>
           {results[c.id] && <span className="ch-result" style={{ color: results[c.id].startsWith("✓") ? "var(--green)" : results[c.id].startsWith("✕") ? "var(--red)" : undefined }}>{results[c.id]}</span>}
@@ -164,8 +211,8 @@ export function ChannelsTab({ flash }: { flash: Notify }) {
           </div>
         </div>
       ))}
-      {list && list.length === 0 && <div className="empty-chart" style={{ minHeight: 140 }}><b>No channels yet</b>Add Telegram, Slack, Teams, a webhook or an email list to get incident notices.</div>}
-      {modal && <ChannelModal ch={modal.ch} onClose={() => setModal(null)} onSaved={(m) => { setModal(null); flash({ kind: "success", msg: m }); load(); }} />}
+      {list && list.length === 0 && <div className="empty-chart" style={{ minHeight: 140 }}><b>No channels yet</b>Add Telegram, Slack, Teams, SMS, WhatsApp, a webhook, an email list or the on-call person to get incident notices.</div>}
+      {modal && <ChannelModal ch={modal.ch} all={list ?? []} onClose={() => setModal(null)} onSaved={(m) => { setModal(null); flash({ kind: "success", msg: m }); load(); }} />}
     </div>
   );
 }

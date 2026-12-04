@@ -16,7 +16,14 @@ health of this computer. This notice explains what it does and does not do.
   and serial number, CPU, memory and disk models and sizes, whether it is a
   virtual machine, which network ports are open and by which program, firewall
   and antivirus status, SSH login settings, pending updates and reboots, and
-  the number of failed SSH logins.
+  the number of failed SSH logins. On Linux also the names and versions of
+  installed operating-system packages and which security updates are
+  pending, so known vulnerabilities can be found.
+- **File integrity** (every 5 minutes, sent only when something changed):
+  a fingerprint (SHA-256), size, date, permissions and owner of a fixed list
+  of security-critical files, such as user accounts, sudoers, SSH settings and
+  authorized keys, scheduled tasks and startup scripts. Never their contents.
+  Your administrator can turn this off (`INFRAPULSE_FIM=0`).
 - **Containers and services:** names and state of Docker containers and
   system services (read-only).
 - **Warning and error log messages:** from the system log (journald or

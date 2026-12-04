@@ -24,6 +24,7 @@ def test_listening_ports_shape():
 
 def test_collect_runs_in_background(monkeypatch):
     monkeypatch.setattr(inventory, "snapshot", lambda: {"collected_at": "now", "cpu": {"threads": 4}})
+    monkeypatch.setattr(inventory, "FIM_ON", False)
     inventory._state.update(t=0.0, ready=None, running=False)
     assert inventory.collect() == {}                      # started, not finished yet
     for _ in range(50):
@@ -33,3 +34,18 @@ def test_collect_runs_in_background(monkeypatch):
         time.sleep(0.02)
     assert out == {"inventory_info": {"collected_at": "now", "cpu": {"threads": 4}}}
     assert inventory.collect() == {}                      # not again until INTERVAL passes
+
+
+def test_fim_sends_only_on_change(monkeypatch, tmp_path):
+    f = tmp_path / "sudoers"
+    f.write_text("root ALL=(ALL) ALL" + chr(10))
+    monkeypatch.setattr(inventory, "FIM_ON", True)
+    monkeypatch.setattr(inventory, "FIM_INTERVAL", 0)
+    monkeypatch.setattr(inventory, "fim_paths", lambda: [str(f)])
+    inventory._fim.update(checked=0.0, sent=0.0, digest="")
+    first = inventory.fim_collect()["fim_info"]["files"][str(f)]
+    assert len(first) == 5 and len(first[0]) == 64 and first[1] == f.stat().st_size
+    assert inventory.fim_collect() == {}                  # unchanged: nothing sent
+    f.write_text("root ALL=(ALL) ALL" + chr(10) + "evil ALL=(ALL) NOPASSWD: ALL" + chr(10))
+    assert inventory.fim_collect()["fim_info"]["files"][str(f)][0] != first[0]
+    assert "evil" not in str(inventory.fim_collect())     # contents are never sent

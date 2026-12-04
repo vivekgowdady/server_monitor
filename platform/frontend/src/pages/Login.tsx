@@ -40,6 +40,7 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [code, setCode] = useState("");
+  const [recovery, setRecovery] = useState(false);
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -138,11 +139,19 @@ export default function Login() {
                   <button type="button" className="login2-eye" onClick={() => setShowPw(!showPw)} aria-label={showPw ? "Hide password" : "Show password"}>{showPw ? "Hide" : "Show"}</button>
                 </div>
               </>}
-              {step === "code" && <>
+              {step === "code" && (recovery ? <>
+                <label className="login2-label" htmlFor="code">Recovery code</label>
+                <input id="code" className="login2-code" autoComplete="off" required autoFocus maxLength={9} placeholder="xxxx-xxxx"
+                       value={code} onChange={(e) => setCode(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} />
+                <button type="button" className="login2-link" style={{ alignSelf: "flex-start" }} onClick={() => { setRecovery(false); setCode(""); }}>
+                  Use the authenticator app instead</button>
+              </> : <>
                 <label className="login2-label" htmlFor="code">6-digit code</label>
                 <input id="code" className="login2-code" inputMode="numeric" autoComplete="one-time-code" required autoFocus maxLength={6} pattern="\d{6}"
                        value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
-              </>}
+                <button type="button" className="login2-link" style={{ alignSelf: "flex-start" }} onClick={() => { setRecovery(true); setCode(""); }}>
+                  Lost your phone? Use a recovery code</button>
+              </>)}
               {step === "forgot" && <>
                 <label className="login2-label" htmlFor="femail">Account email</label>
                 <input id="femail" type="email" autoComplete="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />

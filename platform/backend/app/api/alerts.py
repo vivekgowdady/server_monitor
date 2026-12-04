@@ -26,17 +26,21 @@ from app.core.db import get_db
 from app.models.incident import (
     DEFAULT_RULES, RULE_LABELS, IncidentRule, MaintenanceWindow, NotificationChannel, NotificationLog,
 )
+from app.models.oncall import OnCallSchedule
 from app.models.user import User
 from app.services import app_settings as settings_store
-from app.services import notify
+from app.services import notify, oncall
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 Severity = Literal["critical", "high", "medium", "low", "info"]
 THRESHOLD_RULES = {"server_cpu": (1, 100), "server_ram": (1, 100), "server_disk": (1, 100), "server_temp": (30, 120),
-                   "cert_expiring": (1, 365), "disk_forecast": (1, 365), "log_errors": (1, 100000), "cloud_cpu": (1, 100)}
-RULE_UNITS = {"server_temp": "°C", "cert_expiring": "days", "disk_forecast": "days", "log_errors": "errors / 5 min"}
+                   "cert_expiring": (1, 365), "disk_forecast": (1, 365), "log_errors": (1, 100000), "cloud_cpu": (1, 100),
+                   "vuln_critical": (0.1, 10), "db_connections": (1, 100), "db_replication_lag": (1, 86400), "db_blocked": (1, 1000),
+                   "db_long_query": (10, 86400), "net_if_util": (1, 100)}
+RULE_UNITS = {"server_temp": "°C", "cert_expiring": "days", "disk_forecast": "days", "log_errors": "errors / 5 min",
+              "vuln_critical": "CVSS", "db_replication_lag": "s", "db_blocked": "sessions", "db_long_query": "s"}
 
 
 def _now():
@@ -86,7 +90,7 @@ def save_rule(rule: str, body: RuleIn, db: Session = Depends(get_db), _: User = 
 
 class ChannelIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    type: Literal["email", "telegram", "slack", "teams", "webhook"]
+    type: Literal["email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "oncall"]
     enabled: bool = True
     purpose: Literal["primary", "escalation"] = "primary"
     min_severity: Severity = "high"
@@ -103,7 +107,18 @@ def _channel_out(ch: NotificationChannel) -> dict:
             "min_severity": ch.min_severity, "notify_resolved": ch.notify_resolved, "config": cfg, "config_error": err}
 
 
-def _clean_config(ctype: str, cfg: dict, old: dict | None = None) -> dict:
+def _check_refs(db: Session, clean: dict) -> dict:
+    """An on-call channel must point at a schedule and at SMS / WhatsApp channels that exist."""
+    if db.get(OnCallSchedule, clean["schedule_id"]) is None:
+        raise HTTPException(422, "Choose an on-call schedule (Alerts → On-call).")
+    for ctype in ("sms", "whatsapp"):
+        cid = clean.get(f"{ctype}_channel_id")
+        if cid and getattr(db.get(NotificationChannel, cid), "type", None) != ctype:
+            raise HTTPException(422, f"Pick an existing {'SMS' if ctype == 'sms' else 'WhatsApp'} channel.")
+    return clean
+
+
+def _clean_config(ctype: str, cfg: dict, old: dict | None = None, db: Session | None = None) -> dict:
     """Masked values coming back from the form mean "keep the saved secret"."""
     merged = dict(cfg)
     for k, v in cfg.items():
@@ -113,9 +128,10 @@ def _clean_config(ctype: str, cfg: dict, old: dict | None = None) -> dict:
             else:
                 merged.pop(k, None)
     try:
-        return notify.validate_config(ctype, merged)
+        clean = notify.validate_config(ctype, merged)
     except notify.ChannelConfigError as e:
         raise HTTPException(422, str(e))
+    return _check_refs(db, clean) if ctype == "oncall" and db is not None else clean
 
 
 @router.get("/channels")
@@ -126,7 +142,7 @@ def list_channels(db: Session = Depends(get_db), _: User = Depends(require_admin
 @router.post("/channels", status_code=201)
 def create_channel(body: ChannelIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     try:
-        enc = notify.encrypt_config(_clean_config(body.type, body.config))
+        enc = notify.encrypt_config(_clean_config(body.type, body.config, db=db))
     except notify.ChannelConfigError as e:
         raise HTTPException(400, str(e))
     ch = NotificationChannel(name=body.name.strip(), type=body.type, enabled=body.enabled, purpose=body.purpose,
@@ -155,7 +171,7 @@ def update_channel(cid: int, body: ChannelIn, db: Session = Depends(get_db), _: 
     except notify.ChannelConfigError:
         old = None
     try:
-        ch.config_enc = notify.encrypt_config(_clean_config(body.type, body.config, old))
+        ch.config_enc = notify.encrypt_config(_clean_config(body.type, body.config, old, db))
     except notify.ChannelConfigError as e:
         raise HTTPException(400, str(e))
     ch.name, ch.type, ch.enabled, ch.purpose = body.name.strip(), body.type, body.enabled, body.purpose
@@ -184,7 +200,8 @@ def test_channel(cid: int, db: Session = Depends(get_db), admin: User = Depends(
                          detail=f"This is a test notification sent by {admin.username}. If you can read this, "
                                 f"the '{ch.name}' channel works.", status="test",
                          opened_at=_now().astimezone().strftime("%d %b %Y %H:%M"))
-    err = notify.deliver(ch.type, cfg, msg, notify.smtp_settings(db) if ch.type == "email" else None, retries=0)
+    err = oncall.deliver_via(db, ch.type, cfg, msg, notify.smtp_settings(db) if ch.type in ("email", "oncall") else None,
+                             lambda t, c, m, s: notify.deliver(t, c, m, s, retries=0))
     db.add(NotificationLog(at=_now(), incident_id=None, channel_id=ch.id, channel_name=ch.name, kind="test",
                            success=err is None, error=err))
     return {"ok": err is None, "error": err}

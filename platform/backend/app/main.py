@@ -9,10 +9,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api import (
     agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
-    settings, terminal, users,
+    dbhealth, network_tools, oncall, report_schedules, search, security_center, settings, terminal, users,
 )
 from app.core.config import get_settings
 
@@ -36,7 +37,7 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
-    check_runner = cloud_runner = None
+    check_runner = cloud_runner = sec_runner = db_runner = report_runner = snmp_runner = None
     if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
         from app.core.db import get_engine, session_factory
         from app.services.checks import CheckRunner
@@ -57,6 +58,42 @@ async def lifespan(app: FastAPI):
             cloud_log.addHandler(h)
         cloud_runner = CloudRunner(get_engine(), session_factory)
         cloud_runner.start()
+        from app.services.secscan import SecurityRunner
+        sec_log = logging.getLogger("secscan")
+        sec_log.setLevel(logging.INFO)
+        if not sec_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [secscan] %(message)s"))
+            sec_log.addHandler(h)
+        sec_runner = SecurityRunner(get_engine(), session_factory)
+        sec_runner.start()
+        from app.services.dbhealth import DbHealthRunner
+        db_log = logging.getLogger("dbhealth")
+        db_log.setLevel(logging.INFO)
+        if not db_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [dbhealth] %(message)s"))
+            db_log.addHandler(h)
+        db_runner = DbHealthRunner(get_engine(), session_factory)
+        db_runner.start()
+        from app.services.scheduled_reports import ReportRunner
+        rpt_log = logging.getLogger("reports")
+        rpt_log.setLevel(logging.INFO)
+        if not rpt_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [reports] %(message)s"))
+            rpt_log.addHandler(h)
+        report_runner = ReportRunner(get_engine(), session_factory)
+        report_runner.start()
+        from app.services.snmpmon import SnmpRunner
+        snmp_log = logging.getLogger("snmp")
+        snmp_log.setLevel(logging.INFO)
+        if not snmp_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [snmp] %(message)s"))
+            snmp_log.addHandler(h)
+        snmp_runner = SnmpRunner(get_engine(), session_factory)
+        snmp_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
@@ -64,6 +101,14 @@ async def lifespan(app: FastAPI):
         check_runner.stop_event.set()
     if cloud_runner:
         cloud_runner.stop_event.set()
+    if sec_runner:
+        sec_runner.stop_event.set()
+    if db_runner:
+        db_runner.stop_event.set()
+    if report_runner:
+        report_runner.stop_event.set()
+    if snmp_runner:
+        snmp_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:
@@ -85,6 +130,28 @@ def create_app() -> FastAPI:
                 and request.headers.get("x-requested-with") != "XMLHttpRequest":
             return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def audit_trail(request: Request, call_next):
+        # Catch-all: every state-changing call by a signed-in user lands in the
+        # audit trail (method, path, status). Endpoints that record a richer
+        # event themselves (sign-in, user changes, policies…) mark the request
+        # as audited, so it isn't recorded twice. Bodies are never stored.
+        resp = await call_next(request)
+        if request.method not in _SAFE_METHODS and request.url.path.startswith("/api/")                 and not getattr(request.state, "audited", False) and getattr(request.state, "audit_bind", None) is not None:
+            from sqlalchemy.orm import Session
+            from app.services import audit
+            actor_id, actor = getattr(request.state, "actor", (None, ""))
+            code = resp.status_code
+            result = "ok" if code < 400 else "denied" if code in (401, 403) else "failed"
+
+            def write():
+                with Session(bind=request.state.audit_bind) as db:
+                    audit.record(db, f"api.{request.method.lower()}", actor_id=actor_id,
+                                 actor=actor, ip=request.client.host if request.client else "",
+                                 target=request.url.path, result=result, detail={"status": code})
+            await run_in_threadpool(write)
+        return resp
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -122,6 +189,12 @@ def create_app() -> FastAPI:
     app.include_router(insights.router, prefix="/api")
     app.include_router(automation.router, prefix="/api")
     app.include_router(signin.router, prefix="/api")
+    app.include_router(security_center.router, prefix="/api")
+    app.include_router(oncall.router, prefix="/api")
+    app.include_router(report_schedules.router, prefix="/api")
+    app.include_router(network_tools.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
+    app.include_router(dbhealth.router, prefix="/api")
     return app
 
 

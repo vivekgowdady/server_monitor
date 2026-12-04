@@ -14,6 +14,10 @@ import "./styles/dbmonitor.css";
 import "./styles/dvr.css";
 import "./styles/reports.css";
 import "./styles/incidents.css";
+import "./styles/appearance.css";
+import { apply as applyAppearance } from "./lib/appearance";
+
+applyAppearance();   // accent colour etc. (index.html already set the theme and layout attributes)
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

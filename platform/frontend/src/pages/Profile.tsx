@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { useAuth, type User } from "../lib/auth";
+import { RecoveryCodes, SessionsPanel } from "../components/SessionsPanel";
 
 type Flash = { kind: "success" | "danger"; msg: string } | null;
 type Setup = { secret: string; otpauth_uri: string; qr_svg: string };
@@ -18,6 +19,10 @@ export default function Profile() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [code, setCode] = useState("");
   const [off, setOff] = useState({ password: "", code: "" });
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [regen, setRegen] = useState("");
+  const [phone, setPhone] = useState(user?.phone ?? "");
+  const sessionFlash = useCallback((kind: "success" | "danger", msg: string) => setFlash({ kind, msg }), []);
   if (!user) return null;
 
   const fail = (e: unknown) => setFlash({ kind: "danger", msg: e instanceof Error ? e.message : "Something went wrong" });
@@ -33,6 +38,15 @@ export default function Profile() {
       setPw({ current: "", next: "", again: "" });
       setFlash({ kind: "success", msg: pw.next ? "Password changed. Other devices have been signed out." : "Email updated." });
     } catch (ex) { fail(ex); } finally { setBusy(false); }
+  }
+
+  async function savePhone(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const u = await api<User>("/profile/phone", { method: "PUT", body: { phone } });
+      setUser(u); setPhone(u.phone ?? "");
+      setFlash({ kind: "success", msg: u.phone ? "Phone saved." : "Phone removed." });
+    } catch (ex) { fail(ex); }
   }
 
   async function uploadPhoto(file: File) {
@@ -59,9 +73,20 @@ export default function Profile() {
   async function confirmSetup(e: FormEvent) {
     e.preventDefault();
     try {
-      setUser(await api<User>("/auth/2fa/confirm", { method: "POST", body: { code } }));
+      const u = await api<User & { recovery_codes: string[] }>("/auth/2fa/confirm", { method: "POST", body: { code } });
+      setUser(u); setCodes(u.recovery_codes);
       setSetup(null); setCode("");
       setFlash({ kind: "success", msg: "Two-factor authentication is on." });
+    } catch (ex) { fail(ex); }
+  }
+
+  async function newCodes(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const r = await api<{ recovery_codes: string[] }>("/auth/2fa/recovery-codes", { method: "POST", body: { code: regen } });
+      setCodes(r.recovery_codes); setRegen("");
+      setUser({ ...user!, recovery_codes_left: r.recovery_codes.length });
+      setFlash({ kind: "success", msg: "New recovery codes made. The old ones no longer work." });
     } catch (ex) { fail(ex); }
   }
 
@@ -101,10 +126,32 @@ export default function Profile() {
             <div className="panel-actions"><button type="submit" className="btn btn-primary" disabled={busy}>Save changes</button></div>
           </form>
 
+          <form className="panel" onSubmit={savePhone}>
+            <div className="panel-head"><div><div className="panel-title">Phone</div><div className="panel-sub">For on-call SMS / WhatsApp alerts only</div></div></div>
+            <div className="form-group"><label htmlFor="p-phone">Mobile number</label>
+              <input id="p-phone" className="mono" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+919876543210" autoComplete="tel" style={{ maxWidth: 260 }} />
+              <div className="field-hint">With the country code. Leave blank to remove it.</div></div>
+            <div className="panel-actions"><button type="submit" className="btn btn-ghost" disabled={phone === (user.phone ?? "")}>Save phone</button></div>
+          </form>
+
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Two-factor authentication</div>
               <div className="panel-sub">A 6-digit code from your phone at every sign-in</div></div>
               <span className={`badge ${user.totp_enabled ? "badge-online" : "badge-warning"}`}>{user.totp_enabled ? "On" : "Off"}</span></div>
+            {codes && <RecoveryCodes codes={codes} onDone={() => setCodes(null)} />}
+            {user.totp_enabled && !codes && (
+              <form onSubmit={newCodes} style={{ marginBottom: 16 }}>
+                <p className="text-muted" style={{ marginBottom: 8 }}>
+                  Recovery codes left: <b style={{ color: (user.recovery_codes_left ?? 0) < 3 ? "var(--red)" : undefined }}>{user.recovery_codes_left ?? 0}</b>.
+                  {" "}Each one signs you in once without your phone.</p>
+                <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+                  <div className="form-group" style={{ margin: 0 }}><label htmlFor="r-code">Current 6-digit code</label>
+                    <input id="r-code" inputMode="numeric" required maxLength={6} pattern="\d{6}" value={regen} style={{ maxWidth: 160 }}
+                           onChange={(e) => setRegen(e.target.value.replace(/\D/g, ""))} autoComplete="one-time-code" /></div>
+                  <button type="submit" className="btn btn-ghost">Make new recovery codes</button>
+                </div>
+              </form>
+            )}
             {user.totp_enabled ? (
               user.totp_required ? <p className="text-muted">Your administrator requires 2FA on this account, so it can't be turned off.</p> : (
                 <form onSubmit={disable2fa}>
@@ -154,6 +201,7 @@ export default function Profile() {
             </div>
             <p className="field-hint">PNG, JPG, WEBP or GIF up to 3 MB. It's cropped to a square.</p>
           </div>
+          <SessionsPanel onFlash={sessionFlash} />
           <div className="panel">
             <div className="panel-head"><div className="panel-title">Role</div></div>
             <div className="info-list">

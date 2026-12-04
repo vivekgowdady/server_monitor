@@ -23,13 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.api.servers import servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.cloud import KINDS, SYNC_INTERVALS, CloudAccount, CloudResource
 from app.models.user import User
 from app.services import cloud as svc
 from app.services import notify
 
-router = APIRouter(prefix="/cloud", tags=["cloud"])
+router = APIRouter(prefix="/cloud", tags=["cloud"], dependencies=[Depends(require_page("cloud"))])
 
 REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
 AWS_REGIONS = ("us-east-1", "us-east-2", "us-west-1", "us-west-2", "ap-south-1", "ap-south-2", "ap-southeast-1",

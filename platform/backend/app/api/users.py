@@ -11,6 +11,7 @@ User management (admin only), ported from the legacy blueprints/users.py.
 Rules kept from the legacy app: admins always get every permission; the last
 active admin can't be demoted or disabled; nobody can delete themselves.
 """
+import json
 from datetime import datetime
 from typing import Literal
 
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from werkzeug.security import generate_password_hash
 
 from app.api.deps import require_admin
+from app.core import access
 from app.core.db import get_db
 from app.core.validators import Email
 from app.models.user import User
@@ -41,12 +43,16 @@ class Permissions(BaseModel):
 class UserIn(BaseModel):
     username: str = Field(min_length=2, max_length=64)
     email: Email
-    role: Literal["admin", "user"] = "user"
+    role: Literal["admin", "infra_admin", "devops", "security_analyst", "auditor", "viewer", "user"] = "user"
     is_active: bool = True
     totp_required: bool = False
     permissions: Permissions = Permissions()
     server_access: list[str] = []
     hospital_access: list[int] = []
+    # None = the role's preset pages; a list = exactly these pages (see app/core/access.py)
+    pages: list[str] | None = None
+    org_scope: list[str] = Field(default_factory=list, max_length=200)
+    dept_scope: list[str] = Field(default_factory=list, max_length=200)
 
     @field_validator("username")
     @classmethod
@@ -93,6 +99,9 @@ def _out(u: User, servers: list[str] | None = None, hospitals: list[int] | None 
         "totp_required": bool(u.totp_required),
         "last_login": _iso(u.last_login), "created_at": _iso(u.created_at),
         "permissions": {p: bool(getattr(u, p)) for p in PERMS},
+        "role_label": access.ROLES.get(u.role, (u.role,))[0], "pages": access.pages_of(u),
+        "custom_pages": access._json_list(u.pages) is not None, "can_act": access.can_act(u),
+        "org_scope": access.org_scope(u), "dept_scope": access.dept_scope(u),
     }
     if servers is not None:
         d["server_access"], d["hospital_access"] = servers, hospitals
@@ -113,8 +122,25 @@ def _set_access(db: Session, user_id: int, role: str, servers: list[str], hospit
 def _apply(u: User, body: UserIn) -> None:
     u.username, u.email, u.role = body.username, body.email.strip().lower(), body.role
     u.is_active, u.totp_required = body.is_active, body.totp_required
-    for p in PERMS:
-        setattr(u, p, True if body.role == "admin" else getattr(body.permissions, p))
+    if body.role == "admin":
+        u.pages, u.org_scope, u.dept_scope = None, None, None
+        for p in PERMS:
+            setattr(u, p, True)
+        return
+    pages = None if body.pages is None else [p for p in access.ALL_PAGES if p in body.pages]
+    preset = access.role_pages(body.role) if body.role != "user" else None
+    # A list equal to the role's preset is stored as "follow the role" (NULL).
+    u.pages = None if pages is None or (preset is not None and sorted(pages) == sorted(preset)) else json.dumps(pages)
+    clean = lambda xs: sorted({" ".join(x.split())[:80] for x in xs if x and x.strip()})  # noqa: E731
+    u.org_scope = json.dumps(clean(body.org_scope)) if clean(body.org_scope) else None
+    u.dept_scope = json.dumps(clean(body.dept_scope)) if clean(body.dept_scope) else None
+    if pages is not None or body.role != "user":
+        # Pages decide; keep the legacy app's feature flags in line with them.
+        for k, v in access.legacy_flags(access.pages_of(u)).items():
+            setattr(u, k, v)
+    else:
+        for p in PERMS:
+            setattr(u, p, getattr(body.permissions, p))
 
 
 def _taken(db: Session, body: UserIn, exclude_id: int | None = None) -> None:
@@ -140,7 +166,20 @@ def _options(db: Session) -> dict:
             hospitals = [dict(r._mapping) for r in db.execute(text("SELECT id, name FROM dvr_hospitals ORDER BY name"))]
     except Exception:  # DVR tables not created yet
         hospitals = []
-    return {"servers": servers, "hospitals": hospitals}
+    orgs, depts = set(), set()
+    try:
+        with db.begin_nested():
+            for r in db.execute(text("SELECT organization, department FROM machine_registry")):
+                if r[0]:
+                    orgs.add(r[0])
+                if r[1]:
+                    depts.add(r[1])
+    except Exception:
+        pass
+    return {"servers": servers, "hospitals": hospitals, "organizations": sorted(orgs), "departments": sorted(depts),
+            "roles": [{"id": k, "label": v[0], "description": v[1], "pages": list(v[2]), "can_act": v[3]}
+                      for k, v in access.ROLES.items()],
+            "pages": [{"id": k, "label": v} for k, v in access.PAGES.items()]}
 
 
 @router.get("")

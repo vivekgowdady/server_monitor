@@ -11,7 +11,8 @@ type Flash = { kind: "success" | "danger" | "warning"; msg: string } | null;
 type Recipient = { id: number; email: string; label: string };
 type Route = { enabled: boolean; emails: string[]; custom?: boolean };
 type MType = { type: string; label: string; default_enabled: boolean; threshold: number | null };
-type Machine = { table_name: string; system_name: string; location: string; alerts_enabled: boolean; custom: number; rules: Record<string, Route> };
+type Machine = { table_name: string; system_name: string; location: string; organization?: string; department?: string;
+  alerts_enabled: boolean; custom: number; rules: Record<string, Route> };
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -91,10 +92,14 @@ export function MachinesTab({ flash }: { flash: (f: Flash) => void }) {
   const [edit, setEdit] = useState<Machine | null>(null);
   const [q, setQ] = useState("");
   const [onlyCustom, setOnlyCustom] = useState(false);
+  const [org, setOrg] = useState("");
+  const [dept, setDept] = useState("");
   const load = useCallback(() => api<typeof d>("/alerts/machines").then(setD).catch((e) => flash({ kind: "danger", msg: e.message })), [flash]);
   useEffect(() => { load(); }, [load]);
-  const shown = (d?.machines ?? []).filter((m) => (!onlyCustom || m.custom > 0)
-    && (!q.trim() || `${m.system_name} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())));
+  const orgs = [...new Set((d?.machines ?? []).map((m) => m.organization || "").filter(Boolean))].sort();
+  const depts = [...new Set((d?.machines ?? []).map((m) => m.department || "").filter(Boolean))].sort();
+  const shown = (d?.machines ?? []).filter((m) => (!onlyCustom || m.custom > 0) && (!org || m.organization === org) && (!dept || m.department === dept)
+    && (!q.trim() || `${m.system_name} ${m.location} ${m.organization ?? ""} ${m.department ?? ""}`.toLowerCase().includes(q.trim().toLowerCase())));
   return (
     <div className="panel">
       <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
@@ -105,6 +110,10 @@ export function MachinesTab({ flash }: { flash: (f: Flash) => void }) {
             <button type="button" className={`fchip${!onlyCustom ? " active" : ""}`} onClick={() => setOnlyCustom(false)}>All ({d?.machines.length ?? 0})</button>
             <button type="button" className={`fchip${onlyCustom ? " active" : ""}`} onClick={() => setOnlyCustom(true)}>Customised ({d?.machines.filter((m) => m.custom).length ?? 0})</button>
           </div>
+          {orgs.length > 0 && <select aria-label="Organization" value={org} onChange={(e) => setOrg(e.target.value)} style={{ width: "auto" }}>
+            <option value="">All organizations</option>{orgs.map((o) => <option key={o}>{o}</option>)}</select>}
+          {depts.length > 0 && <select aria-label="Department" value={dept} onChange={(e) => setDept(e.target.value)} style={{ width: "auto" }}>
+            <option value="">All departments</option>{depts.map((o) => <option key={o}>{o}</option>)}</select>}
           <input type="search" placeholder="Search machines…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220 }} />
         </div>
       </div>
@@ -112,7 +121,7 @@ export function MachinesTab({ flash }: { flash: (f: Flash) => void }) {
         <thead><tr><th>Machine</th>{d?.types.map((t) => <th key={t.type} className="hide-mobile">{t.label}</th>)}<th>Routing</th><th /></tr></thead>
         <tbody>{shown.map((m) => (
           <tr key={m.table_name}>
-            <td><b>{m.system_name}</b><div className="text-muted" style={{ fontSize: 12 }}>{m.location}{!m.alerts_enabled ? " · muted" : ""}</div></td>
+            <td><b>{m.system_name}</b><div className="text-muted" style={{ fontSize: 12 }}>{[m.location, m.organization, m.department].filter(Boolean).join(" · ")}{!m.alerts_enabled ? " · muted" : ""}</div></td>
             {d?.types.map((t) => {
               const r = m.rules[t.type];
               return <td key={t.type} className="hide-mobile" style={{ fontSize: 12 }}>

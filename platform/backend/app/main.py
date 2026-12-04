@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api import (
-    agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, overview, profile, reports, review, routing, servers,
+    agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
     settings, terminal, users,
 )
 from app.core.config import get_settings
@@ -121,6 +121,7 @@ def create_app() -> FastAPI:
     app.include_router(backups.router, prefix="/api")
     app.include_router(insights.router, prefix="/api")
     app.include_router(automation.router, prefix="/api")
+    app.include_router(signin.router, prefix="/api")
     return app
 
 

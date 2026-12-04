@@ -23,6 +23,7 @@ from sqlalchemy import and_, case, false, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
+from app.core.access import require_actor
 from app.core.db import get_db
 from app.models.incident import RULE_LABELS, SEVERITIES, SEVERITY_RANK, Incident, IncidentEvent, NotificationLog
 from app.models.user import User
@@ -187,7 +188,7 @@ def _add_event(db, inc, kind, user, message=""):
 
 
 @router.post("/{incident_id}/ack")
-def acknowledge(incident_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def acknowledge(incident_id: int, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     inc = _get(db, user, incident_id)
     if inc.status != "open":
         raise HTTPException(400, "Only open incidents can be acknowledged.")
@@ -200,7 +201,7 @@ def acknowledge(incident_id: int, db: Session = Depends(get_db), user: User = De
 
 
 @router.post("/{incident_id}/assign")
-def assign(incident_id: int, body: AssignIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def assign(incident_id: int, body: AssignIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     inc = _get(db, user, incident_id)
     if inc.status == "resolved":
         raise HTTPException(400, "This incident is already resolved.")
@@ -218,14 +219,14 @@ def assign(incident_id: int, body: AssignIn, db: Session = Depends(get_db), user
 
 
 @router.post("/{incident_id}/note")
-def add_note(incident_id: int, body: NoteIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def add_note(incident_id: int, body: NoteIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     inc = _get(db, user, incident_id)
     _add_event(db, inc, "note", user, body.message.strip())
     return {"ok": True}
 
 
 @router.post("/{incident_id}/resolve")
-def resolve(incident_id: int, body: ResolveIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def resolve(incident_id: int, body: ResolveIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     inc = _get(db, user, incident_id)
     if inc.status == "resolved":
         raise HTTPException(400, "This incident is already resolved.")

@@ -212,6 +212,33 @@ def _send_email(cfg: dict, m: Message, smtp: dict) -> None:
             s.sendmail(msg["From"], cfg["recipients"], msg.as_string())
 
 
+def send_plain_email(smtp: dict, to: list[str], subject: str, body: str) -> str | None:
+    """A plain-text email (password reset codes…). Returns None on success, or an error string."""
+    if not smtp.get("host") or not smtp.get("username") or not smtp.get("password"):
+        return "SMTP isn't configured. Set it in Settings → Email / SMTP."
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = " ".join(subject.splitlines())
+    msg["From"] = smtp.get("from") or smtp["username"]
+    msg["To"] = ", ".join(to)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain="infrapulse")
+    try:
+        port = int(smtp.get("port") or 465)
+        ctx = ssl.create_default_context()
+        if port == 465:
+            with smtplib.SMTP_SSL(smtp["host"], port, context=ctx, timeout=TIMEOUT) as s:
+                s.login(smtp["username"], smtp["password"])
+                s.sendmail(msg["From"], to, msg.as_string())
+        else:
+            with smtplib.SMTP(smtp["host"], port, timeout=TIMEOUT) as s:
+                s.starttls(context=ctx)
+                s.login(smtp["username"], smtp["password"])
+                s.sendmail(msg["From"], to, msg.as_string())
+    except Exception as e:
+        return str(e)[:500] or e.__class__.__name__
+    return None
+
+
 def deliver(ctype: str, cfg: dict, m: Message, smtp: dict | None = None, retries: int = 1) -> str | None:
     """Send one message. Returns None on success, or an error string."""
     last = None

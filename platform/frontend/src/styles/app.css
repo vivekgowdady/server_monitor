@@ -408,3 +408,10 @@ a.kpi:hover{transform:translateY(-2px);border-color:var(--border-strong);}
   .panel{padding:14px;border-radius:14px;}
   .modal{padding:18px;border-radius:20px;}
 }
+
+/* Documentation page */
+.docs-toc{display:block;padding:7px 10px;border-radius:8px;font-size:13px;color:var(--text-muted);text-decoration:none;}
+.docs-toc:hover{background:var(--bg3);color:var(--text);}
+@media(max-width:900px){.docs-grid{grid-template-columns:1fr!important;}.docs-grid > nav{position:static!important;max-height:none!important;}}
+/* Install-agents page shown inside Settings */
+.settings-embed .page-header{display:none;}

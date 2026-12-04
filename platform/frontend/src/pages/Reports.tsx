@@ -4,7 +4,7 @@ import { api, apiDownload } from "../lib/api";
 import { fmtDuration, fmtKbs } from "../lib/format";
 
 type Opt = { id: string; label: string };
-type ServerOpt = { table_name: string; system_name: string; location: string; status: string };
+type ServerOpt = { table_name: string; system_name: string; location: string; status: string; organization?: string; department?: string };
 type Options = { servers: ServerOpt[]; metrics: Opt[]; sections: Opt[]; intervals: Opt[]; max_range_days: number; max_servers: number };
 type Stat = { min: number | null; avg: number | null; p95: number | null; max: number | null };
 type Gap = { start: string; end: string; seconds: number };
@@ -263,6 +263,8 @@ export default function Reports() {
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
+  const [org, setOrg] = useState("");
+  const [dept, setDept] = useState("");
   const [[start, end], setRange] = useState<[string, string]>(() => { const [a, b] = PRESETS[0][1](); return [toInput(a), toInput(b)]; });
   const [preset, setPreset] = useState(PRESETS[0][0]);
   const [interval, setInterval_] = useState("auto");
@@ -276,7 +278,10 @@ export default function Reports() {
       .catch((e) => setError(e.message));
   }, []);
 
-  const shown = (opts?.servers ?? []).filter((s) => `${s.system_name} ${s.location}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const orgs = [...new Set((opts?.servers ?? []).map((s) => s.organization || "").filter(Boolean))].sort();
+  const depts = [...new Set((opts?.servers ?? []).map((s) => s.department || "").filter(Boolean))].sort();
+  const shown = (opts?.servers ?? []).filter((s) => `${s.system_name} ${s.location} ${s.organization ?? ""} ${s.department ?? ""}`.toLowerCase().includes(q.trim().toLowerCase())
+    && (!org || s.organization === org) && (!dept || s.department === dept));
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const tableBody = (mode: "range") => ({ table_names: picked, mode, metrics, start, end });
 
@@ -317,11 +322,20 @@ export default function Reports() {
               <button type="button" className="rb-link" onClick={() => setPicked((opts?.servers ?? []).slice(0, opts?.max_servers ?? 50).map((s) => s.table_name))}>All</button>
               <button type="button" className="rb-link" onClick={() => setPicked([])}>None</button>
             </div>
+            {(orgs.length > 0 || depts.length > 0) && (
+              <div className="rb-tools">
+                {orgs.length > 0 && <select aria-label="Organization" value={org} onChange={(e) => setOrg(e.target.value)}>
+                  <option value="">All organizations</option>{orgs.map((o) => <option key={o}>{o}</option>)}</select>}
+                {depts.length > 0 && <select aria-label="Department" value={dept} onChange={(e) => setDept(e.target.value)}>
+                  <option value="">All departments</option>{depts.map((o) => <option key={o}>{o}</option>)}</select>}
+                {(org || dept) && <button type="button" className="rb-link" onClick={() => setPicked(shown.slice(0, opts?.max_servers ?? 50).map((s) => s.table_name))}>Select shown</button>}
+              </div>
+            )}
             <div className="srv-list">
               {shown.map((s) => (
                 <label key={s.table_name} className={`srv-chip${picked.includes(s.table_name) ? " on" : ""}`}>
                   <input type="checkbox" checked={picked.includes(s.table_name)} onChange={() => setPicked(toggle(picked, s.table_name))} />
-                  <span className={`dot ${s.status === "online" ? "online" : "offline"}`} />{s.system_name} <small>{s.location}</small>
+                  <span className={`dot ${s.status === "online" ? "online" : "offline"}`} />{s.system_name} <small>{[s.location, s.organization, s.department].filter(Boolean).join(" · ")}</small>
                 </label>
               ))}
               {opts && opts.servers.length === 0 && <span className="text-muted" style={{ fontSize: 13 }}>No servers you can report on yet.</span>}

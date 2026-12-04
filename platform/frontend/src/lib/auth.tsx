@@ -13,6 +13,11 @@ export type User = {
   totp_required: boolean;
   avatar_ver: number;
   permissions: Permissions;
+  role_label?: string;
+  /** Pages this account may open (see backend app/core/access.py). */
+  pages?: string[];
+  /** False for read-only roles (Viewer, Auditor). */
+  can_act?: boolean;
 };
 
 type LoginResult = { two_factor_required: boolean; user: User | null };

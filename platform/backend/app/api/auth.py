@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, signed_in_user
 from app.core.config import get_settings
+from app.core import access
 from app.core.db import get_db
 from app.core.security import (
     SESSION_COOKIE, TWO_FACTOR_COOKIE, check_totp, login_limiter, make_token,
@@ -50,6 +51,9 @@ class UserOut(BaseModel):
     totp_required: bool
     avatar_ver: int = 0
     permissions: dict[str, bool]
+    role_label: str = ""
+    pages: list[str] = []
+    can_act: bool = True
 
     @classmethod
     def of(cls, u: User) -> "UserOut":
@@ -63,6 +67,7 @@ class UserOut(BaseModel):
                 "dvr": u.is_admin or u.can_view_dvr,
                 "dbmon": u.is_admin or u.can_view_dbmon,
             },
+            role_label=access.ROLES.get(u.role, (u.role,))[0], pages=access.pages_of(u), can_act=access.can_act(u),
         )
 
 

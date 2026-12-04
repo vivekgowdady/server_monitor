@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Layout from "./components/Layout";
 import { useAuth } from "./lib/auth";
-import { allNavItems } from "./lib/nav";
+import { allNavItems, hasPage } from "./lib/nav";
 import Alerts from "./pages/Alerts";
 import DbMonitor from "./pages/DbMonitor";
 import Dvr from "./pages/Dvr";
@@ -36,6 +36,8 @@ const Backups = lazy(() => import("./pages/Backups"));
 const Topology = lazy(() => import("./pages/Topology"));
 const Analytics = lazy(() => import("./pages/Analytics"));
 const Automation = lazy(() => import("./pages/Automation"));
+const Docs = lazy(() => import("./pages/Docs"));
+const Privacy = lazy(() => import("./pages/Privacy"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -55,34 +57,40 @@ function Gate({ allow, children }: { allow: boolean; children: JSX.Element }) {
 export default function App() {
   const { user } = useAuth();
   const pending = allNavItems().filter((i) => i.milestone !== "live");
-  const canServers = !!user?.permissions.servers;
   const isAdmin = !!user?.is_admin;
+  const can = (page: string) => !!user && hasPage(user, page);
+  // Where to land when Home isn't one of this account's pages.
+  const landing = user ? (allNavItems().find((i) => i.milestone === "live" && i.path !== "/" && (!i.page || can(i.page))
+    && (!i.visible || i.visible(user)))?.path ?? "/profile") : "/login";
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/privacy" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Privacy /></Suspense>} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
-        <Route index element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Overview /></Suspense>} />
+        <Route index element={can("home") ? <Suspense fallback={<div className="text-muted">Loading…</div>}><Overview /></Suspense> : <Navigate to={landing} replace />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/agents" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Agents /></Suspense></Gate>} />
-        <Route path="/servers" element={<Gate allow={canServers}><Servers /></Gate>} />
-        <Route path="/servers/:table" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
-        <Route path="/network/endpoints" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Endpoints /></Suspense></Gate>} />
-        <Route path="/capacity" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Capacity /></Suspense></Gate>} />
-        <Route path="/logs" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
+        <Route path="/servers" element={<Gate allow={can("servers")}><Servers /></Gate>} />
+        <Route path="/servers/:table" element={<Gate allow={can("servers")}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />
+        <Route path="/network/endpoints" element={<Gate allow={can("network")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Endpoints /></Suspense></Gate>} />
+        <Route path="/capacity" element={<Gate allow={can("capacity")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Capacity /></Suspense></Gate>} />
+        <Route path="/logs" element={<Gate allow={can("logs")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
         {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
-          <Route key={k} path={`/apps/${k}`} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
-        {([["/inventory", <Inventory />], ["/vms", <Vms />], ["/security", <Security />], ["/backups", <Backups />],
-           ["/network/topology", <Topology />], ["/analytics", <Analytics />], ["/automation", <Automation />],
-           ["/network/devices", <Endpoints mode="device" />], ["/network/vpn", <Endpoints mode="vpn" />]] as [string, JSX.Element][]).map(([p, el]) => (
-          <Route key={p} path={p} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
-        <Route path="/cloud" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
+          <Route key={k} path={`/apps/${k}`} element={<Gate allow={can("apps")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
+        {([["/inventory", <Inventory />, "inventory"], ["/vms", <Vms />, "inventory"], ["/security", <Security />, "security"],
+           ["/backups", <Backups />, "backups"], ["/network/topology", <Topology />, "network"], ["/analytics", <Analytics />, "analytics"],
+           ["/automation", <Automation />, "automation"], ["/network/devices", <Endpoints mode="device" />, "network"],
+           ["/network/vpn", <Endpoints mode="vpn" />, "network"]] as [string, JSX.Element, string][]).map(([p, el, page]) => (
+          <Route key={p} path={p} element={<Gate allow={can(page)}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
+        <Route path="/docs" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Docs /></Suspense>} />
+        <Route path="/cloud" element={<Gate allow={can("cloud")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
         <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
         <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />
-        <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />
-        <Route path="/dvr" element={<Gate allow={!!user?.permissions.dvr}><Dvr /></Gate>} />
-        <Route path="/dvr/:hid" element={<Gate allow={!!user?.permissions.dvr}><DvrHospital /></Gate>} />
-        <Route path="/reports" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Reports /></Suspense></Gate>} />
-        <Route path="/incidents" element={<Incidents />} />
+        <Route path="/databases" element={<Gate allow={can("dbmon")}><DbMonitor /></Gate>} />
+        <Route path="/dvr" element={<Gate allow={can("dvr")}><Dvr /></Gate>} />
+        <Route path="/dvr/:hid" element={<Gate allow={can("dvr")}><DvrHospital /></Gate>} />
+        <Route path="/reports" element={<Gate allow={can("reports")}><Suspense fallback={<div className="text-muted">Loading…</div>}><Reports /></Suspense></Gate>} />
+        <Route path="/incidents" element={<Gate allow={can("incidents")}><Incidents /></Gate>} />
         <Route path="/incidents/:id" element={<IncidentDetail />} />
         <Route path="/alerts" element={<Gate allow={isAdmin}><Alerts /></Gate>} />
         <Route path="/alerts/:tab" element={<Gate allow={isAdmin}><Alerts /></Gate>} />

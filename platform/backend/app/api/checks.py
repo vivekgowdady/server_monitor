@@ -20,12 +20,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.api.servers import servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.check import CATEGORIES, DEVICE_TYPES, INTERVALS, KINDS, EndpointCheck, EndpointCheckResult
 from app.models.user import User
 from app.services import checks as runner
 
-router = APIRouter(prefix="/checks", tags=["checks"])
+router = APIRouter(prefix="/checks", tags=["checks"], dependencies=[Depends(require_page("network"))])
 
 
 def _now():

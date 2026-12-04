@@ -123,7 +123,7 @@ function ChannelModal({ ch, onClose, onSaved }: { ch: Channel | null; onClose: (
   );
 }
 
-function ChannelsTab({ flash }: { flash: Notify }) {
+export function ChannelsTab({ flash }: { flash: Notify }) {
   const [list, setList] = useState<Channel[] | null>(null);
   const [modal, setModal] = useState<{ ch: Channel | null } | null>(null);
   const [results, setResults] = useState<Record<number, string>>({});
@@ -176,7 +176,7 @@ type Targets = { servers: { id: string; name: string }[]; hospitals: { id: numbe
 const pad = (n: number) => String(n).padStart(2, "0");
 const local = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-function MaintenanceTab({ flash }: { flash: Notify }) {
+export function MaintenanceTab({ flash }: { flash: Notify }) {
   const [list, setList] = useState<Window[] | null>(null);
   const [targets, setTargets] = useState<Targets | null>(null);
   const now = new Date();

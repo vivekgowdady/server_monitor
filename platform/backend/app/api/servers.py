@@ -33,6 +33,8 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, require_admin
+from app.core import access
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.user import User
 from app.services import forecast as fc
@@ -55,7 +57,18 @@ def allowed_tables(db: Session, user: User) -> set[str] | None:
     if user.is_admin:
         return None
     rows = db.execute(text("SELECT table_name FROM user_server_access WHERE user_id = :u"), {"u": user.id})
-    return {r[0] for r in rows}
+    out = {r[0] for r in rows}
+    orgs, depts = access.org_scope(user), access.dept_scope(user)
+    if orgs or depts:
+        # Every server in the organizations / departments given to this user.
+        try:
+            with db.begin_nested():
+                for r in db.execute(text("SELECT table_name, organization, department FROM machine_registry")):
+                    if (r[1] and r[1] in orgs) or (r[2] and r[2] in depts):
+                        out.add(r[0])
+        except Exception:                      # columns not there yet (old database)
+            pass
+    return out
 
 
 def check_access(db: Session, user: User, table_name: str) -> None:
@@ -128,7 +141,7 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
     return {"servers": servers, "thresholds": thresholds, "can_manage": user.is_admin}
 
 
-@router.get("/disk-forecast")
+@router.get("/disk-forecast", dependencies=[Depends(require_page("capacity"))])
 def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     allowed = allowed_tables(db, user)
     cur = raw_cursor(db)
@@ -155,7 +168,7 @@ def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(serv
     return {"partitions": out, "window_days": fc.FORECAST_DAYS}
 
 
-@router.get("/apps")
+@router.get("/apps", dependencies=[Depends(require_page("apps"))])
 def fleet_apps(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     """Latest PM2 processes, top processes, Docker containers and services of every server you can see."""
     allowed = allowed_tables(db, user)
@@ -189,7 +202,7 @@ def fleet_apps(db: Session = Depends(get_db), user: User = Depends(servers_user)
     return {"servers": out}
 
 
-@router.get("/{table_name}/disk-forecast")
+@router.get("/{table_name}/disk-forecast", dependencies=[Depends(require_page("capacity"))])
 def disk_forecast(table_name: str, db: Session = Depends(get_db), user: User = Depends(servers_user)):
     check_access(db, user, table_name)
     cur = raw_cursor(db)

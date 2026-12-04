@@ -6,31 +6,30 @@ import { fmtAgo } from "../lib/format";
 type PermKey = "can_view_servers" | "can_view_alerts" | "can_view_dvr" | "can_view_dbmon";
 type Perms = Record<PermKey, boolean>;
 type UserRow = {
-  id: number; username: string; email: string; role: "admin" | "user"; is_active: boolean;
+  id: number; username: string; email: string; role: string; is_active: boolean;
   totp_enabled: boolean; totp_required: boolean; last_login: string | null; permissions: Perms;
   server_count?: number; server_access?: string[]; hospital_access?: number[];
+  role_label?: string; pages?: string[]; custom_pages?: boolean; can_act?: boolean; org_scope?: string[]; dept_scope?: string[];
 };
+type RoleOpt = { id: string; label: string; description: string; pages: string[]; can_act: boolean };
+type PageOpt = { id: string; label: string };
+const SERVER_PAGES = ["servers", "apps", "logs", "network", "cloud", "inventory", "capacity", "security", "backups", "automation", "reports", "analytics"];
 type ServerOpt = { table_name: string; system_name: string; location: string };
 type HospitalOpt = { id: number; name: string };
-type ListOut = { users: UserRow[]; me: number; servers: ServerOpt[]; hospitals: HospitalOpt[] };
-
-const PERMS: [PermKey, string, string][] = [
-  ["can_view_servers", "Servers", "Server pages, PM2, reports"],
-  ["can_view_alerts", "Alerts", "Alert history and settings"],
-  ["can_view_dvr", "CCTV / DVR", "NVR status per hospital"],
-  ["can_view_dbmon", "DB Monitor", "Database feed watches"],
-];
+type ListOut = { users: UserRow[]; me: number; servers: ServerOpt[]; hospitals: HospitalOpt[]; roles: RoleOpt[]; pages: PageOpt[];
+  organizations: string[]; departments: string[] };
 
 type Form = {
-  username: string; email: string; password: string; role: "admin" | "user";
+  username: string; email: string; password: string; role: string;
   is_active: boolean; totp_required: boolean; permissions: Perms;
   server_access: string[]; hospital_access: number[];
+  pages: string[]; org_scope: string[]; dept_scope: string[];
 };
 
 const EMPTY: Form = {
   username: "", email: "", password: "", role: "user", is_active: true, totp_required: false,
   permissions: { can_view_servers: true, can_view_alerts: true, can_view_dvr: true, can_view_dbmon: false },
-  server_access: [], hospital_access: [],
+  server_access: [], hospital_access: [], pages: [], org_scope: [], dept_scope: [],
 };
 
 function Avatar({ name }: { name: string }) {
@@ -48,6 +47,9 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(!editing);
+  useEffect(() => {      // a new user starts with the Custom role's pages
+    if (!editing) setF((p) => ({ ...p, pages: opts.roles.find((x) => x.id === "viewer")?.pages ?? [], role: "viewer" }));
+  }, [editing, opts.roles]);
 
   useEffect(() => {
     if (!editing) return;
@@ -56,6 +58,7 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
         username: u.username, email: u.email, password: "", role: u.role, is_active: u.is_active,
         totp_required: u.totp_required, permissions: u.permissions,
         server_access: u.server_access ?? [], hospital_access: u.hospital_access ?? [],
+        pages: u.pages ?? [], org_scope: u.org_scope ?? [], dept_scope: u.dept_scope ?? [],
       });
       setLoaded(true);
     }).catch((e) => setError(e.message));
@@ -63,6 +66,10 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
   const admin = f.role === "admin";
+  const role = opts.roles.find((x) => x.id === f.role);
+  const preset = role?.pages ?? [];
+  const custom = f.role !== "user" && (f.pages.length !== preset.length || f.pages.some((p) => !preset.includes(p)));
+  const seesServers = f.pages.some((p) => SERVER_PAGES.includes(p));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -113,12 +120,15 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
               </div>
               <div className="form-group">
                 <label htmlFor="u-role">Role</label>
-                <select id="u-role" value={f.role} onChange={(e) => set("role", e.target.value as Form["role"])}>
-                  <option value="user">User</option>
-                  <option value="admin">Admin (full access)</option>
+                <select id="u-role" value={f.role} onChange={(e) => {
+                  const r = opts.roles.find((x) => x.id === e.target.value);
+                  setF((p) => ({ ...p, role: e.target.value, pages: e.target.value === "user" ? p.pages : r?.pages ?? p.pages }));
+                }}>
+                  {opts.roles.map((r) => <option key={r.id} value={r.id}>{r.label}{r.id === "admin" ? " (full access)" : ""}</option>)}
                 </select>
               </div>
             </div>
+            {role && <p className="field-hint" style={{ marginTop: -6 }}>{role.description}{!role.can_act && " Read-only: can't acknowledge incidents or request actions."}</p>}
 
             <div style={{ display: "flex", gap: 24, flexWrap: "wrap", margin: "4px 0 6px" }}>
               <label className="toggle-wrap" style={{ margin: 0, color: "var(--text)", fontSize: 13 }}>
@@ -134,25 +144,43 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
             </div>
 
             {admin ? (
-              <p className="field-hint" style={{ marginTop: 12 }}>Admins can see and manage everything.</p>
+              <p className="field-hint" style={{ marginTop: 12 }}>Super Admins see and manage everything.</p>
             ) : (
               <>
-                <div className="section-lbl">Features</div>
-                <div className="perm-cards" style={{ gridTemplateColumns: "repeat(2,1fr)" }}>
-                  {PERMS.map(([k, label, hint]) => (
-                    <label key={k} className="perm-card">
-                      <span className="top">{label}
-                        <input type="checkbox" checked={f.permissions[k]}
-                               onChange={(e) => set("permissions", { ...f.permissions, [k]: e.target.checked })} />
-                      </span>
-                      <small>{hint}</small>
+                <div className="section-lbl" style={{ display: "flex", alignItems: "center", gap: 8 }}>Pages this user can open
+                  <span className="text-muted" style={{ fontWeight: 500, fontSize: 12 }}>({f.pages.length} of {opts.pages.length})</span>
+                  {custom && <><span className="badge badge-warning">changed from {role?.label}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => set("pages", preset)}>Reset to role</button></>}
+                </div>
+                <div className="srv-box" style={{ maxHeight: "none" }}>
+                  {opts.pages.map((p) => (
+                    <label key={p.id} className="srv-chip">
+                      <input type="checkbox" checked={f.pages.includes(p.id)} onChange={() => set("pages", toggleIn(f.pages, p.id))} />
+                      {p.label}
                     </label>
                   ))}
                 </div>
+                <p className="field-hint">Unticked pages disappear from the menu and their data can't be read. Users, Settings, Alerts setup,
+                  SQL terminal and AI review are for Super Admins only.</p>
 
-                {f.permissions.can_view_servers && (
+                {seesServers && (opts.organizations.length > 0 || opts.departments.length > 0) && (
                   <>
-                    <div className="section-lbl">Servers this user can see <span className="text-muted" style={{ fontWeight: 500, fontSize: 12 }}>({f.server_access.length} selected)</span></div>
+                    <div className="section-lbl">Whole organizations / departments <span className="text-muted" style={{ fontWeight: 500, fontSize: 12 }}>
+                      (every server in them, including ones added later)</span></div>
+                    <div className="srv-box">
+                      {opts.organizations.map((o) => (
+                        <label key={`o-${o}`} className="srv-chip"><input type="checkbox" checked={f.org_scope.includes(o)}
+                          onChange={() => set("org_scope", toggleIn(f.org_scope, o))} />{o} <span>organization</span></label>))}
+                      {opts.departments.map((d) => (
+                        <label key={`d-${d}`} className="srv-chip"><input type="checkbox" checked={f.dept_scope.includes(d)}
+                          onChange={() => set("dept_scope", toggleIn(f.dept_scope, d))} />{d} <span>department</span></label>))}
+                    </div>
+                  </>
+                )}
+
+                {seesServers && (
+                  <>
+                    <div className="section-lbl">Individual servers <span className="text-muted" style={{ fontWeight: 500, fontSize: 12 }}>({f.server_access.length} selected)</span></div>
                     <div className="srv-box">
                       {opts.servers.map((s) => (
                         <label key={s.table_name} className="srv-chip">
@@ -166,7 +194,7 @@ function UserModal({ editing, opts, isMe, onClose, onSaved }: {
                   </>
                 )}
 
-                {f.permissions.can_view_dvr && (
+                {f.pages.includes("dvr") && (
                   <>
                     <div className="section-lbl">Hospitals (DVR) <span className="text-muted" style={{ fontWeight: 500, fontSize: 12 }}>({f.hospital_access.length} selected)</span></div>
                     <div className="srv-box">
@@ -211,7 +239,7 @@ export default function Users() {
   const users = data?.users ?? [];
   const shown = useMemo(() => users.filter((u) => {
     if (chip === "admin" && u.role !== "admin") return false;
-    if (chip === "user" && u.role !== "user") return false;
+    if (chip === "user" && u.role === "admin") return false;
     if (chip === "disabled" && u.is_active) return false;
     const n = q.trim().toLowerCase();
     return !n || `${u.username} ${u.email}`.toLowerCase().includes(n);
@@ -280,13 +308,16 @@ export default function Users() {
                       <div className="u-mail">{u.email}</div>
                     </div></div></td>
                   <td>
-                    {u.role === "admin" ? <span className="badge badge-admin">Admin</span> : <span className="badge badge-info">User</span>}
+                    {u.role === "admin" ? <span className="badge badge-admin">Super Admin</span> : <span className="badge badge-info">{u.role_label ?? "User"}</span>}
+                    {u.can_act === false && <div className="text-muted" style={{ fontSize: 11 }}>read-only</div>}
                     {!u.is_active && <> <span className="badge badge-offline">Disabled</span></>}
                   </td>
                   <td className="hide-mobile">
                     {u.role === "admin" ? <span className="pchip"><i />Everything</span> : <>
-                      {PERMS.filter(([k]) => u.permissions[k]).map(([k, label]) => <span key={k} className="pchip"><i />{label}</span>)}
+                      <span className="pchip"><i />{u.pages?.length ?? 0} page{u.pages?.length === 1 ? "" : "s"}{u.custom_pages ? " (custom)" : ""}</span>
                       {u.permissions.can_view_servers && <span className="pchip">{u.server_count ?? 0} server{u.server_count === 1 ? "" : "s"}</span>}
+                      {(u.org_scope?.length ?? 0) > 0 && <span className="pchip">{u.org_scope!.join(", ")}</span>}
+                      {(u.dept_scope?.length ?? 0) > 0 && <span className="pchip">{u.dept_scope!.join(", ")}</span>}
                     </>}
                   </td>
                   <td className="hide-mobile">

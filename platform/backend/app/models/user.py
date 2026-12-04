@@ -35,6 +35,14 @@ class User(Base):
     totp_required: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     avatar_ver: Mapped[int] = mapped_column(Integer, default=0)
+    # Platform additions (migration 0014): pages this user may open (JSON list, NULL = role preset),
+    # organizations / departments whose servers they see (JSON lists), password-reset code.
+    pages: Mapped[str | None] = mapped_column(Text)
+    org_scope: Mapped[str | None] = mapped_column(Text)
+    dept_scope: Mapped[str | None] = mapped_column(Text)
+    reset_otp_hash: Mapped[str | None] = mapped_column(Text)
+    reset_otp_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reset_otp_attempts: Mapped[int] = mapped_column(Integer, default=0)
 
     @property
     def is_admin(self) -> bool:

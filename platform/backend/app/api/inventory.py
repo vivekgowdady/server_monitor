@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.servers import allowed_tables, raw_cursor, servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.check import EndpointCheck
 from app.models.cloud import CloudAccount, CloudResource
@@ -28,7 +29,7 @@ def _cur(db: Session):
     return raw_cursor(db) if db.bind.dialect.name == "postgresql" else None
 
 
-@router.get("/inventory")
+@router.get("/inventory", dependencies=[Depends(require_page("inventory"))])
 def inventory(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     servers = inv_svc.fleet(_cur(db), allowed_tables(db, user))
     have = [s for s in servers if s["inventory"]]
@@ -41,7 +42,7 @@ def inventory(db: Session = Depends(get_db), user: User = Depends(servers_user))
     }}
 
 
-@router.get("/vms")
+@router.get("/vms", dependencies=[Depends(require_page("inventory"))])
 def vms(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     out = []
     for s in inv_svc.fleet(_cur(db), allowed_tables(db, user)):
@@ -66,7 +67,7 @@ def vms(db: Session = Depends(get_db), user: User = Depends(servers_user)):
                                     "platforms": sorted({v["platform"].split(" · ")[0] for v in out})}}
 
 
-@router.get("/security")
+@router.get("/security", dependencies=[Depends(require_page("security"))])
 def security(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     servers = []
     for s in inv_svc.fleet(_cur(db), allowed_tables(db, user)):

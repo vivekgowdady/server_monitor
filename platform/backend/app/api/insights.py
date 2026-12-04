@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.api.servers import allowed_tables, raw_cursor, servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.check import EndpointCheck
 from app.models.cloud import CloudAccount, CloudResource
@@ -29,7 +30,7 @@ def _aware(v):
     return v if v is None or v.tzinfo else v.replace(tzinfo=timezone.utc)
 
 
-@router.get("/topology")
+@router.get("/topology", dependencies=[Depends(require_page("network"))])
 def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     sites: dict[str, dict] = {}
 
@@ -90,7 +91,7 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     return {"sites": out}
 
 
-@router.get("/analytics")
+@router.get("/analytics", dependencies=[Depends(require_page("analytics"))])
 def analytics(days: int = Query(7, ge=1, le=93), db: Session = Depends(get_db), user: User = Depends(servers_user)):
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)

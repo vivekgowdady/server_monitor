@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.api.servers import servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.backup import BackupJob, BackupRun
 from app.models.user import User
@@ -96,7 +97,7 @@ def _get(db: Session, jid: int) -> BackupJob:
     return j
 
 
-@router.get("/backups")
+@router.get("/backups", dependencies=[Depends(require_page("backups"))])
 def list_jobs(request: Request, db: Session = Depends(get_db), user: User = Depends(servers_user)):
     jobs = [_out(j, request, user.is_admin) for j in db.scalars(select(BackupJob).order_by(BackupJob.group_name, BackupJob.name))]
     since = _now() - timedelta(days=7)
@@ -108,7 +109,7 @@ def list_jobs(request: Request, db: Session = Depends(get_db), user: User = Depe
         "success_rate_7d": round(sum(1 for r in runs if r.status == "ok") * 100 / len(runs), 1) if runs else None}}
 
 
-@router.get("/backups/{jid}/runs")
+@router.get("/backups/{jid}/runs", dependencies=[Depends(require_page("backups"))])
 def runs(jid: int, limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db), _: User = Depends(servers_user)):
     _get(db, jid)
     rows = db.scalars(select(BackupRun).where(BackupRun.job_id == jid).order_by(BackupRun.ts.desc()).limit(limit))
@@ -116,7 +117,7 @@ def runs(jid: int, limit: int = Query(100, ge=1, le=500), db: Session = Depends(
              "size_bytes": r.size_bytes} for r in rows]
 
 
-@router.post("/backups", status_code=201)
+@router.post("/backups", status_code=201, dependencies=[Depends(require_page("backups"))])
 def create(body: JobIn, request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     j = BackupJob(**body.model_dump(), token=secrets.token_urlsafe(24), created_at=_now(), last_status="", last_message="")
     try:
@@ -128,7 +129,7 @@ def create(body: JobIn, request: Request, db: Session = Depends(get_db), _: User
     return _out(j, request, True)
 
 
-@router.put("/backups/{jid}")
+@router.put("/backups/{jid}", dependencies=[Depends(require_page("backups"))])
 def update(jid: int, body: JobIn, request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     j = _get(db, jid)
     for k, v in body.model_dump().items():
@@ -141,14 +142,14 @@ def update(jid: int, body: JobIn, request: Request, db: Session = Depends(get_db
     return _out(j, request, True)
 
 
-@router.post("/backups/{jid}/token")
+@router.post("/backups/{jid}/token", dependencies=[Depends(require_page("backups"))])
 def new_token(jid: int, request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     j = _get(db, jid)
     j.token = secrets.token_urlsafe(24)
     return _out(j, request, True)
 
 
-@router.delete("/backups/{jid}", status_code=204)
+@router.delete("/backups/{jid}", status_code=204, dependencies=[Depends(require_page("backups"))])
 def remove(jid: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     j = _get(db, jid)
     db.execute(delete(BackupRun).where(BackupRun.job_id == jid))

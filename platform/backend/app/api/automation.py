@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.api.servers import allowed_tables, raw_cursor, servers_user
+from app.core.access import require_actor, require_page
 from app.core.db import get_db
 from app.models.automation import ACTIONS, TARGET_KEY, AutomationAction, AutomationEvent, AutomationRule
 from app.models.user import User
@@ -30,7 +31,7 @@ from app.services import app_settings as settings_store
 from app.services import automation as svc
 from app.services import metrics as m
 
-router = APIRouter(prefix="/automation", tags=["automation"])
+router = APIRouter(prefix="/automation", tags=["automation"], dependencies=[Depends(require_page("automation"))])
 
 
 def _iso(v):
@@ -164,7 +165,7 @@ def _notify_later(action_id: int) -> None:
 
 
 @router.post("/actions", status_code=201)
-def create(body: RequestIn, db: Session = Depends(get_db), user: User = Depends(servers_user)):
+def create(body: RequestIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     _check_server(db, user, body.table_name)
     try:
         a = svc.request(db, body.table_name, body.action, body.target, body.reason, user.id)
@@ -208,7 +209,7 @@ def reject(aid: int, body: NoteIn, db: Session = Depends(get_db), admin: User = 
 
 
 @router.post("/actions/{aid}/cancel")
-def cancel(aid: int, body: NoteIn, db: Session = Depends(get_db), user: User = Depends(servers_user)):
+def cancel(aid: int, body: NoteIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     a = _act(db, aid, user)
     if not (user.is_admin or a.requested_by == user.id):
         raise HTTPException(403, "Only the requester or an admin can cancel this.")

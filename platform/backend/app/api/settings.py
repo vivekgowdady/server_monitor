@@ -15,13 +15,14 @@ Reads/writes the same app_settings rows, so both apps stay in sync.
 import logging
 import threading
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
+from app.api.signin import GoogleIn
 from app.core.db import get_db
 from app.core.validators import Email
 from app.models.user import User
@@ -66,6 +67,20 @@ class RecipientIn(BaseModel):
 def _recipients(db: Session) -> list[dict]:
     rows = db.execute(text("SELECT id, email, label FROM alert_recipients ORDER BY label, email"))
     return [dict(r._mapping) for r in rows]
+
+
+@router.get("/google")
+def get_google(request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    from app.api.signin import google_settings_out  # noqa: PLC0415
+    return google_settings_out(db, request)
+
+
+@router.put("/google")
+def put_google(request: Request, body: GoogleIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from app.api.signin import google_settings_out, save_google  # noqa: PLC0415
+    save_google(db, body)
+    log.warning("Google sign-in settings changed by %s (enabled=%s)", admin.username, body.enabled)
+    return google_settings_out(db, request)
 
 
 @router.get("")

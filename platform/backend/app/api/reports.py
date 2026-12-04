@@ -17,12 +17,13 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.servers import allowed_tables, raw_cursor, servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.user import User
 from app.services import reports as r
 from app.services.metrics import effective_status
 
-router = APIRouter(prefix="/reports", tags=["reports"])
+router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(require_page("reports"))])
 
 
 class DocumentIn(BaseModel):
@@ -50,7 +51,14 @@ def _registry(cur) -> dict:
 def options(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     allowed = allowed_tables(db, user)
     cur = raw_cursor(db)
-    cur.execute("SELECT table_name, system_name, location, status FROM machine_registry ORDER BY system_name, location")
+    cur.execute("SAVEPOINT ro")
+    try:
+        cur.execute("SELECT table_name, system_name, location, status, organization, department FROM machine_registry "
+                    "ORDER BY system_name, location")
+        cur.execute("RELEASE SAVEPOINT ro")
+    except Exception:                      # before migration 0013
+        cur.execute("ROLLBACK TO SAVEPOINT ro")
+        cur.execute("SELECT table_name, system_name, location, status FROM machine_registry ORDER BY system_name, location")
     servers = [dict(x) for x in cur.fetchall() if allowed is None or x["table_name"] in allowed]
     cur.execute("SELECT table_name, last_seen FROM machine_registry")
     seen = {r["table_name"]: r["last_seen"] for r in cur.fetchall()}

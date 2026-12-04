@@ -15,12 +15,13 @@ from sqlalchemy import Integer, and_, cast, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.servers import allowed_tables, servers_user
+from app.core.access import require_page
 from app.core.db import get_db
 from app.models.log import ERROR_LEVELS, LOG_LEVELS, LOG_RANK, LogEntry
 from app.models.user import User
 from app.services.metrics import TABLE_RE
 
-router = APIRouter(prefix="/logs", tags=["logs"])
+router = APIRouter(prefix="/logs", tags=["logs"], dependencies=[Depends(require_page("logs"))])
 
 MAX_HOURS = 24 * 93
 TIMELINE_POINTS = 96

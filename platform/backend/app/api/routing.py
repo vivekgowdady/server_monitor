@@ -74,8 +74,14 @@ def machines(db: Session = Depends(get_db), _: User = Depends(require_admin)):
                              "FROM machine_alert_overrides")).mappings():
         overrides.setdefault(r["table_name"], {})[r["alert_type"]] = r
     out = []
-    for m in db.execute(text("SELECT table_name, system_name, location, alerts_enabled FROM machine_registry "
-                             "ORDER BY system_name, location")).mappings():
+    try:
+        with db.begin_nested():
+            regs = db.execute(text("SELECT table_name, system_name, location, alerts_enabled, organization, department "
+                                   "FROM machine_registry ORDER BY system_name, location")).mappings().all()
+    except Exception:                     # before migration 0013
+        regs = db.execute(text("SELECT table_name, system_name, location, alerts_enabled FROM machine_registry "
+                               "ORDER BY system_name, location")).mappings().all()
+    for m in regs:
         own = overrides.get(m["table_name"], {})
         rules = {}
         for t in MACHINE_ALERT_TYPES:
@@ -84,6 +90,7 @@ def machines(db: Session = Depends(get_db), _: User = Depends(require_admin)):
             rules[t] = {"enabled": bool(o["enabled"]) if o else d["enabled"], "emails": _split(o["notify_emails"]) if o else [],
                         "custom": o is not None}
         out.append({"table_name": m["table_name"], "system_name": m["system_name"], "location": m["location"],
+                    "organization": m.get("organization") or "", "department": m.get("department") or "",
                     "alerts_enabled": bool(m["alerts_enabled"]) if m["alerts_enabled"] is not None else True,
                     "rules": rules, "custom": sum(1 for r in rules.values() if r["custom"])})
     return {"types": [{"type": t, "label": TYPE_LABELS[t], "default_enabled": defaults.get(t, {"enabled": True})["enabled"],

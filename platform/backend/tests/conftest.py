@@ -22,6 +22,7 @@ from app.models import check as _check_models  # noqa: E402,F401
 from app.models import cloud as _cloud_models  # noqa: E402,F401
 from app.models import incident as _incident_models  # noqa: E402,F401
 from app.models import log as _log_models  # noqa: E402,F401
+from app.models import security as _security_models  # noqa: E402,F401
 from app.models.user import User  # noqa: E402
 
 HDR = {"X-Requested-With": "XMLHttpRequest"}

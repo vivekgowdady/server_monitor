@@ -210,7 +210,7 @@ async def _ensure_known_table(table_name: str):
 # first time this process writes to them (or on register), so agents never
 # have to re-register for a new column.
 _ADDED_COLUMNS = (("pm2_processes", "JSONB"), ("system_info", "JSONB"), ("docker_info", "JSONB"), ("services_info", "JSONB"),
-                  ("inventory_info", "JSONB"))
+                  ("inventory_info", "JSONB"), ("fim_info", "JSONB"))
 _columns_ok: set = set()
 
 
@@ -327,6 +327,7 @@ async def register(request: Request, x_api_key: str = Header(...), x_access_key:
                 docker_info JSONB,
                 services_info JSONB,
                 inventory_info JSONB,
+                fim_info JSONB,
                 uptime_seconds FLOAT,
                 boot_time TIMESTAMPTZ,
                 os_version TEXT,
@@ -382,6 +383,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
     docker_info     = json.dumps(data.get("docker_info"))     if isinstance(data.get("docker_info"), dict) else None
     services_info   = json.dumps(data.get("services_info"))   if isinstance(data.get("services_info"), dict) else None
     inventory_info  = json.dumps(data.get("inventory_info"))  if isinstance(data.get("inventory_info"), dict) else None
+    fim_info        = json.dumps(data.get("fim_info"))        if isinstance(data.get("fim_info"), dict) else None
 
     boot_time_str = data.get("boot_time")
     try:
@@ -416,10 +418,10 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
                 gpu_info, disk_partitions, disk_io,
                 net_bytes_sent, net_bytes_recv, net_packets_sent, net_packets_recv,
                 public_ip, top_processes, pm2_processes, uptime_seconds, boot_time, os_version, hostname, status,
-                system_info, docker_info, services_info, inventory_info
+                system_info, docker_info, services_info, inventory_info, fim_info
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
-                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29
+                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30
             )
         """,
         data.get("cpu_percent"), cpu_per_core, data.get("cpu_freq_mhz"), data.get("cpu_temp"),
@@ -430,7 +432,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
         data.get("net_packets_sent"), data.get("net_packets_recv"),
         data.get("public_ip"), top_processes, pm2_processes, data.get("uptime_seconds"),
         boot_time, data.get("os_version"), data.get("hostname"), data.get("status"), system_info,
-        docker_info, services_info, inventory_info)
+        docker_info, services_info, inventory_info, fim_info)
 
     return {"status": "ok"}
 

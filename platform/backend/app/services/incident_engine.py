@@ -302,7 +302,8 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
-                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups)):
+                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups),
+                       ("security", _collect_security)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -610,6 +611,47 @@ def _collect_backups(cur, rules, open_keys):
             yield Condition(key=f"backup:{j['id']}:failed", rule="backup_failed", title=f"Backup failed: {name}",
                             detail=f"{name} reported a failure" + (f": {str(j['last_message'])[:300]}" if j["last_message"] else "."),
                             active=bool(j["enabled"]) and j["last_status"] == "fail", **base)
+
+
+def _collect_security(cur, rules, open_keys):
+    """Unacknowledged changes to critical files, and vulnerabilities at or above the score threshold."""
+    want_fim, want_vuln = "file_changed" in rules, "vuln_critical" in rules
+    if not (want_fim or want_vuln):
+        return
+    cur.execute("SELECT table_name, system_name, location, alerts_enabled FROM machine_registry")
+    machines = {r["table_name"]: r for r in cur.fetchall()}
+    if want_fim:
+        cur.execute("""SELECT table_name, COUNT(*) AS n, MIN(path) AS path FROM fim_events
+                       WHERE acknowledged_at IS NULL AND severity = 'high' GROUP BY table_name""")
+        fim = {r["table_name"]: r for r in cur.fetchall()}
+        for t, m in machines.items():
+            key = f"server:{t}:fim"
+            f = fim.get(t)
+            if f is None and key not in open_keys:
+                continue
+            n = int(f["n"]) if f else 0
+            yield Condition(key=key, rule="file_changed", source="security", server_table=t, muted=not m["alerts_enabled"],
+                            title=f"Critical file changed on {m['system_name']} ({m['location']})", value=float(n),
+                            detail=(f"{n} unacknowledged change(s) to security-critical files, e.g. {f['path']}. "
+                                    "Check it was expected, then acknowledge it on the Security page.") if f else "",
+                            active=n > 0)
+    if want_vuln:
+        limit = rules["vuln_critical"].threshold or 9.0
+        cur.execute("""SELECT f.table_name, COUNT(DISTINCT f.vuln_id) AS n, MAX(a.score) AS top
+                       FROM vuln_findings f JOIN vuln_advisories a ON a.id = f.vuln_id
+                       WHERE a.score >= %s OR (a.score IS NULL AND a.severity = 'critical')
+                       GROUP BY f.table_name""", (limit,))
+        vul = {r["table_name"]: r for r in cur.fetchall()}
+        for t, m in machines.items():
+            key = f"server:{t}:vulns"
+            v = vul.get(t)
+            if v is None and key not in open_keys:
+                continue
+            n = int(v["n"]) if v else 0
+            yield Condition(key=key, rule="vuln_critical", source="security", server_table=t, muted=not m["alerts_enabled"],
+                            title=f"Critical vulnerabilities on {m['system_name']} ({m['location']})", value=float(n),
+                            detail=f"{n} known vulnerabilit{'y' if n == 1 else 'ies'} scoring {limit:g}+ in installed packages. "
+                                   "Install the security updates (Security page lists them).", active=n > 0)
 
 
 # ═══════════════════════ runner ═══════════════════════

@@ -19,7 +19,8 @@ const LABEL: Record<string, string> = {
   "user.2fa_enabled": "2FA turned on", "user.2fa_disabled": "2FA turned off", "user.password_changed": "Password changed",
   "user.recovery_codes": "New recovery codes", "session.revoke": "Session signed out", "session.revoke_others": "Signed out other devices",
   "session.sign_out_user": "User signed out everywhere", "settings.security_policies": "Security policies changed",
-  "audit.export": "Audit log exported",
+  "audit.export": "Audit log exported", "security.files_ack": "File changes acknowledged",
+  "security.files_rebaseline": "File baseline reset",
 };
 const label = (a: string) => LABEL[a] ?? (a.startsWith("api.") ? `${a.slice(4).toUpperCase()} request` : a);
 

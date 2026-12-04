@@ -35,8 +35,9 @@ export default function Privacy() {
                 password itself), your two-factor secret if you turned it on, your profile photo if you added one, and when you last signed in.</li>
               <li><strong>Monitoring data</strong> sent by the agents (see part 2), results of endpoint, ping and backup checks, cloud
                 inventory read with the read-only keys an administrator entered, and incidents with their notes and history.</li>
-              <li><strong>Audit trails:</strong> who acknowledged, assigned or resolved incidents and who requested, approved or rejected
-                recovery actions, with times.</li>
+              <li><strong>Audit trails:</strong> sign-ins (including failed attempts) with IP address and browser, changes made in the app,
+                exports, who acknowledged, assigned or resolved incidents and who requested, approved or rejected recovery actions, with times.
+                Kept at least 180 days.</li>
               <li><strong>Settings:</strong> secrets such as email passwords, cloud keys, Google sign-in secrets and notification tokens are
                 stored encrypted and are never shown again in the browser.</li>
             </ul>
@@ -53,6 +54,8 @@ export default function Privacy() {
               <li><strong>AI review</strong> (only when an administrator runs it): server names, metrics and incident titles are sent to
                 Google Gemini to write a summary. Log messages, passwords and settings are never sent.</li>
               <li><strong>Cloud monitoring:</strong> the platform calls the cloud provider's read-only APIs with the keys an administrator entered.</li>
+              <li><strong>Vulnerability matching</strong> (only if an administrator turns it on): the names and versions of installed
+                operating-system packages are sent to OSV.dev, Google's open vulnerability database. No host names, IPs or other data.</li>
             </ul>
             <p>Nothing is sold or shared with anyone else.</p>
             <h3>How long it is kept</h3>

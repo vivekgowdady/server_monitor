@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
-    check_runner = cloud_runner = None
+    check_runner = cloud_runner = sec_runner = None
     if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
         from app.core.db import get_engine, session_factory
         from app.services.checks import CheckRunner
@@ -58,6 +58,15 @@ async def lifespan(app: FastAPI):
             cloud_log.addHandler(h)
         cloud_runner = CloudRunner(get_engine(), session_factory)
         cloud_runner.start()
+        from app.services.secscan import SecurityRunner
+        sec_log = logging.getLogger("secscan")
+        sec_log.setLevel(logging.INFO)
+        if not sec_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [secscan] %(message)s"))
+            sec_log.addHandler(h)
+        sec_runner = SecurityRunner(get_engine(), session_factory)
+        sec_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
@@ -65,6 +74,8 @@ async def lifespan(app: FastAPI):
         check_runner.stop_event.set()
     if cloud_runner:
         cloud_runner.stop_event.set()
+    if sec_runner:
+        sec_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:

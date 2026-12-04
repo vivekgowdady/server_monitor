@@ -102,6 +102,7 @@ class PoliciesIn(BaseModel):
     session_idle_minutes: int = Field(ge=0, le=7 * 24 * 60)
     automation_enabled: bool
     automation_max_per_hour: int = Field(ge=0, le=100)
+    vuln_scan_enabled: bool | None = None          # None = leave as is
 
 
 def _policies(db: Session) -> dict:
@@ -110,6 +111,7 @@ def _policies(db: Session) -> dict:
             "session_idle_minutes": policy.int_setting(db, "session_idle_minutes", 0),
             "automation_enabled": policy.flag(db, "automation_enabled", True),
             "automation_max_per_hour": policy.int_setting(db, "automation_max_per_hour", 0),
+            "vuln_scan_enabled": policy.flag(db, "vuln_scan_enabled", False),
             "audit_min_days": AUDIT_MIN_DAYS}
 
 
@@ -136,6 +138,8 @@ def put_policies(body: PoliciesIn, request: Request, db: Session = Depends(get_d
     store.put(db, "session_idle_minutes", str(body.session_idle_minutes))
     store.put(db, "automation_enabled", "1" if body.automation_enabled else "0")
     store.put(db, "automation_max_per_hour", str(body.automation_max_per_hour))
+    if body.vuln_scan_enabled is not None:
+        store.put(db, "vuln_scan_enabled", "1" if body.vuln_scan_enabled else "0")
     policy.reset_cache()
     after = _policies(db)
     audit.log(db, request, "settings.security_policies", target="policies", detail={"changes": audit.changes(before, after)})

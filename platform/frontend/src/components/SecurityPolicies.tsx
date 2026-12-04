@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { SessionsPanel } from "./SessionsPanel";
 
 type Policies = { require_admin_2fa: boolean; ip_allowlist: string; session_idle_minutes: number; automation_enabled: boolean;
-  automation_max_per_hour: number; audit_min_days: number; your_ip: string; admins_without_2fa: string[] };
+  automation_max_per_hour: number; vuln_scan_enabled: boolean; audit_min_days: number; your_ip: string; admins_without_2fa: string[] };
 type Msg = { kind: "success" | "danger"; text: string } | null;
 
 function Toggle({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
@@ -31,7 +31,8 @@ export default function SecurityPolicies() {
     try {
       await api("/security-center/policies", { method: "PUT", body: {
         require_admin_2fa: next.require_admin_2fa, ip_allowlist: next.ip_allowlist, session_idle_minutes: Number(next.session_idle_minutes) || 0,
-        automation_enabled: next.automation_enabled, automation_max_per_hour: Number(next.automation_max_per_hour) || 0 } });
+        automation_enabled: next.automation_enabled, automation_max_per_hour: Number(next.automation_max_per_hour) || 0,
+        vuln_scan_enabled: next.vuln_scan_enabled } });
       setMsg({ kind: "success", text: ok }); await load();
     } catch (e) { setMsg({ kind: "danger", text: e instanceof Error ? e.message : "Could not save" }); }
     finally { setBusy(false); }
@@ -80,6 +81,16 @@ export default function SecurityPolicies() {
                 <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => save({ ...p, automation_max_per_hour: f.automation_max_per_hour }, "Limit saved.")}>Save</button>
               </div>
               <p className="field-hint">0 = no limit. Stops a restart loop from hammering one machine.</p></div>
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Vulnerability matching (CVEs)</div>
+              <div className="panel-sub">Checks the OS packages agents report against OSV.dev, the open vulnerability database.</div></div>
+              <span className={`badge ${p.vuln_scan_enabled ? "badge-online" : "badge-info"}`}>{p.vuln_scan_enabled ? "On" : "Off"}</span></div>
+            <p className="field-hint" style={{ marginTop: 0 }}>Only package names and versions are sent to osv.dev (Google's open-source service), from this server.
+              Never host names, IPs or anything else. Each server is checked when its packages change and once a day.</p>
+            <button type="button" className={`btn ${p.vuln_scan_enabled ? "btn-ghost" : "btn-primary"}`} disabled={busy}
+                    onClick={() => save({ ...p, vuln_scan_enabled: !p.vuln_scan_enabled }, p.vuln_scan_enabled ? "CVE matching turned off." : "CVE matching on. Results appear within a few minutes.")}>
+              {p.vuln_scan_enabled ? "Turn off" : "Turn on CVE matching"}</button>
           </div>
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Audit trail</div>

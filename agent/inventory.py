@@ -14,9 +14,24 @@ Sent at start-up and then every INFRAPULSE_INVENTORY_INTERVAL seconds
   security    listening ports (address, port, process), firewall state,
               SSH root / password login, reboot required, pending updates,
               failed SSH logins in the last 24 h (Linux), Windows Defender
-              and pending reboot (Windows)
+              and pending reboot (Windows), pending *security* updates
+              (apt -security pocket / dnf updateinfo)
+  packages    Linux only: installed OS packages as [source name, version]
+              and the OSV ecosystem (e.g. "Ubuntu:22.04:LTS"), so the
+              platform can match them against known CVEs. Names and
+              versions only.
 Each part is best effort; a failing part is left out.
+
+File integrity (also here, separate cadence): every INFRAPULSE_FIM_INTERVAL
+seconds (default 300) the agent hashes a fixed list of security-critical
+files (accounts, sudoers, SSH config and authorized_keys, cron, systemd
+units, ld.so.preload, hosts) and sends {"fim_info": {...}} when anything
+changed, and at least every 6 h. Only SHA-256, size, mtime, mode and owner
+are sent: never file contents. INFRAPULSE_FIM_PATHS adds paths / globs
+(separated by ";"); INFRAPULSE_FIM=0 turns it off.
 """
+import glob
+import hashlib
 import json
 import logging
 import os
@@ -209,7 +224,6 @@ def _sshd() -> dict:
         return {}
     text = conf
     for inc in re.findall(r"^\s*Include\s+(\S+)", conf, re.M | re.I):
-        import glob  # noqa: PLC0415
         for p in sorted(glob.glob(inc if inc.startswith("/") else f"/etc/ssh/{inc}")):
             text = _read(p) + "\n" + text          # drop-ins come first: first value wins in sshd
     def first(key, default):
@@ -292,12 +306,174 @@ def security() -> dict:
     except Exception:
         s["pending_updates"] = None
     s["failed_ssh_24h"] = _failed_ssh_24h()
+    try:
+        s["security_updates"] = security_updates()
+    except Exception:
+        s["security_updates"] = None
     return s
+
+
+# ── installed packages (for CVE matching on the platform) ────────────────────
+
+def _os_release() -> dict:
+    out = {}
+    for line in _read("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v.strip().strip('"')
+    return out
+
+
+def osv_ecosystem() -> str | None:
+    """OSV.dev ecosystem name for this distribution, or None if it isn't covered."""
+    r = _os_release()
+    dist, ver = r.get("ID", "").lower(), r.get("VERSION_ID", "")
+    if dist == "ubuntu" and ver:
+        return f"Ubuntu:{ver}:LTS" if ver.endswith(".04") and int(ver.split(".")[0]) % 2 == 0 else f"Ubuntu:{ver}"
+    if dist == "debian" and ver:
+        return f"Debian:{ver.split('.')[0]}"
+    major = ver.split(".")[0]
+    if dist == "almalinux" and major:
+        return f"AlmaLinux:{major}"
+    if dist == "rocky" and major:
+        return f"Rocky Linux:{major}"
+    if dist in ("rhel", "redhat"):
+        return "Red Hat"
+    if dist == "alpine" and ver:
+        return f"Alpine:v{'.'.join(ver.split('.')[:2])}"
+    return None
+
+
+def packages() -> dict | None:
+    eco = osv_ecosystem()
+    if IS_WIN or not eco:
+        return None
+    rows: set[tuple[str, str]] = set()
+    if shutil.which("dpkg-query"):
+        out = _run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n"], 60)
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[0].startswith("ii") and parts[1] and parts[2]:
+                rows.add((parts[1], parts[2]))
+    elif shutil.which("rpm"):
+        out = _run(["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\n"], 60)
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[0] != "gpg-pubkey":
+                rows.add((parts[0], (parts[1] + ":" if parts[1] not in ("", "0") else "") + parts[2]))
+    elif shutil.which("apk"):
+        for line in _run(["apk", "info", "-v"], 60).splitlines():
+            m = re.match(r"^(.+)-(\d[^-]*-r\d+)$", line.strip())
+            if m:
+                rows.add((m.group(1), m.group(2)))
+    if not rows:
+        return None
+    return {"ecosystem": eco, "list": sorted(rows)[:5000]}
+
+
+def security_updates() -> dict | None:
+    """Updates the package manager marks as security fixes (no third party involved)."""
+    if IS_WIN:
+        return None
+    if shutil.which("apt-get"):
+        out = _run(["apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade"], 60)
+        names = sorted({m.group(1) for m in re.finditer(r"^Inst (\S+) .*?\(\S+ [^)]*-security[ ,)/]", out, re.M)})
+        return {"tool": "apt", "count": len(names), "packages": names[:200]}
+    tool = "dnf" if shutil.which("dnf") else "yum" if shutil.which("yum") else None
+    if tool:
+        out = _run([tool, "-q", "updateinfo", "list", "--security"], 90)
+        items = []
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) >= 3 and re.match(r"^[A-Z]+-\d{4}", p[0]):
+                items.append({"advisory": p[0], "severity": p[1].split("/")[0].lower(), "package": p[2]})
+        sev = {}
+        for i in items:
+            sev[i["severity"]] = sev.get(i["severity"], 0) + 1
+        return {"tool": tool, "count": len(items), "by_severity": sev, "packages": sorted({i["package"] for i in items})[:200],
+                "advisories": sorted({i["advisory"] for i in items})[:200]}
+    return None
+
+
+# ── file integrity ───────────────────────────────────────────────────────────
+
+FIM_ON = (os.getenv("INFRAPULSE_FIM") or "1") != "0"
+FIM_INTERVAL = int(os.getenv("INFRAPULSE_FIM_INTERVAL") or 300)
+FIM_HEARTBEAT = 6 * 3600
+FIM_MAX_FILES = 500
+_FIM_LINUX = ("/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d/*",
+              "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/*", "/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys",
+              "/etc/crontab", "/etc/cron.d/*", "/var/spool/cron/crontabs/*", "/var/spool/cron/*", "/etc/ld.so.preload",
+              "/etc/hosts", "/etc/resolv.conf", "/etc/pam.d/sshd", "/etc/pam.d/sudo", "/etc/pam.d/common-auth",
+              "/etc/systemd/system/*.service", "/etc/rc.local", "/etc/profile", "/etc/bash.bashrc", "/etc/environment",
+              "/usr/bin/sudo", "/usr/sbin/sshd", "/usr/bin/passwd", "/bin/login", "/usr/bin/login")
+_FIM_WINDOWS = (r"C:\Windows\System32\drivers\etc\hosts",
+                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*",
+                r"C:\Windows\System32\GroupPolicy\Machine\Scripts\*\*")
+
+
+def fim_paths() -> list[str]:
+    pats = list(_FIM_WINDOWS if IS_WIN else _FIM_LINUX)
+    pats += [p.strip() for p in (os.getenv("INFRAPULSE_FIM_PATHS") or "").split(";") if p.strip()]
+    seen, out = set(), []
+    for pat in pats:
+        for p in sorted(glob.glob(pat)) if any(c in pat for c in "*?[") else [pat]:
+            if p not in seen and os.path.isfile(p) and not os.path.islink(p):
+                seen.add(p)
+                out.append(p)
+    return out[:FIM_MAX_FILES]
+
+
+def fim_entry(path: str) -> list | None:
+    """[sha256, size, mtime, mode, uid] (hash skipped above 64 MB)."""
+    try:
+        st = os.stat(path)
+        h = ""
+        if st.st_size <= 64 * 1024 * 1024:
+            d = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 16), b""):
+                    d.update(chunk)
+            h = d.hexdigest()
+        return [h, st.st_size, int(st.st_mtime), oct(st.st_mode & 0o7777), getattr(st, "st_uid", 0)]
+    except OSError:
+        return None
+
+
+def fim_snapshot() -> dict:
+    files = {}
+    for p in fim_paths():
+        e = fim_entry(p)
+        if e is not None:
+            files[p] = e
+    return files
+
+
+_fim = {"checked": 0.0, "sent": 0.0, "digest": ""}
+
+
+def fim_collect() -> dict:
+    """{"fim_info": {...}} when the watched files changed (or every 6 h), else {}."""
+    now = time.time()
+    if not FIM_ON or now - _fim["checked"] < FIM_INTERVAL:
+        return {}
+    _fim["checked"] = now
+    try:
+        files = fim_snapshot()
+    except Exception as e:
+        log.debug("fim: %s", e)
+        return {}
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    if digest == _fim["digest"] and now - _fim["sent"] < FIM_HEARTBEAT:
+        return {}
+    _fim["digest"], _fim["sent"] = digest, now
+    return {"fim_info": {"collected_at": datetime.now(timezone.utc).isoformat(), "files": files}}
 
 
 def snapshot() -> dict:
     out = {"collected_at": datetime.now(timezone.utc).isoformat()}
-    for key, fn in (("system", system), ("cpu", cpu), ("disks", disks), ("os", os_info), ("security", security)):
+    for key, fn in (("system", system), ("cpu", cpu), ("disks", disks), ("os", os_info), ("security", security),
+                    ("packages", packages)):
         try:
             out[key] = fn()
         except Exception as e:          # never let one part break the rest
@@ -329,10 +505,11 @@ def collect() -> dict:
     built in a background thread and sent with the next report after it's done."""
     now = time.time()
     with _lock:
+        fim = fim_collect()
         if _state["ready"] is not None:
             snap, _state["ready"] = _state["ready"], None
-            return {"inventory_info": snap}
+            return {"inventory_info": snap, **fim}
         if not _state["running"] and (not _state["t"] or now - _state["t"] >= INTERVAL):
             _state["t"], _state["running"] = now, True
             threading.Thread(target=_work, name="inventory", daemon=True).start()
-    return {}
+    return fim

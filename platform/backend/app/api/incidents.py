@@ -72,7 +72,7 @@ def visible(db: Session, user: User):
         if hids:
             parts.append(and_(Incident.source == "dvr", Incident.hospital_id.in_(hids)))
     if user.can_view_dbmon:
-        parts.append(Incident.source == "dbmon")
+        parts.append(Incident.source.in_(("dbmon", "database")))
     return or_(*parts) if parts else false()
 
 
@@ -123,7 +123,7 @@ def list_incidents(
         query = query.where(Incident.status == status)
     if severity in SEVERITIES:
         query = query.where(Incident.severity == severity)
-    if source in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security"):
+    if source in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database"):
         query = query.where(Incident.source == source)
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
@@ -153,7 +153,7 @@ def summary(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "open": sum(1 for i in active if i.status == "open"),
         "acknowledged": sum(1 for i in active if i.status == "acknowledged"),
         "by_severity": {s: sum(1 for i in active if i.severity == s) for s in SEVERITIES},
-        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security")},
+        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database")},
         "unassigned": sum(1 for i in active if i.assigned_to is None),
         "resolved_24h": sum(1 for i in recent if i.resolved_at and
                             (i.resolved_at if i.resolved_at.tzinfo else i.resolved_at.replace(tzinfo=timezone.utc)) >= day_ago),

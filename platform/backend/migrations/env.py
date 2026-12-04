@@ -7,6 +7,7 @@ import app.models.audit  # noqa: F401
 import app.models.automation  # noqa: F401
 import app.models.backup  # noqa: F401
 import app.models.check  # noqa: F401
+import app.models.dbhealth  # noqa: F401
 import app.models.cloud  # noqa: F401
 import app.models.incident  # noqa: F401
 import app.models.log  # noqa: F401

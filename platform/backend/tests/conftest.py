@@ -19,6 +19,7 @@ from app.models import audit as _audit_models  # noqa: E402,F401
 from app.models import automation as _automation_models  # noqa: E402,F401
 from app.models import backup as _backup_models  # noqa: E402,F401
 from app.models import check as _check_models  # noqa: E402,F401
+from app.models import dbhealth as _dbhealth_models  # noqa: E402,F401
 from app.models import cloud as _cloud_models  # noqa: E402,F401
 from app.models import incident as _incident_models  # noqa: E402,F401
 from app.models import log as _log_models  # noqa: E402,F401

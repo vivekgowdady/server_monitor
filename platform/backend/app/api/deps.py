@@ -53,6 +53,7 @@ def signed_in_user(request: Request, db: Session = Depends(get_db)) -> User:
         sess.last_seen_at = now
     request.state.session_id = sess.id
     request.state.user = user
+    request.state.actor = (user.id, user.username)  # plain values: still readable after a rollback
     request.state.audit_bind = db.get_bind()      # lets the audit middleware record this request
     return user
 

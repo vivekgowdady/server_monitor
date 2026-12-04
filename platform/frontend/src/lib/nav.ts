@@ -48,6 +48,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Infrastructure",
     items: [
+      { label: "Database health", path: "/databases/health", milestone: "live", page: "dbmon", icon: "dot", hint: "PostgreSQL / MySQL: slow queries, locks, replication" },
       { label: "CCTV / DVR", path: "/dvr", milestone: "live", page: "dvr", icon: "dot", hint: "NVR connectivity per hospital" },
       { label: "Virtual machines", path: "/vms", milestone: "live", page: "inventory", icon: "dot", hint: "VMs found by agents, and EC2" },
       { label: "Cloud resources", path: "/cloud", milestone: "live", page: "cloud", icon: "dot", hint: "AWS EC2, RDS, S3" },

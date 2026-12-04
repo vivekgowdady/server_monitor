@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api import (
     agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
-    security_center, settings, terminal, users,
+    dbhealth, security_center, settings, terminal, users,
 )
 from app.core.config import get_settings
 
@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
-    check_runner = cloud_runner = sec_runner = None
+    check_runner = cloud_runner = sec_runner = db_runner = None
     if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
         from app.core.db import get_engine, session_factory
         from app.services.checks import CheckRunner
@@ -67,6 +67,15 @@ async def lifespan(app: FastAPI):
             sec_log.addHandler(h)
         sec_runner = SecurityRunner(get_engine(), session_factory)
         sec_runner.start()
+        from app.services.dbhealth import DbHealthRunner
+        db_log = logging.getLogger("dbhealth")
+        db_log.setLevel(logging.INFO)
+        if not db_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [dbhealth] %(message)s"))
+            db_log.addHandler(h)
+        db_runner = DbHealthRunner(get_engine(), session_factory)
+        db_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
@@ -76,6 +85,8 @@ async def lifespan(app: FastAPI):
         cloud_runner.stop_event.set()
     if sec_runner:
         sec_runner.stop_event.set()
+    if db_runner:
+        db_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:
@@ -108,14 +119,14 @@ def create_app() -> FastAPI:
         if request.method not in _SAFE_METHODS and request.url.path.startswith("/api/")                 and not getattr(request.state, "audited", False) and getattr(request.state, "audit_bind", None) is not None:
             from sqlalchemy.orm import Session
             from app.services import audit
-            user = getattr(request.state, "user", None)
+            actor_id, actor = getattr(request.state, "actor", (None, ""))
             code = resp.status_code
             result = "ok" if code < 400 else "denied" if code in (401, 403) else "failed"
 
             def write():
                 with Session(bind=request.state.audit_bind) as db:
-                    audit.record(db, f"api.{request.method.lower()}", actor_id=getattr(user, "id", None),
-                                 actor=getattr(user, "username", ""), ip=request.client.host if request.client else "",
+                    audit.record(db, f"api.{request.method.lower()}", actor_id=actor_id,
+                                 actor=actor, ip=request.client.host if request.client else "",
                                  target=request.url.path, result=result, detail={"status": code})
             await run_in_threadpool(write)
         return resp
@@ -157,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(automation.router, prefix="/api")
     app.include_router(signin.router, prefix="/api")
     app.include_router(security_center.router, prefix="/api")
+    app.include_router(dbhealth.router, prefix="/api")
     return app
 
 

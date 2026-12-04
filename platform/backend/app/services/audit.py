@@ -51,7 +51,10 @@ def log(db: Session, request, action: str, *, target: str = "", result: str = "o
         user=None, actor: str = "") -> None:
     """record(…) for a request: actor = the signed-in user (or `user` / `actor`), IP from the
     connection. Marks the request as audited so the catch-all middleware doesn't add a second row."""
-    u = user if user is not None else getattr(request.state, "user", None)
-    record(db, action, actor_id=getattr(u, "id", None), actor=getattr(u, "username", None) or actor,
+    if user is not None:
+        actor_id, name = user.id, user.username
+    else:
+        actor_id, name = getattr(request.state, "actor", (None, ""))
+    record(db, action, actor_id=actor_id, actor=name or actor,
            ip=request.client.host if request.client else "", target=target, result=result, detail=detail)
     request.state.audited = True

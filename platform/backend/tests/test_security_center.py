@@ -188,3 +188,14 @@ def test_password_change_ends_other_sessions(client, db_session):
     assert client.get("/api/auth/me").status_code == 200       # this one stays signed in
     assert other.get("/api/auth/me").status_code == 401
     assert len(client.get("/api/account/sessions").json()["sessions"]) == 1
+
+
+def test_failed_write_is_still_audited(client, db_session):
+    """A refused write (duplicate username) is still recorded, with the actor."""
+    login(client, "admin", "Admin@123")
+    body = {"username": "viewer", "email": "dup@example.com", "role": "viewer", "password": "Passw0rd!x", "is_active": True,
+            "totp_required": False, "server_access": [], "hospital_access": []}
+    r = client.post("/api/users", json=body, headers=HDR)
+    assert r.status_code == 409
+    ev = _events(db_session)[-1]
+    assert ev.action == "api.post" and ev.actor == "admin" and ev.result == "failed"

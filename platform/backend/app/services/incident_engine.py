@@ -303,7 +303,7 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
                        ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups),
-                       ("security", _collect_security)):
+                       ("security", _collect_security), ("database", _collect_databases)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -652,6 +652,57 @@ def _collect_security(cur, rules, open_keys):
                             title=f"Critical vulnerabilities on {m['system_name']} ({m['location']})", value=float(n),
                             detail=f"{n} known vulnerabilit{'y' if n == 1 else 'ies'} scoring {limit:g}+ in installed packages. "
                                    "Install the security updates (Security page lists them).", active=n > 0)
+
+
+def _collect_databases(cur, rules, open_keys):
+    """Database health targets: unreachable, connections near the limit, replication lag, blocked sessions, long queries."""
+    names = ("db_down", "db_connections", "db_replication_lag", "db_blocked", "db_long_query")
+    if not any(n in rules for n in names):
+        return
+    cur.execute("""SELECT id, name, engine, enabled, alerts_enabled, interval_secs, status, last_error, last_check_at, snapshot
+                   FROM db_targets""")
+    now = utcnow()
+    for t in cur.fetchall():
+        if not t["enabled"]:
+            continue                                   # paused: open incidents close as "no longer monitored"
+        base = dict(source="database", muted=not t["alerts_enabled"])
+        label = f"{t['name']} ({'PostgreSQL' if t['engine'] == 'postgresql' else 'MySQL'})"
+        last = _aware(t["last_check_at"])
+        stale = last is None or now - last > timedelta(seconds=3 * (t["interval_secs"] or 60) + 120)
+        down = t["status"] == "down"
+        if "db_down" in rules:
+            yield Condition(key=f"db:{t['id']}:down", rule="db_down", title=f"Database unreachable: {label}",
+                            detail=f"{label} can't be reached: {t['last_error'] or 'no answer'}",
+                            active=None if stale or t["status"] == "unknown" else down, **base)
+        snap = t["snapshot"] if isinstance(t["snapshot"], dict) else {}
+        known = not (stale or down or not snap)
+        conn = snap.get("connections") or {}
+        if "db_connections" in rules:
+            r, key, v = rules["db_connections"], f"db:{t['id']}:conn", num(conn.get("pct"))
+            yield Condition(key=key, rule="db_connections", title=f"Connections near the limit on {label}", value=v,
+                            detail=f"{conn.get('total')} of {conn.get('max')} connections in use ({v}%, limit {r.threshold:g}%).",
+                            active=_metric(r, key, open_keys, v) if known else None, **base)
+        if "db_replication_lag" in rules:
+            r, key = rules["db_replication_lag"], f"db:{t['id']}:lag"
+            rep = snap.get("replication") or {}
+            v = num(rep.get("lag_secs"))
+            broken = rep.get("role") == "replica" and (rep.get("io_running") == "No" or rep.get("sql_running") == "No")
+            yield Condition(key=key, rule="db_replication_lag", title=f"Replication lag on {label}", value=v,
+                            detail=(f"Replication stopped: {rep.get('error') or 'replica threads not running'}." if broken
+                                    else f"Replica is {v:g} s behind (limit {r.threshold:g} s)." if v is not None else ""),
+                            active=(broken or (v is not None and v >= r.threshold)) if known else None, **base)
+        if "db_blocked" in rules:
+            r, key = rules["db_blocked"], f"db:{t['id']}:blocked"
+            n = len(snap.get("blocked") or [])
+            yield Condition(key=key, rule="db_blocked", title=f"Blocked sessions on {label}", value=float(n),
+                            detail=f"{n} session(s) waiting on locks held by others (limit {r.threshold:g}).",
+                            active=n >= r.threshold if known else None, **base)
+        if "db_long_query" in rules:
+            r, key = rules["db_long_query"], f"db:{t['id']}:long"
+            longest = max((x.get("seconds") or 0 for x in snap.get("long_running") or []), default=0)
+            yield Condition(key=key, rule="db_long_query", title=f"Long-running query on {label}", value=float(longest),
+                            detail=f"A query or transaction has been running {longest // 60} min (limit {r.threshold / 60:g} min).",
+                            active=longest >= r.threshold if known else None, **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

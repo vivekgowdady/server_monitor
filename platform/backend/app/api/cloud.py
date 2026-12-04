@@ -7,6 +7,8 @@ Cloud resources (Infrastructure → Cloud resources). AWS EC2, RDS and S3.
   DELETE /api/cloud/accounts/{id}           remove it and its inventory (admin)
   POST   /api/cloud/accounts/{id}/sync      read it now             (admin)
   POST   /api/cloud/test                    check keys without saving (admin)
+  GET    /api/cloud/resources/{id}/metrics?hours=6   CloudWatch graphs: RDS CPU, connections, IOPS, latency,
+                                                     memory, storage, network…; EC2 CPU, network, disk; S3 size
 
 Anyone with server access can see the inventory; only admins see or change
 accounts' settings. The secret key is never returned.
@@ -14,7 +16,7 @@ accounts' settings. The secret key is never returned.
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -227,3 +229,20 @@ async def sync_now(aid: int, db: Session = Depends(get_db), _: User = Depends(re
     a = _get(db, aid)
     await run_in_threadpool(svc.sync, db, a)
     return _account_out(a, True)
+
+
+@router.get("/resources/{rid}/metrics")
+async def resource_metrics(rid: int, hours: int = Query(6, ge=1, le=24 * 31), db: Session = Depends(get_db),
+                           _: User = Depends(servers_user)):
+    r = db.get(CloudResource, rid)
+    if r is None:
+        raise HTTPException(404, "Resource not found")
+    acc = db.get(CloudAccount, r.account_id)
+    try:
+        cfg = notify.decrypt_config(acc.config_enc)
+    except notify.ChannelConfigError as e:
+        raise HTTPException(503, str(e))
+    try:
+        return await run_in_threadpool(svc.metric_history, cfg, r.kind, r.region, r.resource_id, hours)
+    except Exception as e:
+        raise HTTPException(502, f"CloudWatch: {svc._err(e)}")

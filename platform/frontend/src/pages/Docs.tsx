@@ -57,7 +57,8 @@ const SECTIONS: Section[] = [
   { id: "cloud", title: "Cloud resources", img: "cloud.jpg", path: "/cloud",
     what: "AWS EC2 instances, RDS databases and S3 buckets, read with a read-only access key.",
     how: ["Admins: “+ Add AWS account”, choose which services to read and the regions; the form shows the exact IAM policy to create.",
-      "Untick services the key has no permission for (for example an S3-only key)."] },
+      "Untick services the key has no permission for (for example an S3-only key).",
+      "Click a resource for its CloudWatch graphs over 1 hour to 30 days: RDS CPU, connections, read / write IOPS and latency, throughput, free memory and storage, network, queue depth and replica lag; EC2 CPU, network, disk and status checks; S3 size and object count."] },
   { id: "inventory", title: "Hardware inventory & virtual machines", img: "inventory.jpg", path: "/inventory",
     what: "Maker, model, serial number, CPU, memory, disks and operating system of every server, and which ones are virtual machines. Download as CSV.", how: [] },
   { id: "security", title: "Security", img: "security.jpg", path: "/security",
@@ -67,11 +68,12 @@ const SECTIONS: Section[] = [
       "CVE matching is off until an admin turns it on (Settings → Security); it then sends only package names and versions to OSV.dev.",
       "Admins also see accounts without two-step verification and certificates about to expire."] },
   { id: "dbhealth", title: "Database health", path: "/databases/health",
-    what: "PostgreSQL and MySQL / MariaDB internals: connections against the limit, queries running long, sessions blocked by locks, the statements using the most time, replication role and lag, cache hit ratio, sizes, deadlocks and (PostgreSQL) transaction-ID wraparound.",
+    what: "PostgreSQL, MySQL, MariaDB, MongoDB and Redis internals with graphs: connections against the limit, throughput, reads and writes per second, CPU (MongoDB / Redis), query latency, cache hit, memory, disk and network I/O, locks and long-running queries, replication role and lag, sizes, Redis keys / evictions / persistence, and (PostgreSQL) WAL and transaction-ID wraparound.",
     how: ["Admins add a database with a read-only account (the form shows the GRANT to run). InfraPulse connects read-only with short timeouts.",
       "Incidents open when a database is unreachable, connections pass 85%, replication lags over 5 minutes, 5+ sessions are blocked, or a query runs over 30 minutes (Alerts → Rules).",
       "Query text is hidden unless turned on per database, and then literals are replaced by ? so values aren't stored.",
-      "PostgreSQL: install pg_stat_statements for the slowest statements. MySQL: performance_schema must be on."] },
+      "PostgreSQL: install pg_stat_statements for the slowest statements and latency. MySQL / MariaDB: performance_schema must be on. MongoDB: clusterMonitor role (Atlas: tick DNS seed list). Redis: an ACL user with +info +ping +slowlog|get.",
+      "Pick “Runs on server” to add that server's CPU and memory graphs; an AWS RDS host is linked to its CloudWatch graphs automatically."] },
   { id: "audit", title: "Audit log", path: "/audit",
     what: "Every sign-in (and failed or blocked attempt), sign-out, user and policy change, export and other change made in the app: who, from which IP, when, and what changed. Records can't be edited and are kept at least 180 days.",
     how: ["Open it from Insights → Audit log (Super Admins, Auditors and Security Analysts).",
@@ -120,7 +122,7 @@ const COVERAGE: [string, string, "done" | "partial" | "todo"][] = [
   ["2. Server monitoring", "CPU per core, load, I/O wait, steal, temperature, RAM breakdown, swap, disks, I/O, disk-full prediction, GPUs, hardware inventory, OS, failed units", "partial"],
   ["3. Network monitoring", "Interfaces, ping / TCP / HTTP / SSL / RTSP checks, devices, VPN, topology, SNMP v2c polling (interfaces, traffic, errors, CPU) with link-down / saturation incidents, traceroute, subnet discovery (no SNMP v3, NetFlow or LLDP maps)", "done"],
   ["4. Applications", "Processes, PM2, Docker, systemd & Windows services, web / API checks (no APM tracing)", "partial"],
-  ["5. Databases", "DB Monitor data-feed watches; Database health for PostgreSQL / MySQL: connections, long-running and blocked queries, top statements, replication lag, cache hit, sizes, wraparound, with incidents (no MongoDB / SQL Server / Redis)", "done"],
+  ["5. Databases", "DB Monitor data-feed watches; Database health for PostgreSQL / MySQL / MariaDB / MongoDB / Redis with graphs: connections, CPU, reads / writes, latency, cache, memory, I/O, long-running and blocked queries, top statements, replication lag, sizes, wraparound, with incidents; RDS CloudWatch graphs (no SQL Server / Oracle yet)", "done"],
   ["6. Security", "Open ports, firewall, SSH config, failed SSH logins, antivirus, updates and pending security updates, reboots, CVE matching (OSV.dev, Linux packages), file-integrity monitoring (no Windows CVEs)", "done"],
   ["7. Alerts", "Rules, severities, dedup, lifecycle, escalation, maintenance windows, email / Telegram / Slack / Teams / webhook / SMS / WhatsApp, on-call schedules with cover (no phone calls or acknowledging by reply)", "done"],
   ["8. Analytics", "Trends, ranges, uptime, incident statistics, disk-capacity forecast (no anomaly / correlation analytics)", "partial"],
@@ -143,7 +145,7 @@ export default function Docs() {
     <>
       <div className="page-header"><div><h1>Documentation</h1><p>What each part of InfraPulse does and how to use it</p></div>
         <Link to="/privacy" className="btn btn-ghost">Privacy policy</Link></div>
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(200px,240px) 1fr", gap: 18, alignItems: "start" }} className="docs-grid">
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(min(200px, 100%),240px) 1fr", gap: 18, alignItems: "start" }} className="docs-grid">
         <nav className="panel" style={{ position: "sticky", top: 90, padding: "12px 10px", maxHeight: "calc(100vh - 110px)", overflowY: "auto" }}>
           {SECTIONS.map((s) => <a key={s.id} href={`#${s.id}`} className="docs-toc">{s.title}</a>)}
           <a href="#roles" className="docs-toc">Roles</a>

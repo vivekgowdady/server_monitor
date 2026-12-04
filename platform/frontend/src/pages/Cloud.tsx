@@ -1,5 +1,6 @@
 /** Infrastructure → Cloud resources: AWS EC2 instances, RDS databases and S3 buckets. */
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import CloudMetrics from "../components/CloudMetrics";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDateTime } from "../lib/format";
@@ -112,13 +113,23 @@ function AccountForm({ initial, d, onClose, onSaved }: { initial: Account | null
   );
 }
 
+const RANGES: [number, string][] = [[1, "1 h"], [6, "6 h"], [24, "24 h"], [168, "7 days"], [720, "30 days"]];
+
 function Detail({ r, onClose }: { r: Resource; onClose: () => void }) {
+  const [hours, setHours] = useState(r.kind === "s3" ? 720 : 6);
   const rows: [string, unknown][] = [["Account", r.account], ["Region", r.region], ["ID", r.resource_id], ["Type", r.type], ["State", r.state],
     ["Health", r.health_detail || r.health], ["CPU", r.cpu_percent == null ? null : `${r.cpu_percent}%`],
     ...Object.entries(r.details).map(([k, v]) => [k.replace(/_/g, " "), k.endsWith("_gb") ? gb(v) : typeof v === "boolean" ? (v ? "yes" : "no") : v] as [string, unknown]),
     ["First seen", fmtDateTime(r.first_seen)], ["Last read", fmtDateTime(r.last_seen)]];
   return (
-    <Modal title={`${KIND[r.kind]} · ${r.name}`} onClose={onClose} width={560}>
+    <Modal title={`${KIND[r.kind]} · ${r.name}`} onClose={onClose} width={1040}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        <span className="text-muted" style={{ fontSize: 12 }}>Graphs from AWS CloudWatch{r.kind === "s3" ? " (S3 storage is measured once a day)" : ""}</span>
+        <div className="filter-chips">{RANGES.filter(([h]) => r.kind !== "s3" || h >= 168).map(([h, l]) => (
+          <button key={h} type="button" className={`fchip${hours === h ? " active" : ""}`} onClick={() => setHours(h)}>{l}</button>))}</div>
+      </div>
+      <CloudMetrics resourceId={r.id} hours={hours} />
+      <div className="graph-section-title" style={{ marginTop: 16 }}>Details</div>
       <div className="table-wrap"><table><tbody>
         {rows.filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => (
           <tr key={k}><td className="text-muted" style={{ textTransform: "capitalize", whiteSpace: "nowrap" }}>{k}</td><td className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{String(v)}</td></tr>))}

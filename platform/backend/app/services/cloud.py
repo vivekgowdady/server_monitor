@@ -384,3 +384,109 @@ class CloudRunner(threading.Thread):
             self.stop_event.wait(TICK_SECS)
         if lock_conn is not None:
             lock_conn.close()
+
+
+# ═══════════════════════ graphs (CloudWatch history) ═══════════════════════
+
+# kind → charts: (key, title, unit, [(series name, namespace, metric, stat, scale)])
+# unit: "%" | "count" | "bytes" | "bytes/s" | "ops/s" | "ms" | "s"
+CHARTS = {
+    "rds": [
+        ("cpu", "CPU", "%", [("CPU", "AWS/RDS", "CPUUtilization", "Average", 1)]),
+        ("connections", "Connections", "count", [("Connections", "AWS/RDS", "DatabaseConnections", "Average", 1)]),
+        ("iops", "Read / write IOPS", "ops/s", [("Read", "AWS/RDS", "ReadIOPS", "Average", 1), ("Write", "AWS/RDS", "WriteIOPS", "Average", 1)]),
+        ("latency", "Read / write latency", "ms", [("Read", "AWS/RDS", "ReadLatency", "Average", 1000),
+                                                  ("Write", "AWS/RDS", "WriteLatency", "Average", 1000)]),
+        ("throughput", "Disk throughput", "bytes/s", [("Read", "AWS/RDS", "ReadThroughput", "Average", 1),
+                                                      ("Write", "AWS/RDS", "WriteThroughput", "Average", 1)]),
+        ("memory", "Freeable memory", "bytes", [("Free memory", "AWS/RDS", "FreeableMemory", "Average", 1),
+                                                ("Swap used", "AWS/RDS", "SwapUsage", "Average", 1)]),
+        ("storage", "Free storage", "bytes", [("Free storage", "AWS/RDS", "FreeStorageSpace", "Average", 1)]),
+        ("network", "Network", "bytes/s", [("In", "AWS/RDS", "NetworkReceiveThroughput", "Average", 1),
+                                           ("Out", "AWS/RDS", "NetworkTransmitThroughput", "Average", 1)]),
+        ("queue", "Disk queue depth", "count", [("Queue", "AWS/RDS", "DiskQueueDepth", "Average", 1)]),
+        ("lag", "Replica lag", "s", [("Lag", "AWS/RDS", "ReplicaLag", "Average", 1)]),
+    ],
+    "ec2": [
+        ("cpu", "CPU", "%", [("CPU", "AWS/EC2", "CPUUtilization", "Average", 1)]),
+        ("network", "Network", "bytes/s", [("In", "AWS/EC2", "NetworkIn", "Sum", -1), ("Out", "AWS/EC2", "NetworkOut", "Sum", -1)]),
+        ("disk_ops", "Disk read / write operations", "ops/s", [("Read", "AWS/EC2", "EBSReadOps", "Sum", -1),
+                                                               ("Write", "AWS/EC2", "EBSWriteOps", "Sum", -1)]),
+        ("disk_bytes", "Disk throughput", "bytes/s", [("Read", "AWS/EC2", "EBSReadBytes", "Sum", -1),
+                                                      ("Write", "AWS/EC2", "EBSWriteBytes", "Sum", -1)]),
+        ("status", "Failed status checks", "count", [("Failed", "AWS/EC2", "StatusCheckFailed", "Maximum", 1)]),
+        ("credits", "CPU credit balance", "count", [("Credits", "AWS/EC2", "CPUCreditBalance", "Average", 1)]),
+    ],
+    "s3": [
+        ("size", "Bucket size", "bytes", [("Size", "AWS/S3", "BucketSizeBytes", "Average", 1)]),
+        ("objects", "Objects", "count", [("Objects", "AWS/S3", "NumberOfObjects", "Average", 1)]),
+    ],
+}
+_CACHE: dict = {}
+CACHE_SECS = 60
+
+
+def _dims(kind: str, resource_id: str, metric: str) -> list[dict]:
+    if kind == "rds":
+        return [{"Name": "DBInstanceIdentifier", "Value": resource_id}]
+    if kind == "ec2":
+        return [{"Name": "InstanceId", "Value": resource_id}]
+    storage = "AllStorageTypes" if metric == "NumberOfObjects" else "StandardStorage"
+    return [{"Name": "BucketName", "Value": resource_id}, {"Name": "StorageType", "Value": storage}]
+
+
+def period_for(kind: str, hours: int) -> int:
+    if kind == "s3":
+        return 86400                                   # S3 storage metrics are daily
+    p = 60 if hours <= 3 else 300 if hours <= 24 else 1800 if hours <= 24 * 7 else 3600 * 3
+    return max(p, 300) if kind == "ec2" else p        # EC2 basic monitoring: 5 minutes
+
+
+def metric_history(cfg: dict, kind: str, region: str, resource_id: str, hours: int, now: datetime | None = None,
+                   sess=None) -> dict:
+    """CloudWatch history for one resource, shaped as charts of [epoch ms, value] series. Cached for a minute."""
+    key = (cfg.get("access_key_id"), kind, region, resource_id, hours)
+    hit = _CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < CACHE_SECS:
+        return hit[1]
+    charts = CHARTS.get(kind, [])
+    now = now or utcnow()
+    hours = max(hours, 24 * 14) if kind == "s3" else hours
+    period = period_for(kind, hours)
+    sess = sess or session(cfg)
+    cw = client(sess, "cloudwatch", "us-east-1" if kind == "s3" and region in ("", "*") else region)
+    queries, ids = [], {}
+    for ci, (_, _, _, series) in enumerate(charts):
+        for si, (_, ns, metric, stat, _) in enumerate(series):
+            qid = f"m{ci}_{si}"
+            ids[qid] = (ci, si)
+            queries.append({"Id": qid, "ReturnData": True, "MetricStat": {
+                "Metric": {"Namespace": ns, "MetricName": metric, "Dimensions": _dims(kind, resource_id, metric)},
+                "Period": period, "Stat": stat}})
+    values: dict = {}
+    token = None
+    while queries:
+        kw = {"MetricDataQueries": queries, "StartTime": now - timedelta(hours=hours), "EndTime": now, "ScanBy": "TimestampAscending"}
+        if token:
+            kw["NextToken"] = token
+        r = cw.get_metric_data(**kw)
+        for res in r.get("MetricDataResults", []):
+            values.setdefault(res["Id"], []).extend(zip(res.get("Timestamps", []), res.get("Values", [])))
+        token = r.get("NextToken")
+        if not token:
+            break
+    out = []
+    for ci, (ckey, title, unit, series) in enumerate(charts):
+        ss = []
+        for si, (name, _, _, _, scale) in enumerate(series):
+            pts = sorted(values.get(f"m{ci}_{si}", []), key=lambda p: p[0])
+            factor = (1 / period) if scale == -1 else scale      # -1: a per-period Sum shown per second
+            ss.append({"name": name, "data": [[int(ts.timestamp() * 1000), round(v * factor, 4)] for ts, v in pts]})
+        if any(s["data"] for s in ss):
+            out.append({"key": ckey, "title": title, "unit": unit, "series": ss})
+    result = {"kind": kind, "period_secs": period, "hours": hours, "charts": out}
+    _CACHE[key] = (time.monotonic(), result)
+    if len(_CACHE) > 500:
+        for k in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:250]:
+            _CACHE.pop(k, None)
+    return result

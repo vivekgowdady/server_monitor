@@ -1,8 +1,9 @@
 """
-Database health (DB Monitor → Database health): PostgreSQL and MySQL internals.
+Database health (DB Monitor → Database health): PostgreSQL, MySQL, MariaDB, MongoDB and Redis.
 
   GET    /api/db-health                    every target with its latest summary
-  GET    /api/db-health/{id}?hours=6       full latest snapshot + trend samples
+  GET    /api/db-health/{id}?hours=6       full latest snapshot + trend samples (with per-engine graph metrics),
+                                           and the AWS RDS instance it is, if its host is an RDS endpoint
   POST   /api/db-health                    (admin) add a target
   PUT    /api/db-health/{id}               (admin) change it (blank password = keep)
   DELETE /api/db-health/{id}               (admin)
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -23,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.core.access import require_page
 from app.core.db import get_db
+from app.models.cloud import CloudResource
 from app.models.dbhealth import DbSample, DbTarget
 from app.models.user import User
 from app.services import dbhealth as svc
@@ -49,9 +51,11 @@ def _summary(t: DbTarget, admin: bool) -> dict:
            "role": (s.get("replication") or {}).get("role"), "replication_lag": (s.get("replication") or {}).get("lag_secs"),
            "blocked": len(s.get("blocked") or []), "long_running": len(s.get("long_running") or []),
            "longest_secs": max((x.get("seconds") or 0 for x in s.get("long_running") or []), default=0),
-           "size_bytes": s.get("size_bytes")}
+           "size_bytes": s.get("size_bytes"), "server_table": t.server_table,
+           **{k: (s.get("metrics") or {}).get(k) for k in ("cpu", "reads", "writes", "mem_bytes", "avg_ms")}}
     if admin:
-        out.update(host=t.host, port=t.port, dbname=t.dbname, username=t.username, ssl=t.ssl, collect_queries=t.collect_queries)
+        out.update(host=t.host, port=t.port, dbname=t.dbname, username=t.username, ssl=t.ssl, collect_queries=t.collect_queries,
+                   options=t.options or {})
     return out
 
 
@@ -71,17 +75,28 @@ def target_detail(tid: int, hours: int = Query(6, ge=1, le=24 * 31), db: Session
     step = max(1, len(samples) // 600)                       # at most ~600 points
     cols = ("up", "connections", "max_connections", "active", "blocked", "long_running", "tps", "cache_hit",
             "replication_lag", "size_bytes", "deadlocks", "slow_queries")
-    return {**_summary(t, user.is_admin), "snapshot": t.snapshot or {},
-            "samples": [{"ts": _iso(s.ts), **{c: getattr(s, c) for c in cols}} for s in samples[::step]]}
+    return {**_summary(t, user.is_admin), "snapshot": t.snapshot or {}, "cloud": _rds_for(db, t.host),
+            "samples": [{"ts": _iso(s.ts), **{c: getattr(s, c) for c in cols}, "m": s.metrics or {}} for s in samples[::step]]}
+
+
+def _rds_for(db: Session, host: str) -> dict | None:
+    """The RDS instance whose endpoint is this host (found by Cloud resources), for its CloudWatch graphs."""
+    h = (host or "").lower().rstrip(".")
+    if not h.endswith(".rds.amazonaws.com"):
+        return None
+    for r in db.scalars(select(CloudResource).where(CloudResource.kind == "rds")):
+        if ((r.details or {}).get("endpoint") or "").lower() == h:
+            return {"id": r.id, "name": r.name, "region": r.region, "type": r.type}
+    return None
 
 
 class TargetIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    engine: Literal["postgresql", "mysql"]
+    engine: Literal["postgresql", "mysql", "mariadb", "mongodb", "redis"]
     host: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z0-9.\-:\[\]_]+$")
     port: int = Field(ge=1, le=65535)
     dbname: str = Field(default="", max_length=120)
-    username: str = Field(min_length=1, max_length=120)
+    username: str = Field(default="", max_length=120)          # Redis / MongoDB can run without one
     password: str = Field(default="", max_length=500)          # blank on update = keep
     ssl: Literal["disable", "prefer", "require", "verify-full"] = "prefer"
     interval_secs: int = Field(default=60, ge=15, le=3600)
@@ -89,11 +104,33 @@ class TargetIn(BaseModel):
     alerts_enabled: bool = True
     collect_queries: bool = False
     group_name: str = Field(default="", max_length=120)
+    server_table: str | None = Field(default=None, max_length=120)   # the server it runs on (host CPU / RAM graphs)
+    auth_source: str = Field(default="", max_length=120, pattern=r"^[A-Za-z0-9_\-]*$")   # MongoDB
+    srv: bool = False                                                 # MongoDB mongodb+srv:// (Atlas)
+    redis_db: int = Field(default=0, ge=0, le=255)                    # Redis
 
     @field_validator("name", "host", "dbname", "username", "group_name")
     @classmethod
     def _strip(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("server_table")
+    @classmethod
+    def _blank_none(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
+
+    @model_validator(mode="after")
+    def _need_user(self):
+        if self.engine in ("postgresql", "mysql", "mariadb") and not self.username:
+            raise ValueError("Enter the read-only user.")
+        return self
+
+    def options(self) -> dict:
+        if self.engine == "mongodb":
+            return {"auth_source": self.auth_source or "admin", "srv": self.srv}
+        if self.engine == "redis":
+            return {"db": self.redis_db}
+        return {}
 
 
 def _encrypt(password: str) -> str:
@@ -105,15 +142,16 @@ def _encrypt(password: str) -> str:
 
 def _apply(t: DbTarget, body: TargetIn) -> None:
     for k in ("name", "engine", "host", "port", "dbname", "username", "ssl", "interval_secs", "enabled", "alerts_enabled",
-              "collect_queries", "group_name"):
+              "collect_queries", "group_name", "server_table"):
         setattr(t, k, getattr(body, k))
+    t.options = body.options()
     if body.password:
         t.secret = _encrypt(body.password)
 
 
 @router.post("", status_code=201)
 def create_target(body: TargetIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    if not body.password:
+    if not body.password and body.engine not in ("redis", "mongodb"):
         raise HTTPException(422, "Enter the password of the read-only account.")
     t = DbTarget(created_at=datetime.now(timezone.utc), status="unknown", snapshot={})
     _apply(t, body)
@@ -166,7 +204,7 @@ def test_target(body: TestIn, db: Session = Depends(get_db), _: User = Depends(r
     try:
         conn = svc.connect(t, pw)
         try:
-            snap = (svc.collect_pg if t.engine == "postgresql" else svc.collect_mysql)(conn, False)
+            snap = svc.collect(t, conn, False)
         finally:
             conn.close()
     except Exception as e:
@@ -181,6 +219,7 @@ def test_target(body: TestIn, db: Session = Depends(get_db), _: User = Depends(r
 def _apply_plain(t: DbTarget, body: TargetIn) -> None:
     for k in ("engine", "host", "port", "dbname", "username", "ssl"):
         setattr(t, k, getattr(body, k))
+    t.options = body.options()
 
 
 @router.post("/{tid}/check")

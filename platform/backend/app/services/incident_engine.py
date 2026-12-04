@@ -654,6 +654,9 @@ def _collect_security(cur, rules, open_keys):
                                    "Install the security updates (Security page lists them).", active=n > 0)
 
 
+ENGINE_LABEL = {"postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongodb": "MongoDB", "redis": "Redis"}
+
+
 def _collect_databases(cur, rules, open_keys):
     """Database health targets: unreachable, connections near the limit, replication lag, blocked sessions, long queries."""
     names = ("db_down", "db_connections", "db_replication_lag", "db_blocked", "db_long_query")
@@ -666,7 +669,7 @@ def _collect_databases(cur, rules, open_keys):
         if not t["enabled"]:
             continue                                   # paused: open incidents close as "no longer monitored"
         base = dict(source="database", muted=not t["alerts_enabled"])
-        label = f"{t['name']} ({'PostgreSQL' if t['engine'] == 'postgresql' else 'MySQL'})"
+        label = f"{t['name']} ({ENGINE_LABEL.get(t['engine'], t['engine'])})"
         last = _aware(t["last_check_at"])
         stale = last is None or now - last > timedelta(seconds=3 * (t["interval_secs"] or 60) + 120)
         down = t["status"] == "down"

@@ -11,7 +11,9 @@ pyotp>=2.9.0
 qrcode>=7.4.2
 Pillow>=10.0.0
 cryptography>=42.0.0
+boto3>=1.35,<2
 
 # tests
 pytest>=8.0
 httpx>=0.27.0
+moto[ec2,rds,s3,cloudwatch]>=5.0,<6

@@ -48,7 +48,7 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "CCTV / DVR", path: "/dvr", milestone: "live", icon: "dot", visible: (u) => u.permissions.dvr, hint: "NVR connectivity per hospital" },
       { label: "Virtual machines", path: "/vms", milestone: "Later", icon: "dot" },
-      { label: "Cloud resources", path: "/cloud", milestone: "Later", icon: "dot", hint: "AWS EC2, RDS, S3" },
+      { label: "Cloud resources", path: "/cloud", milestone: "live", icon: "dot", visible: servers, hint: "AWS EC2, RDS, S3" },
       { label: "Agents", path: "/agents", milestone: "live", icon: "dot", visible: admin, hint: "Install on Linux or Windows" },
       { label: "Hardware inventory", path: "/inventory", milestone: "Later", icon: "dot" },
     ],

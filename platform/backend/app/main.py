@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api import (
-    agents, alerts, auth, checks, dbmon, dvr, home, incidents, logs, overview, profile, reports, review, routing, servers,
+    agents, alerts, auth, checks, cloud, dbmon, dvr, home, incidents, logs, overview, profile, reports, review, routing, servers,
     settings, terminal, users,
 )
 from app.core.config import get_settings
@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
-    check_runner = None
+    check_runner = cloud_runner = None
     if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
         from app.core.db import get_engine, session_factory
         from app.services.checks import CheckRunner
@@ -48,11 +48,22 @@ async def lifespan(app: FastAPI):
             checks_log.addHandler(h)
         check_runner = CheckRunner(get_engine(), session_factory)
         check_runner.start()
+        from app.services.cloud import CloudRunner
+        cloud_log = logging.getLogger("cloud")
+        cloud_log.setLevel(logging.INFO)
+        if not cloud_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [cloud] %(message)s"))
+            cloud_log.addHandler(h)
+        cloud_runner = CloudRunner(get_engine(), session_factory)
+        cloud_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
     if check_runner:
         check_runner.stop_event.set()
+    if cloud_runner:
+        cloud_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:
@@ -104,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(routing.router, prefix="/api")
     app.include_router(terminal.router, prefix="/api")
     app.include_router(review.router, prefix="/api")
+    app.include_router(cloud.router, prefix="/api")
     return app
 
 

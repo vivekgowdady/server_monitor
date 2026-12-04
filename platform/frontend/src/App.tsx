@@ -28,6 +28,7 @@ const Logs = lazy(() => import("./pages/Logs"));
 const Apps = lazy(() => import("./pages/Apps"));
 const Terminal = lazy(() => import("./pages/Terminal"));
 const Review = lazy(() => import("./pages/Review"));
+const Cloud = lazy(() => import("./pages/Cloud"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -63,6 +64,7 @@ export default function App() {
         <Route path="/logs" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Logs /></Suspense></Gate>} />
         {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
           <Route key={k} path={`/apps/${k}`} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
+        <Route path="/cloud" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />
         <Route path="/terminal" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Terminal /></Suspense></Gate>} />
         <Route path="/review" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Review /></Suspense></Gate>} />
         <Route path="/databases" element={<Gate allow={!!user?.permissions.dbmon}><DbMonitor /></Gate>} />

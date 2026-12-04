@@ -35,7 +35,7 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 Severity = Literal["critical", "high", "medium", "low", "info"]
 THRESHOLD_RULES = {"server_cpu": (1, 100), "server_ram": (1, 100), "server_disk": (1, 100), "server_temp": (30, 120),
-                   "cert_expiring": (1, 365), "disk_forecast": (1, 365), "log_errors": (1, 100000)}
+                   "cert_expiring": (1, 365), "disk_forecast": (1, 365), "log_errors": (1, 100000), "cloud_cpu": (1, 100)}
 RULE_UNITS = {"server_temp": "°C", "cert_expiring": "days", "disk_forecast": "days", "log_errors": "errors / 5 min"}
 
 

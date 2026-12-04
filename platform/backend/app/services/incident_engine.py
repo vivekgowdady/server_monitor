@@ -302,7 +302,7 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     conds: dict[str, Condition] = {}
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
-                       ("check", _collect_checks), ("logs", _collect_logs)):
+                       ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -548,6 +548,44 @@ def _collect_logs(cur, rules, open_keys):
                         title=f"Error burst in logs on {name}", value=float(n),
                         detail=f"{n} error log entries in the last {LOG_WINDOW_MINUTES} minutes (limit {limit:g}).{sample}",
                         active=active)
+
+
+_CLOUD_LABEL = {"ec2": "EC2 instance", "rds": "RDS database", "s3": "S3 bucket"}
+
+
+def _collect_cloud(cur, rules, open_keys):
+    """Cloud resources: unhealthy (failed status checks, broken RDS state) and high CPU."""
+    want_health, want_cpu = "cloud_unhealthy" in rules, "cloud_cpu" in rules
+    if not (want_health or want_cpu):
+        return
+    cur.execute("SELECT id, name, enabled, alerts_enabled, sync_secs, last_sync_at FROM cloud_accounts")
+    accounts = {r["id"]: r for r in cur.fetchall()}
+    cur.execute("""SELECT id, account_id, kind, region, resource_id, name, state, health, health_detail, cpu_percent
+                   FROM cloud_resources""")
+    now = utcnow()
+    for r in cur.fetchall():
+        a = accounts.get(r["account_id"])
+        if a is None:
+            continue
+        label = f"{_CLOUD_LABEL.get(r['kind'], r['kind'])} {r['name']}"
+        where = f"{a['name']} · {r['region']}"
+        base = dict(source="cloud", muted=not a["alerts_enabled"])
+        last = _aware(a["last_sync_at"])
+        stale = not a["enabled"] or last is None or now - last > timedelta(seconds=3 * (a["sync_secs"] or 300) + 120)
+        if want_health:
+            key = f"cloud:{r['id']}:health"
+            yield Condition(key=key, rule="cloud_unhealthy", title=f"Cloud resource unhealthy: {label}",
+                            detail=f"{label} ({where}): {r['health_detail'] or r['state']}",
+                            active=None if stale else r["health"] == "impaired", **base)
+        if want_cpu and r["kind"] in ("ec2", "rds"):
+            key = f"cloud:{r['id']}:cpu"
+            v = num(r["cpu_percent"])
+            rule = rules["cloud_cpu"]
+            if v is None and key not in open_keys:
+                continue
+            yield Condition(key=key, rule="cloud_cpu", title=f"High CPU on {label}", value=v,
+                            detail=f"{label} ({where}) CPU {v}% (limit {rule.threshold:g}%).",
+                            active=None if stale or v is None else _metric(rule, key, open_keys, v), **base)
 
 
 # ═══════════════════════ runner ═══════════════════════

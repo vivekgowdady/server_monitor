@@ -64,6 +64,8 @@ def visible(db: Session, user: User):
         tables = [r[0] for r in db.execute(text("SELECT table_name FROM user_server_access WHERE user_id = :u"), {"u": user.id})]
         if tables:
             parts.append(and_(Incident.source == "server", Incident.server_table.in_(tables)))
+        # Endpoint checks and cloud resources: their pages are open to everyone with server access.
+        parts.append(Incident.source.in_(("check", "cloud")))
     if user.can_view_dvr:
         hids = [r[0] for r in db.execute(text("SELECT hospital_id FROM user_hospital_access WHERE user_id = :u"), {"u": user.id})]
         if hids:
@@ -120,7 +122,7 @@ def list_incidents(
         query = query.where(Incident.status == status)
     if severity in SEVERITIES:
         query = query.where(Incident.severity == severity)
-    if source in ("server", "dvr", "dbmon"):
+    if source in ("server", "dvr", "dbmon", "check", "cloud"):
         query = query.where(Incident.source == source)
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
@@ -150,7 +152,7 @@ def summary(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "open": sum(1 for i in active if i.status == "open"),
         "acknowledged": sum(1 for i in active if i.status == "acknowledged"),
         "by_severity": {s: sum(1 for i in active if i.severity == s) for s in SEVERITIES},
-        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon")},
+        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon", "check", "cloud")},
         "unassigned": sum(1 for i in active if i.assigned_to is None),
         "resolved_24h": sum(1 for i in recent if i.resolved_at and
                             (i.resolved_at if i.resolved_at.tzinfo else i.resolved_at.replace(tzinfo=timezone.utc)) >= day_ago),

@@ -55,11 +55,13 @@ def options(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     try:
         cur.execute("SELECT table_name, system_name, location, status, organization, department FROM machine_registry "
                     "ORDER BY system_name, location")
+        rows = cur.fetchall()                  # read before RELEASE, which replaces the result set
         cur.execute("RELEASE SAVEPOINT ro")
     except Exception:                      # before migration 0013
         cur.execute("ROLLBACK TO SAVEPOINT ro")
         cur.execute("SELECT table_name, system_name, location, status FROM machine_registry ORDER BY system_name, location")
-    servers = [dict(x) for x in cur.fetchall() if allowed is None or x["table_name"] in allowed]
+        rows = cur.fetchall()
+    servers = [dict(x) for x in rows if allowed is None or x["table_name"] in allowed]
     cur.execute("SELECT table_name, last_seen FROM machine_registry")
     seen = {r["table_name"]: r["last_seen"] for r in cur.fetchall()}
     for s in servers:

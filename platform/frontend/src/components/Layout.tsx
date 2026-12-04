@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -171,6 +171,15 @@ function AccountMenu() {
 const OTHER_TITLES: Record<string, string> = { "/profile": "My profile", "/appearance": "Appearance", "/agents": "Agents" };
 
 /** Keeps --appbar-h in step with the header (its height changes with density and layout), for the side bar. */
+/** Marks <html data-app> while the signed-in app is on screen, so the Appearance zoom applies here and not on sign-in. */
+function useAppZoom() {
+  useLayoutEffect(() => {
+    const r = document.documentElement;
+    r.setAttribute("data-app", "");
+    return () => r.removeAttribute("data-app");
+  }, []);
+}
+
 function useAppbarHeight(ref: React.RefObject<HTMLElement>) {
   useEffect(() => {
     const el = ref.current;
@@ -187,6 +196,7 @@ export default function Layout() {
   const [drawer, setDrawer] = useState(false);
   const header = useRef<HTMLElement>(null);
   useAppbarHeight(header);
+  useAppZoom();
   useEffect(() => setDrawer(false), [location.pathname]);
   const urgent = useUrgentIncidents();
   if (!user) return null;

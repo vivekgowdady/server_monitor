@@ -35,7 +35,7 @@ function ScheduleModal({ init, sections, servers, onClose, onSaved }: { init: Fo
   const shown = servers.filter((s) => `${s.system_name} ${s.location}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="modal-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <form className="modal" onSubmit={submit} style={{ width: 640, maxWidth: "calc(100vw - 32px)", maxHeight: "calc(100vh - 48px)", overflowY: "auto" }}>
+      <form className="modal" onSubmit={submit} style={{ width: 640, maxWidth: "calc(100 * var(--vw) - 32px)", maxHeight: "calc(100 * var(--vh) - 48px)", overflowY: "auto" }}>
         <div className="modal-title">{f.id ? `Edit ${init.name}` : "New scheduled report"}</div>
         <div className="form-group"><label htmlFor="r-name">Name</label><input id="r-name" required maxLength={120} value={f.name} placeholder="Weekly infrastructure summary" onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
         <div className="grid-2">

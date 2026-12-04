@@ -13,7 +13,7 @@ export default function Privacy() {
     api<{ app_name: string }>("/auth/options").then((o) => setApp(o.app_name)).catch(() => undefined);
   }, []);
   return (
-    <div style={{ minHeight: "100vh", background: "var(--bg)", padding: "32px 16px" }}>
+    <div style={{ minHeight: "calc(100 * var(--vh))", background: "var(--bg)", padding: "32px 16px" }}>
       <div style={{ maxWidth: 860, margin: "0 auto" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18, gap: 12, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>

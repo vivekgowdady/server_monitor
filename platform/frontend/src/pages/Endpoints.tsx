@@ -49,7 +49,7 @@ const ms = (v: number | null | undefined) => (v == null ? "—" : v >= 1000 ? `$
 function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
   return (
     <div className="modal-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={width ? { width, maxWidth: "calc(100vw - 32px)" } : undefined}>
+      <div className="modal" style={width ? { width, maxWidth: "calc(100 * var(--vw) - 32px)" } : undefined}>
         <div className="modal-title">{title}</div>
         {children}
       </div>

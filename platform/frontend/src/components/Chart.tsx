@@ -3,6 +3,7 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
+import { fixZoomedPointer } from "../lib/zoomPointer";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer, SVGRenderer]);
 
@@ -68,7 +69,8 @@ export default function Chart({ series, height = 240, unit = "", max, thresholds
     chart.current = echarts.init(ref.current, undefined, { renderer: svg ? "svg" : "canvas" });
     const ro = new ResizeObserver(() => chart.current?.resize());
     ro.observe(ref.current);
-    return () => { ro.disconnect(); chart.current?.dispose(); chart.current = null; };
+    const unfix = fixZoomedPointer(ref.current);
+    return () => { unfix(); ro.disconnect(); chart.current?.dispose(); chart.current = null; };
   }, [svg]);
 
   useEffect(() => {

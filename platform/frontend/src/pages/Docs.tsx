@@ -146,7 +146,7 @@ export default function Docs() {
       <div className="page-header"><div><h1>Documentation</h1><p>What each part of InfraPulse does and how to use it</p></div>
         <Link to="/privacy" className="btn btn-ghost">Privacy policy</Link></div>
       <div style={{ display: "grid", gridTemplateColumns: "minmax(min(200px, 100%),240px) 1fr", gap: 18, alignItems: "start" }} className="docs-grid">
-        <nav className="panel" style={{ position: "sticky", top: 90, padding: "12px 10px", maxHeight: "calc(100vh - 110px)", overflowY: "auto" }}>
+        <nav className="panel" style={{ position: "sticky", top: 90, padding: "12px 10px", maxHeight: "calc(100 * var(--vh) - 110px)", overflowY: "auto" }}>
           {SECTIONS.map((s) => <a key={s.id} href={`#${s.id}`} className="docs-toc">{s.title}</a>)}
           <a href="#roles" className="docs-toc">Roles</a>
           <a href="#coverage" className="docs-toc">What's built</a>
@@ -177,7 +177,7 @@ export default function Docs() {
         </div>
       </div>
       {zoom && <div className="modal-backdrop open" onClick={() => setZoom(null)} style={{ cursor: "zoom-out" }}>
-        <img src={`/docs/${zoom}`} alt="" style={{ maxWidth: "95vw", maxHeight: "92vh", borderRadius: 12 }} /></div>}
+        <img src={`/docs/${zoom}`} alt="" style={{ maxWidth: "calc(95 * var(--vw))", maxHeight: "calc(92 * var(--vh))", borderRadius: 12 }} /></div>}
     </>
   );
 }

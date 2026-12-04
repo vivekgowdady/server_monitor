@@ -23,6 +23,9 @@
         r.setAttribute("data-width", a.width || "full");
         r.setAttribute("data-motion", a.motion || "full");
         r.setAttribute("data-corners", a.corners || "rounded");
+        r.setAttribute("data-scale", a.scale || "80");
+        // Zoom is for the signed-in app only; the sign-in and privacy pages stay at 100%.
+        if (!/^\/(login|privacy)(\/|$)/.test(location.pathname)) r.setAttribute("data-app", "");
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />

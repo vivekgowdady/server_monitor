@@ -49,7 +49,7 @@ function DeviceModal({ init, ifaces, onClose, onSaved }: { init: Form; ifaces: I
   const watch = (i: number) => setF({ ...f, watch_ifaces: f.watch_ifaces.includes(i) ? f.watch_ifaces.filter((x) => x !== i) : [...f.watch_ifaces, i] });
   return (
     <div className="modal-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <form className="modal" onSubmit={submit} style={{ width: 640, maxWidth: "calc(100vw - 32px)", maxHeight: "calc(100vh - 48px)", overflowY: "auto" }}>
+      <form className="modal" onSubmit={submit} style={{ width: 640, maxWidth: "calc(100 * var(--vw) - 32px)", maxHeight: "calc(100 * var(--vh) - 48px)", overflowY: "auto" }}>
         <div className="modal-title">{f.id ? `Edit ${init.name}` : "Add SNMP device"}</div>
         <div className="grid-2">
           <div className="form-group"><label htmlFor="s-name">Name</label><input id="s-name" required maxLength={120} value={f.name} placeholder="Core switch" onChange={(e) => setF({ ...f, name: e.target.value })} /></div>

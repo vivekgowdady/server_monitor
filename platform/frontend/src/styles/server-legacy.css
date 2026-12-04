@@ -289,8 +289,8 @@
 .sdl .an-part-bar>div>i{display:block;height:100%;border-radius:99px;}
 .sdl .an-part-bar b{font-size:12px;min-width:44px;text-align:right;}
 .sdl .an-card.an-full{position:fixed;inset:12px;z-index:1000;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.45);}
-.sdl .an-card.an-full .an-chart{height:min(52vh,520px);}
-.sdl .an-card.an-full .an-cores-bars{height:min(40vh,420px);}
+.sdl .an-card.an-full .an-chart{height:min(calc(52 * var(--vh)),520px);}
+.sdl .an-card.an-full .an-cores-bars{height:min(calc(40 * var(--vh)),420px);}
 .sdl .an-noscroll{overflow:hidden;}
 .sdl .an-backdrop{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.5);}
 .sdl .an-backdrop[hidden]{display:none;}

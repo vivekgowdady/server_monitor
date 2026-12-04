@@ -4,7 +4,7 @@ import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
-type Account = { id: number; name: string; provider: string; aws_account_id: string | null; regions: string[]; enabled: boolean;
+type Account = { id: number; name: string; provider: string; aws_account_id: string | null; regions: string[]; services: Svc[]; enabled: boolean;
   alerts_enabled: boolean; sync_secs: number; last_sync_at: string | null; last_sync_ms: number | null; last_error: string;
   resources: number; access_key_id?: string; config_error?: string };
 type Resource = { id: number; account_id: number; account: string; kind: "ec2" | "rds" | "s3"; region: string; resource_id: string;
@@ -12,10 +12,18 @@ type Resource = { id: number; account_id: number; account: string; kind: "ec2" |
   cpu_percent: number | null; details: Record<string, string | number | boolean | null>; first_seen: string | null; last_seen: string | null };
 type Summary = { ec2_total: number; ec2_running: number; rds_total: number; rds_available: number; s3_total: number; s3_size_gb: number;
   impaired: number; stopped: number };
+type Svc = "ec2" | "rds" | "s3";
 type Out = { accounts: Account[]; resources: Resource[]; summary: Summary; can_manage: boolean; regions: string[]; intervals: number[];
-  iam_policy: object };
+  iam_policy: object; service_actions: Record<Svc, string[]> };
 
 const KIND: Record<Resource["kind"], string> = { ec2: "EC2", rds: "RDS", s3: "S3" };
+const SVC_LABEL: Record<Svc, string> = { ec2: "EC2 instances", rds: "RDS databases", s3: "S3 buckets" };
+
+/** Least-privilege policy for the chosen services. */
+function policyFor(services: Svc[], actions: Record<Svc, string[]>) {
+  return { Version: "2012-10-17", Statement: [{ Sid: "InfraPulseReadOnly", Effect: "Allow", Resource: "*",
+    Action: ["sts:GetCallerIdentity", ...services.flatMap((s) => actions[s]), "cloudwatch:GetMetricData"] }] };
+}
 const HEALTH_BADGE: Record<Resource["health"], string> = { ok: "badge-online", impaired: "badge-offline", stopped: "badge-warning", unknown: "badge-info" };
 const every = (s: number) => (s < 3600 ? `${s / 60} minutes` : "1 hour");
 const gb = (v: unknown) => (typeof v !== "number" ? "—" : v >= 1024 ? `${(v / 1024).toFixed(2)} TB` : v >= 1 ? `${v.toFixed(1)} GB` : `${(v * 1024).toFixed(0)} MB`);
@@ -33,7 +41,7 @@ function Modal({ title, onClose, children, width = 640 }: { title: string; onClo
 
 function AccountForm({ initial, d, onClose, onSaved }: { initial: Account | null; d: Out; onClose: () => void; onSaved: (m: string) => void }) {
   const [f, setF] = useState({ name: initial?.name ?? "", access_key_id: initial?.access_key_id ?? "", secret_access_key: "",
-    regions: initial?.regions ?? ["ap-south-1"], sync_secs: initial?.sync_secs ?? 300, enabled: initial?.enabled ?? true,
+    regions: initial?.regions ?? ["ap-south-1"], services: initial?.services ?? (["ec2", "rds", "s3"] as Svc[]), sync_secs: initial?.sync_secs ?? 300, enabled: initial?.enabled ?? true,
     alerts_enabled: initial?.alerts_enabled ?? true });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,7 +68,7 @@ function AccountForm({ initial, d, onClose, onSaved }: { initial: Account | null
       <form onSubmit={submit}>
         <p className="field-hint" style={{ marginTop: 0 }}>Create an IAM user with the read-only policy below and an access key for it.
           InfraPulse only reads: it never starts, stops or changes anything. <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPolicy(!policy)}>{policy ? "Hide" : "Show"} IAM policy</button></p>
-        {policy && <pre className="mono" style={{ fontSize: 11, background: "var(--bg3)", padding: 10, borderRadius: 10, overflowX: "auto", maxHeight: 220 }}>{JSON.stringify(d.iam_policy, null, 2)}</pre>}
+        {policy && <pre className="mono" style={{ fontSize: 11, background: "var(--bg3)", padding: 10, borderRadius: 10, overflowX: "auto", maxHeight: 220 }}>{JSON.stringify(policyFor(f.services, d.service_actions), null, 2)}</pre>}
         <div className="grid-2">
           <div className="form-group"><label htmlFor="c-name">Name</label>
             <input id="c-name" type="text" required maxLength={120} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Production AWS" /></div>
@@ -73,12 +81,19 @@ function AccountForm({ initial, d, onClose, onSaved }: { initial: Account | null
             <input id="c-sk" type="password" autoComplete="new-password" required={!initial} value={f.secret_access_key}
                    onChange={(e) => set("secret_access_key", e.target.value)} placeholder={initial ? "•••••••• (unchanged)" : ""} /></div>
         </div>
-        <div className="form-group"><label>Regions to scan (S3 buckets are found in every region)</label>
+        <div className="form-group"><label>What to read</label>
+          <div className="recipient-picker">
+            {(["ec2", "rds", "s3"] as Svc[]).map((s) => (
+              <label key={s} className="recipient-chip"><input type="checkbox" checked={f.services.includes(s)}
+                onChange={() => set("services", f.services.includes(s) ? f.services.filter((x) => x !== s) : [...f.services, s])} />{SVC_LABEL[s]}</label>))}
+          </div>
+          <div className="field-hint">Untick what this key has no permission for; unticked services are never called. The IAM policy above follows your choice.</div></div>
+        {(f.services.includes("ec2") || f.services.includes("rds")) && <div className="form-group"><label>Regions to scan for EC2 / RDS (S3 buckets are found in every region)</label>
           <div className="recipient-picker">
             {d.regions.map((r) => (
               <label key={r} className="recipient-chip"><input type="checkbox" checked={f.regions.includes(r)}
                 onChange={() => set("regions", f.regions.includes(r) ? f.regions.filter((x) => x !== r) : [...f.regions, r])} />{r}</label>))}
-          </div></div>
+          </div></div>}
         <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 8 }}>
           <label style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}><span className="toggle"><input type="checkbox" checked={f.enabled} onChange={(e) => set("enabled", e.target.checked)} /><span className="toggle-slider" /></span>Read this account</label>
           <label style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}><span className="toggle"><input type="checkbox" checked={f.alerts_enabled} onChange={(e) => set("alerts_enabled", e.target.checked)} /><span className="toggle-slider" /></span>Send alerts (incidents)</label>
@@ -89,7 +104,8 @@ function AccountForm({ initial, d, onClose, onSaved }: { initial: Account | null
           <button type="button" className="btn btn-ghost" style={{ marginRight: "auto" }} disabled={busy || !f.access_key_id || !f.secret_access_key} onClick={test}
                   title={!f.secret_access_key ? "Enter the secret to test" : ""}>Test keys</button>
           <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={busy || f.regions.length === 0}>{busy ? "Checking…" : "Save"}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || f.services.length === 0
+            || (f.regions.length === 0 && (f.services.includes("ec2") || f.services.includes("rds")))}>{busy ? "Checking…" : "Save"}</button>
         </div>
       </form>
     </Modal>
@@ -177,11 +193,12 @@ export default function Cloud() {
         <div className="panel" style={{ marginBottom: 14 }}>
           <div className="panel-head"><div><div className="panel-title">Accounts</div><div className="panel-sub">Read on a schedule with read-only keys</div></div></div>
           <div className="table-wrap"><table>
-            <thead><tr><th>Account</th><th className="hide-mobile">Regions</th><th>Resources</th><th>Last read</th><th>Status</th>{d.can_manage && <th />}</tr></thead>
+            <thead><tr><th>Account</th><th className="hide-mobile">Reads</th><th>Resources</th><th>Last read</th><th>Status</th>{d.can_manage && <th />}</tr></thead>
             <tbody>{d.accounts.map((a) => (
               <tr key={a.id}>
                 <td><b>{a.name}</b><div className="text-muted mono" style={{ fontSize: 11 }}>{a.aws_account_id ?? "—"}{a.access_key_id ? ` · ${a.access_key_id}` : ""}</div></td>
-                <td className="hide-mobile" style={{ fontSize: 12 }}>{a.regions.join(", ")}</td>
+                <td className="hide-mobile" style={{ fontSize: 12 }}>{a.services.map((s) => KIND[s]).join(", ")}
+                  {(a.services.includes("ec2") || a.services.includes("rds")) && <div className="text-muted">{a.regions.join(", ")}</div>}</td>
                 <td>{a.resources}</td>
                 <td className="text-muted">{a.last_sync_at ? fmtAgo(a.last_sync_at) : "not yet"}<div style={{ fontSize: 11 }}>every {every(a.sync_secs)}</div></td>
                 <td>{!a.enabled ? <span className="badge badge-info">paused</span> : a.config_error || a.last_error

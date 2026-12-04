@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.api.servers import servers_user
 from app.core.db import get_db
-from app.models.cloud import SYNC_INTERVALS, CloudAccount, CloudResource
+from app.models.cloud import KINDS, SYNC_INTERVALS, CloudAccount, CloudResource
 from app.models.user import User
 from app.services import cloud as svc
 from app.services import notify
@@ -48,7 +48,8 @@ class AccountIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     access_key_id: str = Field(min_length=16, max_length=128)
     secret_access_key: str = Field(default="", max_length=256)
-    regions: list[str] = Field(min_length=1, max_length=30)
+    regions: list[str] = Field(default_factory=list, max_length=30)
+    services: list[str] = Field(default_factory=lambda: list(KINDS), min_length=1)
     sync_secs: int = 300
     enabled: bool = True
     alerts_enabled: bool = True
@@ -77,6 +78,20 @@ class AccountIn(BaseModel):
                 out.append(r)
         return out
 
+    @field_validator("services")
+    @classmethod
+    def _services(cls, v: list[str]) -> list[str]:
+        bad = [s for s in v if s not in KINDS]
+        if bad:
+            raise ValueError(f"Unknown service: {', '.join(bad)}")
+        return [k for k in KINDS if k in v]
+
+    @model_validator(mode="after")
+    def _need_regions(self):
+        if not self.regions and any(s in self.services for s in ("ec2", "rds")):
+            raise ValueError("Pick at least one region for EC2 / RDS (S3 needs none)")
+        return self
+
     @field_validator("sync_secs")
     @classmethod
     def _interval(cls, v: int) -> int:
@@ -87,7 +102,7 @@ class AccountIn(BaseModel):
 
 def _account_out(a: CloudAccount, admin: bool, counts: dict | None = None) -> dict:
     out = {"id": a.id, "name": a.name, "provider": a.provider, "aws_account_id": a.aws_account_id,
-           "regions": [r for r in a.regions.split(",") if r], "enabled": a.enabled, "alerts_enabled": a.alerts_enabled,
+           "regions": [r for r in a.regions.split(",") if r], "services": list(svc.account_services(a)), "enabled": a.enabled, "alerts_enabled": a.alerts_enabled,
            "sync_secs": a.sync_secs, "last_sync_at": _iso(a.last_sync_at), "last_sync_ms": a.last_sync_ms,
            "last_error": a.last_error or "", "resources": (counts or {}).get(a.id, 0)}
     if admin:
@@ -124,7 +139,7 @@ def overview(db: Session = Depends(get_db), user: User = Depends(servers_user)):
                     "impaired": sum(1 for r in res if r["health"] == "impaired"),
                     "stopped": sum(1 for r in res if r["health"] == "stopped")},
         "can_manage": user.is_admin, "regions": list(AWS_REGIONS), "intervals": list(SYNC_INTERVALS),
-        "iam_policy": svc.IAM_POLICY,
+        "iam_policy": svc.IAM_POLICY, "service_actions": svc.SERVICE_ACTIONS,
     }
 
 
@@ -163,7 +178,7 @@ async def create(body: AccountIn, db: Session = Depends(get_db), admin: User = D
         raise HTTPException(422, "Enter the secret access key.")
     cfg = {"access_key_id": body.access_key_id, "secret_access_key": body.secret_access_key}
     account_id = await _check_keys(cfg)
-    a = CloudAccount(name=body.name, provider="aws", config_enc=_encrypt(cfg), regions=",".join(body.regions),
+    a = CloudAccount(name=body.name, provider="aws", config_enc=_encrypt(cfg), regions=",".join(body.regions), services=",".join(body.services),
                      sync_secs=body.sync_secs, enabled=body.enabled, alerts_enabled=body.alerts_enabled,
                      created_at=datetime.now(timezone.utc), aws_account_id=account_id, last_error="")
     try:
@@ -190,6 +205,7 @@ async def update(aid: int, body: AccountIn, db: Session = Depends(get_db), _: Us
         a.aws_account_id = await _check_keys(cfg)
         a.config_enc = _encrypt(cfg)
     a.name, a.regions, a.sync_secs = body.name, ",".join(body.regions), body.sync_secs
+    a.services = ",".join(body.services)
     a.enabled, a.alerts_enabled = body.enabled, body.alerts_enabled
     a.last_sync_at = None                                  # re-read soon with the new settings
     try:

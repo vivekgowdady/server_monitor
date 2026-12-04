@@ -31,6 +31,12 @@ RDS_BAD = {"failed", "storage-full", "restore-error", "inaccessible-encryption-c
            "incompatible-network", "incompatible-option-group", "incompatible-parameters", "incompatible-restore",
            "insufficient-capacity", "storage-config-upgrade"}
 RDS_STOPPED = {"stopped", "stopping"}
+# Permissions each service needs (sts:GetCallerIdentity is always used; CloudWatch for CPU / sizes).
+SERVICE_ACTIONS = {
+    "ec2": ["ec2:DescribeInstances", "ec2:DescribeInstanceStatus", "ec2:DescribeRegions"],
+    "rds": ["rds:DescribeDBInstances"],
+    "s3": ["s3:ListAllMyBuckets", "s3:GetBucketLocation"],
+}
 IAM_POLICY = {
     "Version": "2012-10-17",
     "Statement": [{"Sid": "InfraPulseReadOnly", "Effect": "Allow", "Resource": "*", "Action": [
@@ -236,23 +242,27 @@ def collect_s3(sess) -> list[dict]:
     return out
 
 
-def collect(cfg: dict, regions: list[str]) -> dict:
-    """Everything one account exposes. Returns resources, the scopes read and the errors."""
+def collect(cfg: dict, regions: list[str], services: tuple[str, ...] = ("ec2", "rds", "s3")) -> dict:
+    """Everything one account exposes. Returns resources, the scopes read and the errors.
+    Services that aren't selected are not called at all (no permission needed)."""
     sess = session(cfg)
     account_id = identity(sess)
     resources, scopes, errors = [], set(), []
     for region in regions:
         for kind, fn in (("ec2", collect_ec2), ("rds", collect_rds)):
+            if kind not in services:
+                continue
             try:
                 resources += fn(sess, region)
                 scopes.add((kind, region))
             except Exception as e:
                 errors.append(f"{kind.upper()} {region}: {_err(e)}")
-    try:
-        resources += collect_s3(sess)
-        scopes.add(("s3", "*"))
-    except Exception as e:
-        errors.append(f"S3: {_err(e)}")
+    if "s3" in services:
+        try:
+            resources += collect_s3(sess)
+            scopes.add(("s3", "*"))
+        except Exception as e:
+            errors.append(f"S3: {_err(e)}")
     return {"account_id": account_id, "resources": resources, "scopes": scopes, "errors": errors}
 
 
@@ -288,8 +298,11 @@ def sync(db: Session, acc: CloudAccount, collector=collect) -> CloudAccount:
     try:
         cfg = notify.decrypt_config(acc.config_enc)
         regions = [r.strip() for r in acc.regions.split(",") if r.strip()]
-        result = collector(cfg, regions)
+        services = account_services(acc)
+        result = collector(cfg, regions, services)
         apply(db, acc, result, now)
+        # A service switched off: forget what was listed for it.
+        db.execute(delete(CloudResource).where(CloudResource.account_id == acc.id, CloudResource.kind.notin_(services)))
         acc.aws_account_id = result["account_id"]
         acc.last_error = "; ".join(result["errors"])[:2000]
     except (CloudError, notify.ChannelConfigError) as e:
@@ -300,6 +313,11 @@ def sync(db: Session, acc: CloudAccount, collector=collect) -> CloudAccount:
     acc.last_sync_at = now
     acc.last_sync_ms = round((time.perf_counter() - t0) * 1000, 1)
     return acc
+
+
+def account_services(acc: CloudAccount) -> tuple[str, ...]:
+    chosen = {s.strip() for s in (acc.services or "ec2,rds,s3").split(",")}
+    return tuple(k for k in ("ec2", "rds", "s3") if k in chosen)
 
 
 def due(db: Session, now: datetime) -> list[CloudAccount]:

@@ -93,7 +93,7 @@ def test_sync_only_removes_from_scopes_it_read(db_session):
               "scopes": {("ec2", "ap-south-1"), ("s3", "*")}, "resources": [_res("ec2", "i-1", cpu_percent=50.0)]}
     for result in (first, second):
         with db_session() as s:
-            svc.sync(s, s.get(CloudAccount, aid), collector=lambda cfg, regions, r=result: r)
+            svc.sync(s, s.get(CloudAccount, aid), collector=lambda cfg, regions, services, r=result: r)
             s.commit()
     with db_session() as s:
         left = {(r.kind, r.resource_id): r for r in s.scalars(select(CloudResource))}
@@ -157,10 +157,36 @@ def test_admin_crud_and_sync(client, db_session, aws):
     assert client.get("/api/cloud").json()["resources"] == []
 
 
+def test_services_option(client, db_session, aws):
+    """An S3-only key: EC2 / RDS aren't called, and switching a service off drops its resources."""
+    login(client, "admin", "Admin@123")
+    acc = client.post("/api/cloud/accounts", json={**BODY, "services": ["s3"], "regions": []}, headers=HDR).json()
+    assert acc["services"] == ["s3"]
+    calls = []
+    orig_ec2, orig_rds = svc.collect_ec2, svc.collect_rds
+    svc.collect_ec2 = lambda *a: calls.append("ec2") or orig_ec2(*a)
+    svc.collect_rds = lambda *a: calls.append("rds") or orig_rds(*a)
+    try:
+        assert client.post(f"/api/cloud/accounts/{acc['id']}/sync", headers=HDR).json()["last_error"] == ""
+        assert calls == []
+        assert {r["kind"] for r in client.get("/api/cloud").json()["resources"]} == {"s3"}
+        # All three, then back to EC2 only: RDS and S3 rows disappear.
+        client.put(f"/api/cloud/accounts/{acc['id']}", json={**BODY, "secret_access_key": "", "services": ["ec2", "rds", "s3"]}, headers=HDR)
+        client.post(f"/api/cloud/accounts/{acc['id']}/sync", headers=HDR)
+        assert {r["kind"] for r in client.get("/api/cloud").json()["resources"]} == {"ec2", "rds", "s3"}
+        client.put(f"/api/cloud/accounts/{acc['id']}", json={**BODY, "secret_access_key": "", "services": ["ec2"]}, headers=HDR)
+        client.post(f"/api/cloud/accounts/{acc['id']}/sync", headers=HDR)
+        assert {r["kind"] for r in client.get("/api/cloud").json()["resources"]} == {"ec2"}
+    finally:
+        svc.collect_ec2, svc.collect_rds = orig_ec2, orig_rds
+
+
 @pytest.mark.parametrize("patch, msg", [
     ({"access_key_id": "nope-not-a-key-id"}, "Access key"),
     ({"regions": ["mars-1"]}, "region"),
-    ({"regions": []}, "regions"),
+    ({"regions": []}, "region"),
+    ({"services": []}, "services"),
+    ({"services": ["lambda"]}, "Unknown service"),
     ({"sync_secs": 61}, "Sync interval"),
 ])
 def test_validation(client, patch, msg):

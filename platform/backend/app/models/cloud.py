@@ -27,6 +27,7 @@ class CloudAccount(Base):
     # {"access_key_id", "secret_access_key"}, Fernet-encrypted
     config_enc: Mapped[str] = mapped_column(Text)
     regions: Mapped[str] = mapped_column(String(500), default="")        # comma separated
+    services: Mapped[str] = mapped_column(String(50), default="ec2,rds,s3")   # which of KINDS to read
     sync_secs: Mapped[int] = mapped_column(Integer, default=300)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     alerts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)

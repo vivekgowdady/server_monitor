@@ -5,6 +5,7 @@ import { KeyField } from "../components/Keys";
 import { api } from "../lib/api";
 import SignInSettings from "../components/SignInSettings";
 import SecurityPolicies from "../components/SecurityPolicies";
+import AppearanceSettings from "../components/AppearanceSettings";
 import AgentsPage from "./Agents";
 import { ChannelsTab, MaintenanceTab } from "./Alerts";
 
@@ -19,7 +20,7 @@ type SettingsOut = {
   agent_access_key: string;
 };
 
-const TABS = [["general", "General"], ["signin", "Sign-in"], ["security", "Security"], ["data", "Data retention"], ["email", "Email / SMTP"],
+const TABS = [["general", "General"], ["appearance", "Appearance"], ["signin", "Sign-in"], ["security", "Security"], ["data", "Data retention"], ["email", "Email / SMTP"],
   ["recipients", "Alert recipients"], ["channels", "Notification channels"], ["maintenance", "Maintenance windows"],
   ["agentkey", "Agent keys"], ["agents", "Install agents"]] as const;
 type Tab = (typeof TABS)[number][0];
@@ -307,7 +308,7 @@ export default function Settings() {
   return (
     <>
       <div className="page-header">
-        <div><h1>Settings</h1><p>Sign-in, security policies, email, alert delivery, maintenance, agents and data retention</p></div>
+        <div><h1>Settings</h1><p>Appearance, sign-in, security policies, email, alert delivery, maintenance, agents and data retention</p></div>
         {s && <span className={`status-pill ${on ? "on" : "off"}`}>{on ? "Alerts on" : "All alerts off"}</span>}
       </div>
       <div className="tabs">
@@ -318,7 +319,8 @@ export default function Settings() {
       </div>
       {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
       {error && <div className="flash-messages"><div className="flash danger">{error}</div></div>}
-      {s && (
+      {tab === "appearance" && <AppearanceSettings />}
+      {s && tab !== "appearance" && (
         // key: remount forms after each save so they show the stored values
         <div key={`${tab}-${version}`}>
           {tab === "general" && <GeneralTab s={s} run={run} busy={busy} />}

@@ -5,14 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>InfraPulse</title>
     <script>
-      // Same theme key as the legacy app, set before first paint (no flash).
+      // Appearance (Settings → Appearance), applied before first paint so nothing flashes.
+      // Falls back to the legacy app's theme key ("rmTheme"). Kept in step with src/lib/appearance.ts.
       (function () {
-        var t = null;
-        try { t = localStorage.getItem("rmTheme"); } catch (e) {}
+        var a = {}, r = document.documentElement;
+        try { a = JSON.parse(localStorage.getItem("ipAppearance") || "{}") || {}; } catch (e) {}
+        var t = a.theme;
+        if (!t) { try { t = localStorage.getItem("rmTheme"); } catch (e) {} }
         if (t !== "light" && t !== "dark") {
           t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         }
-        document.documentElement.setAttribute("data-theme", t);
+        r.setAttribute("data-theme", t);
+        r.setAttribute("data-density", a.density || "comfortable");
+        r.setAttribute("data-text", a.text || "medium");
+        r.setAttribute("data-nav", a.nav || "top");
+        r.setAttribute("data-side", a.sideCollapsed ? "collapsed" : "open");
+        r.setAttribute("data-width", a.width || "full");
+        r.setAttribute("data-motion", a.motion || "full");
+        r.setAttribute("data-corners", a.corners || "rounded");
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />

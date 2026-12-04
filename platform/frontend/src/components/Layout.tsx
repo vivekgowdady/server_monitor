@@ -6,7 +6,9 @@ import type { Summary } from "../lib/incidents";
 import { avatarUrl } from "../pages/Profile";
 import { findNavItem, moreFor, tabsFor, type NavItem } from "../lib/nav";
 import { useTheme } from "../lib/theme";
+import GlobalSearch from "./GlobalSearch";
 import Icon from "./Icon";
+import Sidebar from "./Sidebar";
 
 function useClickOutside(ref: React.RefObject<HTMLElement>, onOutside: () => void, active: boolean) {
   useEffect(() => {
@@ -150,6 +152,10 @@ function AccountMenu() {
               <span className="mi-ico"><Icon name={theme === "dark" ? "sun" : "moon"} /></span>
               <span className="mi-txt"><b>{theme === "dark" ? "Light mode" : "Dark mode"}</b><small>Switch the colour theme</small></span>
             </button>
+            <Link to="/appearance" className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
+              <span className="mi-ico"><Icon name="grid" /></span>
+              <span className="mi-txt"><b>Appearance</b><small>Colours, size, side or top navigation</small></span>
+            </Link>
           </div>
           <div className="acc-foot">
             <button type="button" className="btn btn-ghost acc-signout" onClick={logout}>
@@ -162,18 +168,38 @@ function AccountMenu() {
   );
 }
 
+const OTHER_TITLES: Record<string, string> = { "/profile": "My profile", "/appearance": "Appearance", "/agents": "Agents" };
+
+/** Keeps --appbar-h in step with the header (its height changes with density and layout), for the side bar. */
+function useAppbarHeight(ref: React.RefObject<HTMLElement>) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => document.documentElement.style.setProperty("--appbar-h", `${el.getBoundingClientRect().height}px`));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+}
+
 export default function Layout() {
   const { user } = useAuth();
   const location = useLocation();
-  if (!user) return null;
-  const pageTitle = findNavItem(location.pathname)?.label ?? "Dashboard";
-  const adminTabs = tabsFor(user, "admin");
+  const [drawer, setDrawer] = useState(false);
+  const header = useRef<HTMLElement>(null);
+  useAppbarHeight(header);
+  useEffect(() => setDrawer(false), [location.pathname]);
   const urgent = useUrgentIncidents();
+  if (!user) return null;
+  const pageTitle = OTHER_TITLES[location.pathname] ?? findNavItem(location.pathname)?.label ?? "Dashboard";
+  const adminTabs = tabsFor(user, "admin");
 
   return (
     <>
-      <header id="appbar">
+      <header id="appbar" ref={header}>
         <div className="appbar-row">
+          <button type="button" className="icon-btn nav-burger" aria-label="Open menu" aria-expanded={drawer} onClick={() => setDrawer(true)}>
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          </button>
           <Link className="logo-brand" to="/">
             <img className="logo-icon" src="/logo.png" alt="InfraPulse logo" />
             <span className="brand">
@@ -184,6 +210,7 @@ export default function Layout() {
           </Link>
           <div className="appbar-spacer" />
           <div className="appbar-actions">
+            <GlobalSearch />
             <Clock />
             <AccountMenu />
           </div>
@@ -195,6 +222,7 @@ export default function Layout() {
           {adminTabs.map((i) => <Tab key={i.path} item={i} />)}
         </nav>
       </header>
+      <Sidebar open={drawer} onClose={() => setDrawer(false)} urgent={urgent} />
       <main id="main">
         <div id="content">
           <Outlet />

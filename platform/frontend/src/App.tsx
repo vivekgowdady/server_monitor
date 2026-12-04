@@ -42,6 +42,7 @@ const Audit = lazy(() => import("./pages/Audit"));
 const DbHealth = lazy(() => import("./pages/DbHealth"));
 const OnCall = lazy(() => import("./pages/OnCall"));
 const NetworkTools = lazy(() => import("./pages/NetworkTools"));
+const AppearanceSettings = lazy(() => import("./components/AppearanceSettings"));
 const ScheduledReports = lazy(() => import("./pages/ScheduledReports"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
@@ -74,6 +75,9 @@ export default function App() {
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={can("home") ? <Suspense fallback={<div className="text-muted">Loading…</div>}><Overview /></Suspense> : <Navigate to={landing} replace />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/appearance" element={<Suspense fallback={<div className="text-muted">Loading…</div>}>
+          <div className="page-header"><div><h1>Appearance</h1><p>Theme, colours, density, text size and navigation, for this browser</p></div></div>
+          <AppearanceSettings /></Suspense>} />
         <Route path="/agents" element={<Gate allow={isAdmin}><Suspense fallback={<div className="text-muted">Loading…</div>}><Agents /></Suspense></Gate>} />
         <Route path="/servers" element={<Gate allow={can("servers")}><Servers /></Gate>} />
         <Route path="/servers/:table" element={<Gate allow={can("servers")}><Suspense fallback={<div className="text-muted">Loading…</div>}><ServerDetail /></Suspense></Gate>} />

@@ -25,6 +25,18 @@ health of this computer. This notice explains what it does and does not do.
   warning level or worse are sent. Your administrator can turn this off
   (`INFRAPULSE_LOGS=0`).
 
+## Recovery actions (only if switched on when installing)
+
+The agent is read-only by default. If the person installing it chooses to
+allow recovery actions, InfraPulse administrators can restart a PM2
+application, a service or a Docker container on this computer, and nothing
+else: no other commands, scripts or programs can be run. Every restart must be
+approved by an administrator, is refused if the approval is more than 15
+minutes old, and is recorded with who requested and approved it and what
+happened. Turn it off by reinstalling without it (Linux: remove
+`INFRAPULSE_ACTIONS` from `/opt/infrapulse-agent/.env`; Windows: run the
+setup again and untick the options).
+
 ## What the agent never collects
 
 - The contents of your files, documents, emails or messages (other than the

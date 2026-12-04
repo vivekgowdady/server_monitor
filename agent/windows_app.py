@@ -176,8 +176,12 @@ def is_admin_system() -> bool:
     return os.environ.get("USERNAME", "").endswith("$")        # running as SYSTEM (computer account)
 
 
+ACTION_CHOICES = (("pm2_restart", "Restart a PM2 app"), ("service_restart", "Restart a Windows service"),
+                  ("docker_restart", "Restart a Docker container"))
+
+
 def configure(server: str, access_key: str, secret_key: str, name: str, location: str,
-              interval: int, dashboard: str = "") -> dict:
+              interval: int, dashboard: str = "", allow_actions: list[str] | None = None) -> dict:
     name, location = name.strip(), (location.strip() or "default")
     for label, v in (("Computer name", name), ("Location", location)):
         if not NAME_RE.match(v):
@@ -186,7 +190,9 @@ def configure(server: str, access_key: str, secret_key: str, name: str, location
         raise ValueError("Choose how often to report from the list.")
     cfg = {"platform_url": normalize_url(dashboard), "api_url": normalize_url(server),
            "access_key": access_key.strip(), "api_key": secret_key.strip(), "name": name, "location": location,
-           "interval": int(interval), "privacy_accepted": datetime.now().isoformat(timespec="seconds")}
+           "interval": int(interval), "privacy_accepted": datetime.now().isoformat(timespec="seconds"),
+           # Recovery actions this computer allows (opt-in; empty = none). See actions.py.
+           "allow_actions": [a for a in (allow_actions or []) if a in dict(ACTION_CHOICES)]}
     save_config(cfg)
     _protect(CONFIG)
     log.info("Configured as %s @ %s, reporting every %ss to %s", name, location, cfg["interval"], cfg["api_url"])
@@ -216,6 +222,11 @@ class Sender(threading.Thread):
         import agent as core  # noqa: PLC0415  (bundled; reads /opt paths that don't exist on Windows)
         core.API_URL, core.API_KEY = self.cfg["api_url"], self.cfg["api_key"]
         core.SYSTEM_NAME, core.LOCATION = self.cfg["name"], self.cfg["location"]
+        try:
+            import actions  # noqa: PLC0415
+            actions.ALLOWED = set(self.cfg.get("allow_actions") or [])
+        except ImportError:
+            actions = None
         interval = int(self.cfg.get("interval") or 15)
         headers = {"X-API-Key": self.cfg["api_key"]}
         if self.cfg.get("access_key"):
@@ -241,6 +252,11 @@ class Sender(threading.Thread):
                 if r.status_code != 200:
                     raise RuntimeError(self._explain(r))
                 self.state.update(sent=self.state["sent"] + 1, last_ok=time.time(), last_error=None)
+                try:
+                    if actions:
+                        actions.poll(core.API_URL, self.state["table"], headers)   # only if this computer opted in
+                except Exception as e:
+                    log.debug("actions: %s", e)
                 try:
                     core.send_logs(self.state["table"], headers, core.API_URL)   # Event Log warnings / errors
                 except Exception as e:
@@ -596,7 +612,7 @@ class App:
     def _apply(self, v: dict) -> None:
         """Save settings and (re)start reporting with them."""
         self.cfg = configure(v["server"], v["access"], v["secret"], v["name"], v["location"] or "default",
-                             v["interval"], v.get("dashboard", ""))
+                             v["interval"], v.get("dashboard", ""), v.get("allow_actions", self.cfg.get("allow_actions") if self.cfg else []))
         self.stop_sending()
         if FROZEN:                                           # from source, never touch this user's start-up
             try:
@@ -615,7 +631,7 @@ class App:
     def show_wizard(self):
         self.wiz = {"accepted": False, "server": "", "access": "", "secret": "", "dashboard": "",
                     "name": socket.gethostname(), "location": "default", "interval": 10,
-                    "autostart": True, "server_mode": False, "tested": None}
+                    "autostart": True, "server_mode": False, "tested": None, "allow_actions": []}
         self._size(560, 440)
         self._wstep(0)
 
@@ -798,9 +814,17 @@ class App:
         g = Grid(form)
         dash = g.entry("Dashboard address:", self.wiz["dashboard"])
         g.note("Optional: the InfraPulse web page, for Open dashboard")
+        ttk.Label(body, text="Recovery actions (optional, off by default)", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(16, 0))
+        ttk.Label(body, text="Let InfraPulse admins restart these on this computer. Each restart must be approved by an "
+                             "admin and is logged. Nothing else can ever be run.", foreground=GREY, wraplength=440).pack(anchor="w")
+        act_vars = {}
+        for key, label in ACTION_CHOICES:
+            act_vars[key] = tk.BooleanVar(value=key in self.wiz.get("allow_actions", []))
+            ttk.Checkbutton(body, text=label, variable=act_vars[key]).pack(anchor="w", padx=(4, 0))
 
         def collect(quiet=False):
-            self.wiz.update(autostart=auto.get(), server_mode=srv.get(), dashboard=dash.get().strip())
+            self.wiz.update(autostart=auto.get(), server_mode=srv.get(), dashboard=dash.get().strip(),
+                            allow_actions=[k for k, v in act_vars.items() if v.get()])
         self._collect = collect
 
     def _p_finish(self, body):
@@ -816,7 +840,8 @@ class App:
                              ("Sends data every:", interval_label(w["interval"])),
                              ("Start with Windows:", "Yes" if w["autostart"] else "No"),
                              ("Server mode:", "Yes" if w["server_mode"] else "No"),
-                             ("Dashboard:", w["dashboard"] or "—")):
+                             ("Dashboard:", w["dashboard"] or "—"),
+                             ("Recovery actions:", ", ".join(dict(ACTION_CHOICES)[a] for a in w.get("allow_actions", [])) or "Off")):
             g.value(label, value)
 
     def _wfinish(self):
@@ -1137,6 +1162,8 @@ def main():
     p.add_argument("--dashboard", help="InfraPulse web address (Open dashboard button)")
     p.add_argument("--accept-privacy", action="store_true")
     p.add_argument("--server-mode", action="store_true")
+    p.add_argument("--allow-actions", default="", help="opt in to approved recovery actions: "
+                   "comma list of pm2_restart, service_restart, docker_restart (default: none)")
     p.add_argument("--uninstall", action="store_true", help="remove the agent from this computer (silent)")
     p.add_argument("--install-server-mode", action="store_true")
     p.add_argument("--remove-server-mode", action="store_true")
@@ -1165,7 +1192,8 @@ def main():
         try:
             found = test_connection(a.server, a.access_key, secret)
             configure(found["server"], a.access_key, secret, a.name or socket.gethostname(), a.location or "default",
-                      a.interval, a.dashboard or found["dashboard"])
+                      a.interval, a.dashboard or found["dashboard"],
+                      [x.strip() for x in a.allow_actions.split(",") if x.strip()])
         except (RuntimeError, ValueError) as e:
             sys.exit(str(e))
         if a.server_mode:

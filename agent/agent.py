@@ -46,6 +46,10 @@ except ImportError:
     appmon = None
 APPS_INTERVAL = int(_setting("APPS_INTERVAL", "60"))  # seconds between Docker / services snapshots
 try:
+    import actions                                    # recovery actions: OFF unless INFRAPULSE_ACTIONS opts in
+except ImportError:
+    actions = None
+try:
     import inventory                                  # hardware inventory + security posture (read-only)
 except ImportError:
     inventory = None
@@ -865,6 +869,7 @@ def startup_banner():
     log.info(f"  Hardware : {hwinfo.summary() if hwinfo else 'hwinfo.py missing'}")
     log.info(f"  PM2      : {', '.join(h['user'] for h in homes) or ('installed, no daemon running' if has_pm2 else 'No')} (read-only)")
     log.info(f"  Logs     : {logmon.collector().describe() if logmon and logmon.collector() else 'off'}")
+    log.info(f"  Actions  : {actions.describe() if actions else 'off'} (recovery actions an admin approves)")
     log.info(f"  Run as   : {_AGENT_USER}")
     log.info("=======================================================")
 
@@ -900,6 +905,11 @@ def main():
                 log.error(f"Send failed: {resp.status_code}")
         except Exception as e:
             log.error(f"Send error: {e}")
+        try:
+            if actions:
+                actions.poll(API_URL, table_name, auth_headers())
+        except Exception as e:
+            log.error(f"Recovery actions: {e}")
         try:
             n = send_logs(table_name)
             if n:

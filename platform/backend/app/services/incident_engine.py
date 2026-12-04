@@ -623,7 +623,27 @@ def tick(session_factory) -> int:
         outbox = run_cycle(db, conds, ok, now, s)
         db.commit()
         dispatch(db, outbox, s.public_url)
+    _recovery_rules(session_factory, s.public_url)
     return len(outbox)
+
+
+def _recovery_rules(session_factory, public_url: str) -> None:
+    """Automation: propose restarts for recovery rules whose target stayed down (an admin still approves)."""
+    from app.services import automation  # noqa: PLC0415
+    try:
+        with session_factory() as db:
+            new_ids = automation.evaluate_rules(db)
+            db.commit()
+            for aid in new_ids:
+                from app.models.automation import AutomationAction  # noqa: PLC0415
+                act = db.get(AutomationAction, aid)
+                cur = _cursor(db)
+                cur.execute("SELECT system_name FROM machine_registry WHERE table_name = %s", (act.table_name,))
+                row = cur.fetchone()
+                automation.notify_approval(db, act, row["system_name"] if row else act.table_name, public_url)
+                db.commit()
+    except Exception as e:                      # never break the incident engine
+        log.warning("recovery rules: %s", e)
 
 
 class EngineThread(threading.Thread):

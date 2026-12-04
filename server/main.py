@@ -491,6 +491,82 @@ async def logs(request: Request, x_api_key: str = Header(...), x_access_key: str
     return {"status": "ok", "stored": len(rows)}
 
 
+# ── recovery actions (opt-in per machine; see agent/actions.py) ───────────────
+# The platform stores admin-approved actions in automation_actions (migration
+# 0012). Agents that opted in poll here, run what was approved for their own
+# machine, and report the result. Nothing is ever pushed to an agent.
+ACTION_IDS = {"pm2_restart", "service_restart", "docker_restart"}
+ACTION_TTL_MINUTES = 10
+
+
+async def _action_event(conn, action_id: int, kind: str, message: str):
+    await conn.execute("INSERT INTO automation_events (action_id, at, kind, message) VALUES ($1, NOW(), $2, $3)",
+                       action_id, kind, message[:2000])
+
+
+@app.post("/actions/poll")
+async def actions_poll(request: Request, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    await _check_auth(x_api_key, x_access_key)
+    data = await _read_json(request)
+    table_name = data.get("table_name") or ""
+    await _ensure_known_table(table_name)
+    allowed = sorted({a for a in (data.get("allowed") or []) if a in ACTION_IDS}) if isinstance(data.get("allowed"), list) else []
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("UPDATE machine_registry SET actions_allowed = $2, actions_seen_at = NOW() WHERE table_name = $1",
+                                   table_name, ",".join(allowed))
+                expired = await conn.fetch(
+                    """UPDATE automation_actions SET status = 'expired', finished_at = NOW(),
+                              output = 'Not picked up by the agent within ' || $2 || ' minutes of approval.'
+                       WHERE table_name = $1 AND status = 'approved' AND approved_at < NOW() - make_interval(mins => $3)
+                       RETURNING id""", table_name, str(ACTION_TTL_MINUTES), ACTION_TTL_MINUTES)
+                for r in expired:
+                    await _action_event(conn, r["id"], "expired", "Not picked up in time.")
+                if not allowed:
+                    return {"actions": []}
+                rows = await conn.fetch(
+                    """UPDATE automation_actions SET status = 'sent', sent_at = NOW()
+                       WHERE id IN (SELECT id FROM automation_actions WHERE table_name = $1 AND status = 'approved'
+                                    AND action = ANY($2::text[]) ORDER BY approved_at LIMIT 5 FOR UPDATE SKIP LOCKED)
+                       RETURNING id, action, target, approved_at""", table_name, allowed)
+                for r in rows:
+                    await _action_event(conn, r["id"], "sent", "Delivered to the agent.")
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError):
+        return {"actions": []}                       # platform migrations not applied yet
+    return {"actions": [{"id": r["id"], "action": r["action"],
+                         "target": json.loads(r["target"]) if isinstance(r["target"], str) else r["target"],
+                         "approved_at": r["approved_at"].isoformat()} for r in rows]}
+
+
+@app.post("/actions/result")
+async def actions_result(request: Request, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    await _check_auth(x_api_key, x_access_key)
+    data = await _read_json(request)
+    table_name = data.get("table_name") or ""
+    await _ensure_known_table(table_name)
+    try:
+        action_id = int(data.get("id"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "id required")
+    ok = data.get("ok") is True
+    output = str(data.get("output") or "")[:4000]
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                # Only the machine the action was sent to can report on it.
+                row = await conn.fetchrow(
+                    """UPDATE automation_actions SET status = $3, finished_at = NOW(), output = $4
+                       WHERE id = $1 AND table_name = $2 AND status = 'sent' RETURNING id""",
+                    action_id, table_name, "succeeded" if ok else "failed", output)
+                if not row:
+                    raise HTTPException(404, "No action waiting for this result")
+                await _action_event(conn, action_id, "succeeded" if ok else "failed", output)
+    except asyncpg.UndefinedTableError:
+        raise HTTPException(503, "Recovery actions are not set up on the server yet.")
+    return {"status": "ok"}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host=os.getenv("API_HOST", "0.0.0.0"), port=int(os.getenv("API_PORT", "8000")))

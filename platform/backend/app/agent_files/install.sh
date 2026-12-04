@@ -17,6 +17,8 @@
 #   --name            Name shown in InfraPulse (default: this hostname)
 #   --location        Location / site (default: default)
 #   --interval        Seconds between reports: 5, 10, 15, 30, 60, 120 or 300 (default 10)
+#   --allow-actions   Opt in to admin-approved recovery actions, comma separated:
+#                     pm2_restart,service_restart,docker_restart ("" or omitted = none)
 #   --accept-privacy  Accept the agent privacy policy without being asked
 #
 # Supports apt (Debian/Ubuntu), dnf/yum (RHEL, CentOS, Rocky, Alma, Fedora,
@@ -28,7 +30,7 @@
 set -euo pipefail
 
 URL="" SERVER="" ACCESS_KEY="" SECRET_KEY="${INFRAPULSE_SECRET_KEY:-}" ACCEPT=0
-NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=10 UNINSTALL=0
+NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=10 UNINSTALL=0 ACTIONS="" ACTIONS_SET=0
 INSTALL_DIR=/opt/infrapulse-agent
 SERVICE=infrapulse-agent
 LOG_FILE=/var/log/infrapulse-agent.log
@@ -47,6 +49,7 @@ while [ $# -gt 0 ]; do
     --name)      NAME="${2:-}"; shift 2 ;;
     --location)  LOCATION="${2:-}"; shift 2 ;;
     --interval)  INTERVAL="${2:-10}"; shift 2 ;;
+    --allow-actions) ACTIONS="${2:-}"; ACTIONS_SET=1; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help)   sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "Unknown option: $1" ;;
@@ -94,6 +97,9 @@ fi
 SERVER="${SERVER%/}"
 case "$SERVER" in http://*|https://*) ;; *) die "--server must start with http:// or https://" ;; esac
 case "$INTERVAL" in 5|10|15|30|60|120|300) ;; *) die "--interval must be 5, 10, 15, 30, 60, 120 or 300 seconds" ;; esac
+for a in ${ACTIONS//,/ }; do
+  case "$a" in pm2_restart|service_restart|docker_restart) ;; *) die "--allow-actions: unknown action '$a' (use pm2_restart, service_restart, docker_restart)" ;; esac
+done
 NAME_RE='^[A-Za-z0-9_ .@()-]{1,60}$'
 [[ "$NAME" =~ $NAME_RE ]] || die "--name: use letters, numbers, spaces and . _ - @ ( ) only"
 [[ "$LOCATION" =~ $NAME_RE ]] || die "--location: use letters, numbers, spaces and . _ - @ ( ) only"
@@ -120,6 +126,15 @@ SECRET_KEY="$(printf '%s' "$SECRET_KEY" | tr -d '[:space:]')"
 [ -n "$ACCESS_KEY" ] || die "Missing the access key (--access-key). It is in InfraPulse → Settings → Agents."
 [ -n "$SECRET_KEY" ] || die "Missing the secret access key. It is in InfraPulse → Settings → Agents."
 export INFRAPULSE_ACCESS_KEY="$ACCESS_KEY" INFRAPULSE_SECRET_KEY="$SECRET_KEY"
+
+# Recovery actions: off unless chosen here or with --allow-actions (an admin must still approve each one).
+if [ "$ACTIONS_SET" != 1 ] && has_tty; then
+  printf '\nAllow InfraPulse admins to restart PM2 apps, services or containers on this server?\n' >/dev/tty
+  printf 'Each restart must be approved by an admin and is logged; nothing else can be run. [y/N] ' >/dev/tty
+  read -r answer </dev/tty || answer=""
+  case "$answer" in y|Y|yes|YES|Yes) ACTIONS="pm2_restart,service_restart,docker_restart" ;; *) ACTIONS="" ;; esac
+fi
+export INFRAPULSE_ACTIONS_CHOICE="$ACTIONS"
 
 # ── 1. Python and tools ─────────────────────────────────────────────────────
 # A failing package manager (offline mirror, broken repo) is not fatal: what
@@ -208,6 +223,8 @@ curl -fsSL --max-time 60 "$URL/api/agent/logmon.py" -o "$INSTALL_DIR/logmon.py.n
 mv "$INSTALL_DIR/logmon.py.new" "$INSTALL_DIR/logmon.py"
 curl -fsSL --max-time 60 "$URL/api/agent/inventory.py" -o "$INSTALL_DIR/inventory.py.new" || die "Could not download the agent from $URL"
 mv "$INSTALL_DIR/inventory.py.new" "$INSTALL_DIR/inventory.py"
+curl -fsSL --max-time 60 "$URL/api/agent/actions.py" -o "$INSTALL_DIR/actions.py.new" || die "Could not download the agent from $URL"
+mv "$INSTALL_DIR/actions.py.new" "$INSTALL_DIR/actions.py"
 
 # ── 3. Settings (readable by root only) ─────────────────────────────────────
 "$PY" - "$SERVER" "$NAME" "$LOCATION" "$INTERVAL" "$INSTALL_DIR/.env" <<'SETTINGS'
@@ -215,7 +232,8 @@ import json, os, sys
 server, name, location, interval, env_path = sys.argv[1:6]
 lines = {"INFRAPULSE_API_URL": server, "INFRAPULSE_ACCESS_KEY": os.environ["INFRAPULSE_ACCESS_KEY"],
          "INFRAPULSE_API_SECRET": os.environ["INFRAPULSE_SECRET_KEY"],
-         "INFRAPULSE_SYSTEM_NAME": name, "INFRAPULSE_LOCATION": location, "INFRAPULSE_INTERVAL": interval}
+         "INFRAPULSE_SYSTEM_NAME": name, "INFRAPULSE_LOCATION": location, "INFRAPULSE_INTERVAL": interval,
+         "INFRAPULSE_ACTIONS": os.environ.get("INFRAPULSE_ACTIONS_CHOICE", "")}
 fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     f.write("# Written by the InfraPulse installer\n")

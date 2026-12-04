@@ -35,6 +35,7 @@ const Security = lazy(() => import("./pages/Security"));
 const Backups = lazy(() => import("./pages/Backups"));
 const Topology = lazy(() => import("./pages/Topology"));
 const Analytics = lazy(() => import("./pages/Analytics"));
+const Automation = lazy(() => import("./pages/Automation"));
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -71,7 +72,7 @@ export default function App() {
         {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
           <Route key={k} path={`/apps/${k}`} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Apps kind={k} /></Suspense></Gate>} />))}
         {([["/inventory", <Inventory />], ["/vms", <Vms />], ["/security", <Security />], ["/backups", <Backups />],
-           ["/network/topology", <Topology />], ["/analytics", <Analytics />],
+           ["/network/topology", <Topology />], ["/analytics", <Analytics />], ["/automation", <Automation />],
            ["/network/devices", <Endpoints mode="device" />], ["/network/vpn", <Endpoints mode="vpn" />]] as [string, JSX.Element][]).map(([p, el]) => (
           <Route key={p} path={p} element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}>{el}</Suspense></Gate>} />))}
         <Route path="/cloud" element={<Gate allow={canServers}><Suspense fallback={<div className="text-muted">Loading…</div>}><Cloud /></Suspense></Gate>} />

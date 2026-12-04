@@ -40,7 +40,7 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "Maintenance windows", path: "/alerts/maintenance", milestone: "live", icon: "dot", visible: admin, hint: "Silence alerts during planned work" },
       { label: "Notification channels", path: "/alerts/channels", milestone: "live", icon: "dot", visible: admin, hint: "Telegram, Slack, Teams, email, webhooks" },
-      { label: "Automation", path: "/automation", milestone: "Later", icon: "dot", visible: admin, hint: "Approved recovery actions" },
+      { label: "Automation", path: "/automation", milestone: "live", icon: "dot", visible: servers, hint: "Admin-approved restarts" },
     ],
   },
   {

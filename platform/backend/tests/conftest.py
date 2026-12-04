@@ -15,6 +15,7 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app.core import security  # noqa: E402
 from app.core.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import automation as _automation_models  # noqa: E402,F401
 from app.models import backup as _backup_models  # noqa: E402,F401
 from app.models import check as _check_models  # noqa: E402,F401
 from app.models import cloud as _cloud_models  # noqa: E402,F401
@@ -37,7 +38,7 @@ def db_session():
             "CREATE TABLE user_hospital_access (user_id INTEGER, hospital_id INTEGER)",
             """CREATE TABLE machine_registry (table_name TEXT, system_name TEXT, location TEXT, os_type TEXT,
                    hostname TEXT, public_ip TEXT, registered_at TIMESTAMP, last_seen TIMESTAMP, status TEXT,
-                   alerts_enabled BOOLEAN DEFAULT 1)""",
+                   alerts_enabled BOOLEAN DEFAULT 1, actions_allowed TEXT, actions_seen_at TIMESTAMP)""",
             """CREATE TABLE alert_config (id INTEGER PRIMARY KEY, alert_type TEXT UNIQUE, enabled BOOLEAN DEFAULT 1,
                    threshold FLOAT, cooldown_minutes INTEGER DEFAULT 10, notify_emails TEXT DEFAULT '', updated_at TIMESTAMP)""",
             "INSERT INTO alert_config (alert_type, enabled, threshold) VALUES ('offline', 1, NULL), ('online', 0, NULL), "

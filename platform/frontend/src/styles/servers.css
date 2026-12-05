@@ -56,3 +56,35 @@ span.topo-stat{margin-left:4px;}
 .topo-key{display:inline-flex;align-items:center;gap:6px 10px;flex-wrap:wrap;}
 .topo-key i{width:10px;height:10px;border-radius:3px;display:inline-block;margin-right:5px;vertical-align:-1px;}
 .topo-key .fchip{display:inline-flex;align-items:center;}
+
+/* Topology widgets (12-column grid, edit mode, settings drawer) */
+.wgrid{display:grid;grid-auto-flow:row dense;}
+.wcard{position:relative;margin:0;padding:10px 14px 12px;display:flex;flex-direction:column;min-width:0;overflow:visible;}
+.wcard.is-editing{outline:1px dashed var(--border-strong,var(--border));outline-offset:-1px;cursor:grab;}
+.wcard.is-dragging{opacity:.45;}
+.wcard.is-hidden{opacity:.5;}
+.wcard-head{display:flex;align-items:center;gap:8px;min-height:30px;margin-bottom:6px;position:relative;}
+.wcard-title{flex:1;min-width:0;font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.wcard-menu-btn{width:28px;height:28px;font-size:18px;line-height:1;}
+.wcard-body{flex:1;min-height:0;overflow:auto;}
+.wcard-resize{position:absolute;right:2px;bottom:2px;width:16px;height:16px;cursor:nwse-resize;touch-action:none;
+  background:linear-gradient(135deg,transparent 50%,var(--text-muted) 50%,var(--text-muted) 60%,transparent 60%,transparent 72%,var(--text-muted) 72%,var(--text-muted) 82%,transparent 82%);}
+.wmenu{position:absolute;right:0;top:32px;z-index:30;min-width:190px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;
+  box-shadow:0 10px 30px rgba(0,0,0,.18);padding:4px;display:flex;flex-direction:column;}
+.wmenu button{all:unset;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;color:var(--text);}
+.wmenu button:hover:not(:disabled),.wmenu button:focus-visible{background:var(--bg-hover);}
+.wmenu button:disabled{opacity:.4;cursor:default;}
+.wmenu button.danger{color:var(--red);}
+.wkpi{display:flex;flex-direction:column;justify-content:center;height:100%;}
+.wkpi-value{font-weight:800;line-height:1.1;}
+.wlist{display:flex;flex-direction:column;gap:6px;}
+.wrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 8px;width:100%;text-align:left;font:inherit;font-size:12px;
+  color:var(--text);background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:6px 8px;cursor:pointer;}
+.wrow:hover{border-color:var(--border-strong,var(--border));}
+.wrow-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;}
+.wrow-detail{grid-column:1 / -1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.wdrawer-back{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.28);display:flex;justify-content:flex-end;}
+.wdrawer{width:min(380px,100%);height:100%;margin:0;border-radius:0;display:flex;flex-direction:column;overflow:hidden;}
+.wdrawer-body{flex:1;overflow:auto;}
+.wdrawer-foot{display:flex;gap:8px;align-items:center;padding-top:12px;border-top:1px solid var(--border);}
+.wform-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;}

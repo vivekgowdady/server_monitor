@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import TopologyMap, { TYPE_NAME, type MapHandle, type TEdge, type TNode } from "../components/TopologyMap";
+import TopologyWidgets from "../components/TopologyWidgets";
 import { api } from "../lib/api";
 import type { Summary } from "../lib/incidents";
 import { fmtAgo } from "../lib/format";
@@ -326,7 +327,7 @@ export default function Topology() {
   };
 
   // Map filter: one site keeps its own node and everything reachable from it except through the hub.
-  const graph = useMemo(() => {
+  const siteGraph = useMemo(() => {
     if (!topo) return { nodes: [], edges: [] };
     let { nodes, edges } = topo.graph;
     if (site) {
@@ -341,8 +342,15 @@ export default function Topology() {
       nodes = nodes.filter((n) => keep.has(n.id));
       edges = edges.filter((e) => keep.has(e.source) && keep.has(e.target));
     }
-    return filterByStatus(nodes, edges, show);
-  }, [topo, site, show]);
+    return { nodes, edges };
+  }, [topo, site]);
+  const graph = useMemo(() => filterByStatus(siteGraph.nodes, siteGraph.edges, show), [siteGraph, show]);
+  /** From a widget: select the device on the map (clearing a status filter that hides it) and bring the map into view. */
+  const showOnMap = (id: string) => {
+    if (!graph.nodes.some((n) => n.id === id)) setShow(new Set());
+    setSel(id);
+    document.querySelector(".topo-workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const siteNodes = (topo?.graph.nodes ?? []).filter((n) => n.type === "site" || n.type === "cloud-region");
   const findHit = () => {
     const s = q.trim().toLowerCase();
@@ -399,8 +407,11 @@ export default function Topology() {
           <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing to draw yet</b>
             Install the agent on a server, or add DVRs, network devices, cloud accounts or databases.</div></div>
         ) : (
-          <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated}
-                        details={sel && <Details id={sel} topo={topo} onSelect={setSel} />} />)
+          <>
+            <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated}
+                          details={sel && <Details id={sel} topo={topo} onSelect={setSel} />} />
+            <TopologyWidgets nodes={siteGraph.nodes} edges={siteGraph.edges} alerts={alerts} onSelect={showOnMap} />
+          </>)
       ) : tab === "servers" ? (
         <ServersTab servers={topo.servers} q={q} onMap={(id) => { setSel(id); setSite(""); go("map"); }} />
       ) : shown.length === 0 ? (

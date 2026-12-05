@@ -69,13 +69,65 @@ def _server_nets(nics) -> list[dict]:
     return out
 
 
+def _iso(v) -> str | None:
+    return v.isoformat() if isinstance(v, datetime) else (v if isinstance(v, str) else None)
+
+
+def _clean(d: dict) -> dict:
+    """Drop missing readings, so the map shows only what was measured."""
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def server_metrics(rows: list[dict]) -> dict:
+    """CPU, RAM, fullest disk, network in / out (kB/s, from the two newest rows) and uptime of one server."""
+    s = m.live_snapshot(rows)
+    if not s:
+        return {}
+    return _clean({"cpu": s["cpu_percent"], "ram": s["ram_percent"], "disk": m.fullest_disk_pct(rows[0].get("disk_partitions")),
+                   "rx_kbs": s["net_recv_kbs"], "tx_kbs": s["net_sent_kbs"], "uptime_secs": s["uptime_seconds"], "at": s["ts"]})
+
+
+def check_metrics(c: EndpointCheck) -> dict:
+    """Round-trip time and packet loss of a device's last ping / port check."""
+    return _clean({"latency_ms": round(c.last_latency_ms, 1) if c.last_latency_ms is not None else None,
+                   "loss_pct": c.packet_loss, "at": _iso(c.last_checked_at)})
+
+
+def snmp_metrics(d: SnmpDevice) -> dict:
+    """CPU, uptime, total traffic (kB/s), busiest port and ports up / total from an SNMP device's last poll."""
+    snap = d.snapshot if isinstance(d.snapshot, dict) else {}
+    if not snap:
+        return {}
+    ifs = [i for i in snap.get("interfaces") or [] if isinstance(i, dict)]
+    rx = [i["in_bps"] for i in ifs if isinstance(i.get("in_bps"), (int, float))]
+    tx = [i["out_bps"] for i in ifs if isinstance(i.get("out_bps"), (int, float))]
+    util = [i["util_pct"] for i in ifs if isinstance(i.get("util_pct"), (int, float))]
+    return _clean({"cpu": snap.get("cpu_pct"), "uptime_secs": snap.get("uptime_secs"),
+                   "rx_kbs": round(sum(rx) / 8 / 1024, 1) if rx else None, "tx_kbs": round(sum(tx) / 8 / 1024, 1) if tx else None,
+                   "util_pct": max(util) if util else None,
+                   "ports_up": sum(1 for i in ifs if i.get("oper") == "up") if ifs else None, "ports": len(ifs) or None,
+                   "at": snap.get("polled_at")})
+
+
+def db_metrics(t: DbTarget) -> dict:
+    """Connections in use / allowed, transactions per second and cache hit ratio from a database's last check."""
+    snap = t.snapshot if isinstance(t.snapshot, dict) else {}
+    if not snap:
+        return {}
+    c = snap.get("connections") if isinstance(snap.get("connections"), dict) else {}
+    return _clean({"connections": c.get("total"), "max_connections": c.get("max"), "tps": snap.get("rate"),
+                   "cache_hit": snap.get("cache_hit"), "at": snap.get("checked_at")})
+
+
 def _server_facts(cur, table: str) -> dict:
-    """Latest interfaces, apps and listening ports of one server (best effort)."""
-    facts: dict = {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None}
+    """Latest interfaces, apps, listening ports and metrics of one server (best effort)."""
+    facts: dict = {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None, "metrics": {}}
     cur.execute("SAVEPOINT topo")
     try:
-        cur.execute(sql.SQL("SELECT * FROM {} ORDER BY ts DESC LIMIT 1").format(sql.Identifier(table)))
-        r = cur.fetchone() or {}
+        cur.execute(sql.SQL("SELECT * FROM {} ORDER BY ts DESC LIMIT 2").format(sql.Identifier(table)))
+        rows = cur.fetchall()
+        r = rows[0] if rows else {}
+        facts["metrics"] = server_metrics(rows)
         si = m.as_json(r.get("system_info"))
         si = si if isinstance(si, dict) else {}
         facts["nets"] = _server_nets(si.get("net_interfaces"))
@@ -111,11 +163,11 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
 
     def node(nid: str, **kw) -> str:
         if nid not in nodes:
-            nodes[nid] = {"id": nid, "status": "unknown", "detail": "", "link": None, **kw}
+            nodes[nid] = {"id": nid, "status": "unknown", "detail": "", "link": None, "metrics": {}, **kw}
         return nid
 
-    def edge(a: str, b: str, kind: str, status: str | None = None, label: str = ""):
-        edges.append({"source": a, "target": b, "kind": kind, "status": status, "label": label})
+    def edge(a: str, b: str, kind: str, status: str | None = None, label: str = "", metrics: dict | None = None):
+        edges.append({"source": a, "target": b, "kind": kind, "status": status, "label": label, "metrics": metrics or {}})
 
     hub = node("hub", type="hub", name="InfraPulse monitoring server", status="up", detail="Checks run from here")
 
@@ -139,7 +191,8 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
                                              "detail": st, "link": f"/servers/{t}"})
         sid = node(f"srv:{t}", type="server", name=r["system_name"], status=status, detail=st, link=f"/servers/{t}")
         edge(site_node(r["location"]), sid, "site")
-        facts = _server_facts(cur, t) if cur is not None and m.TABLE_RE.match(t or "") else {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None}
+        facts = _server_facts(cur, t) if cur is not None and m.TABLE_RE.match(t or "") else {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None, "metrics": {}}
+        nodes[sid]["metrics"] = facts["metrics"]
         public_ip = r.get("public_ip")
         for k in (r.get("hostname"), r.get("system_name"), public_ip, *[x["ip"] for x in facts["nets"]]):
             if k:
@@ -198,12 +251,12 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
             s["nodes"].append({"type": c.device_type or "device", "name": c.name, "status": st,
                                "detail": f"{c.target} · {c.last_message}".strip(" ·"), "link": "/network/devices"})
             nid = node(f"dev:{c.id}", type=c.device_type or "device", name=c.name, status=st,
-                       detail=f"{c.target} · {c.last_message}".strip(" ·"), link="/network/devices")
+                       detail=f"{c.target} · {c.last_message}".strip(" ·"), link="/network/devices", metrics=check_metrics(c))
             host = (c.target or "").split(":")[0]
             dev_keys.setdefault(host.lower(), nid)
             dev_keys.setdefault(c.name.lower(), nid)
             sub = in_subnet(host)
-            edge(sub or site_node(c.group_name), nid, "device")
+            edge(sub or site_node(c.group_name), nid, "device", metrics=nodes[nid]["metrics"])
             for srv in servers:
                 if sub and any(x["net"] == nodes[sub]["name"] for x in srv["nets"]):
                     srv["devices"].append(c.name)
@@ -225,7 +278,7 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         for t in db.scalars(select(DbTarget)):
             st = {"ok": "up", "down": "down", "paused": "warning"}.get(t.status, "unknown")
             nid = node(f"db:{t.id}", type="database", name=t.name, status=st, detail=f"{t.engine} · {t.host}:{t.port}",
-                       link="/databases/health", engine=t.engine)
+                       link="/databases/health", engine=t.engine, metrics=db_metrics(t))
             host = (t.host or "").lower().rstrip(".")
             owner = (f"srv:{t.server_table}" if t.server_table and f"srv:{t.server_table}" in nodes else None) \
                 or rds_by_endpoint.get(host) or by_ip.get(host) or in_subnet(host)
@@ -251,13 +304,18 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
             return own
         if key not in nodes:
             st = {"ok": "up", "down": "down"}.get(d.status, "unknown")
-            node(key, type=d.device_type or "device", name=d.name, status=st, detail=f"{d.host} · SNMP", link="/network/snmp")
+            node(key, type=d.device_type or "device", name=d.name, status=st, detail=f"{d.host} · SNMP", link="/network/snmp",
+                 metrics=snmp_metrics(d))
             sub = in_subnet(d.host)
             if sub is None:
                 site(d.group_name)["nodes"].append({"type": d.device_type or "device", "name": d.name, "status": st,
                                                     "detail": f"{d.host} · SNMP", "link": "/network/snmp"})
             edge(sub or site_node(d.group_name), key, "device")
         return key
+    for d in snmp_devs:
+        own = dev_keys.get(d.host.lower())
+        if own:                                    # ping keeps latency / loss; SNMP adds CPU, traffic, ports
+            nodes[own]["metrics"] = {**snmp_metrics(d), **nodes[own]["metrics"]}
     for lk in links:
         a, b = lldp_end(lk["a"]), lldp_end(lk["b"])
         if a != b:

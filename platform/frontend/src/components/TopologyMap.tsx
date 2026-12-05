@@ -4,14 +4,14 @@ import { GraphChart } from "echarts/charts";
 import { LegendComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { gridLayout, hierarchyLayout, type LayoutKind, type Pos } from "../lib/topology";
+import { gridLayout, hierarchyLayout, metricLines, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
 
 echarts.use([GraphChart, LegendComponent, TooltipComponent, SVGRenderer]);
 
-export type TNode = { id: string; type: string; name: string; status: "up" | "down" | "warning" | "unknown"; detail: string; link: string | null; engine?: string };
-export type TEdge = { source: string; target: string; kind: string; status: string | null; label: string };
+export type TNode = { id: string; type: string; name: string; status: "up" | "down" | "warning" | "unknown"; detail: string; link: string | null; engine?: string; metrics?: Metrics };
+export type TEdge = { source: string; target: string; kind: string; status: string | null; label: string; metrics?: Metrics };
 
 /** Legend groups, in order; each node type belongs to one. Sizes are for the Medium node size. */
 export const CATEGORIES: { name: string; color: string; symbol: string; size: number; types: string[] }[] = [
@@ -26,6 +26,7 @@ export const CATEGORIES: { name: string; color: string; symbol: string; size: nu
 ];
 const catOf = (type: string) => { const i = CATEGORIES.findIndex((c) => c.types.includes(type)); return i < 0 ? CATEGORIES.length - 1 : i; };
 const STATUS: Record<string, string> = { up: "--green", down: "--red", warning: "--yellow", unknown: "--text-muted" };
+const LEVEL: Record<string, string> = { ok: "--green", warn: "--yellow", crit: "--red" };
 export const TYPE_NAME: Record<string, string> = { hub: "Monitoring server", site: "Site", "cloud-region": "Cloud region", server: "Server", subnet: "Network",
   "public-ip": "Public IP", database: "Database", ec2: "EC2 instance", rds: "RDS database", dvr: "DVR / NVR", router: "Router", switch: "Switch",
   firewall: "Firewall", access_point: "Access point", camera: "Camera", printer: "Printer", ups: "UPS", device: "Device", other: "Device" };
@@ -46,6 +47,8 @@ type Props = {
   /** Node size factor: 1 = Medium. */
   scale?: number;
   labels?: boolean;
+  /** Colour borders by this reading instead of status, and show its value under each label. */
+  overlay?: Overlay;
   /** Saved positions for the manual layout. */
   saved?: Record<string, Pos>;
   /** Change it to lay the map out again from scratch (e.g. after resetting a manual layout). */
@@ -64,7 +67,7 @@ function readPositions(c: echarts.ECharts): Map<string, Pos> {
 }
 
 const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
-  { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, saved, relayout = 0 }, handle) {
+  { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, overlay = "status", saved, relayout = 0 }, handle) {
   const ref = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
   const drawn = useRef<string | null>(null);     // layout + relayout of the last full draw
@@ -117,8 +120,9 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
         backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text"), fontSize: 12 },
         formatter: (p: { dataType: string; data: TNode & TEdge }) => {
           const d = p.data;
-          if (p.dataType === "edge") return esc(d.label || "");
-          return `<b>${esc(d.name)}</b><br/>${TYPE_NAME[d.type] ?? d.type}${d.status !== "unknown" ? ` · ${d.status}` : ""}${d.detail ? `<br/><span style="opacity:.8">${esc(d.detail)}</span>` : ""}`;
+          if (p.dataType === "edge") return [d.label, ...metricLines(d.metrics)].filter(Boolean).map(esc).join("<br/>");
+          const lines = metricLines(d.metrics).map((l) => `<br/>${esc(l)}`).join("");
+          return `<b>${esc(d.name)}</b><br/>${TYPE_NAME[d.type] ?? d.type}${d.status !== "unknown" ? ` · ${d.status}` : ""}${d.detail ? `<br/><span style="opacity:.8">${esc(d.detail)}</span>` : ""}${lines}`;
         },
       },
       legend: { bottom: 0, data: CATEGORIES.map((x) => x.name), textStyle: { color: muted, fontSize: 11 }, itemWidth: 12, itemHeight: 10 },
@@ -128,7 +132,9 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
         force: { repulsion: 420 * scale, edgeLength: [60 * scale, 150 * scale], gravity: 0.06, friction: 0.2, layoutAnimation: true },
         circular: { rotateLabel: false },
         categories: CATEGORIES.map((x) => ({ name: x.name, itemStyle: { color: token(x.color) || x.color }, symbol: x.symbol })),
-        label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate" },
+        label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate",
+                 formatter: (p: { data: { name: string; reading?: string } }) => p.data.reading ? `${p.data.name}
+${p.data.reading}` : p.data.name },
         labelLayout: { hideOverlap: true },
         emphasis: { focus: "adjacency", lineStyle: { width: 3 } },
         lineStyle: { color: border, width: 1.4, curveness: layout === "circular" ? 0.25 : 0.06, opacity: 0.9 },
@@ -138,11 +144,17 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
           const size = Math.round(def.size * scale);
           const at = pos.get(n.id) ?? placed?.get(n.id);
           const pinHub = layout === "force" && n.type === "hub";
+          // Metric view: border by the reading's zone; nodes without that reading fade back.
+          const value = overlay === "status" ? null : overlayValue(n.metrics, overlay);
+          const unmeasured = overlay !== "status" && value == null;
+          const borderColor = value != null ? token(LEVEL[overlayLevel(value, overlay)])
+            : unmeasured || n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]);
           return {
             ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? size + 8 : size,
+            reading: value != null ? overlayText(value, overlay) : undefined,
             fixed: pinHub, x: pinHub && !at ? w / 2 : at?.[0], y: pinHub && !at ? h / 2 : at?.[1],
-            itemStyle: { color: token(def.color) || def.color, borderColor: n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]), borderWidth: n.status === "unknown" ? 1 : 3,
-                         opacity: dim ? 0.25 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
+            itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : unmeasured || n.status === "unknown" ? 1 : 3,
+                         opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
             label: { show: labels && (n.type !== "subnet" || !!selected || nodes.length < 60 || n.id === selected), opacity: dim ? 0.3 : 1,
                      fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
           };
@@ -158,7 +170,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     }, full);                                      // later updates merge, so the user's zoom and pan stay
     drawn.current = key;
     // `saved` is left out on purpose: it is only read on a full draw (a layout or relayout change).
-  }, [nodes, edges, selected, layout, scale, labels, relayout]);
+  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout]);
 
   return <div ref={ref} style={{ height, width: "100%" }} />;
 });

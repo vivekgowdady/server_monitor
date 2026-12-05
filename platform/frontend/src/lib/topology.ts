@@ -4,8 +4,16 @@
  * unit-tested; the map component turns their results into a chart.
  */
 
+import { fmtDuration, fmtKbs, level } from "./format";
+
 export type Status = "up" | "down" | "warning" | "unknown";
-export type GNode = { id: string; type: string; status: Status; name: string; detail: string };
+/** Last readings of one node, as GET /api/topology reports them; a key is missing when it wasn't measured. */
+export type Metrics = {
+  cpu?: number; ram?: number; disk?: number; rx_kbs?: number; tx_kbs?: number; uptime_secs?: number;
+  latency_ms?: number; loss_pct?: number; util_pct?: number; ports_up?: number; ports?: number;
+  connections?: number; max_connections?: number; tps?: number; cache_hit?: number; at?: string;
+};
+export type GNode = { id: string; type: string; status: Status; name: string; detail: string; metrics?: Metrics };
 export type GEdge = { source: string; target: string };
 export type Pos = [number, number];
 
@@ -113,8 +121,8 @@ export function summarize(nodes: GNode[], edges: GEdge[]): Counts {
   return c;
 }
 
-export type Prefs = { layout: LayoutKind; size: NodeSize; labels: boolean; positions: Record<string, Pos> };
-export const DEFAULT_PREFS: Prefs = { layout: "force", size: "md", labels: true, positions: {} };
+export type Prefs = { layout: LayoutKind; size: NodeSize; labels: boolean; overlay: Overlay; positions: Record<string, Pos> };
+export const DEFAULT_PREFS: Prefs = { layout: "force", size: "md", labels: true, overlay: "status", positions: {} };
 const KEY = "infrapulse.topology";
 
 /** This browser's map settings (layout, node size, labels, saved positions). */
@@ -125,6 +133,7 @@ export function loadPrefs(storage: Pick<Storage, "getItem"> | undefined = global
       layout: LAYOUTS.some((l) => l.key === p.layout) ? p.layout! : DEFAULT_PREFS.layout,
       size: NODE_SIZES.some((s) => s.key === p.size) ? p.size! : DEFAULT_PREFS.size,
       labels: typeof p.labels === "boolean" ? p.labels : DEFAULT_PREFS.labels,
+      overlay: OVERLAYS.some((o) => o.key === p.overlay) ? p.overlay! : DEFAULT_PREFS.overlay,
       positions: Object.fromEntries(Object.entries(p.positions ?? {}).filter(([, v]) =>
         Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && isFinite(x)))) as Record<string, Pos>,
     };
@@ -135,4 +144,62 @@ export function loadPrefs(storage: Pick<Storage, "getItem"> | undefined = global
 
 export function savePrefs(p: Prefs, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage): void {
   try { storage?.setItem(KEY, JSON.stringify(p)); } catch { /* storage full or blocked: settings just don't persist */ }
+}
+
+/** What the map colours nodes by: their status, or one measured value against warning / critical zones. */
+export type Overlay = "status" | "cpu" | "ram" | "disk" | "traffic" | "latency" | "loss";
+export const OVERLAYS: { key: Overlay; label: string; zones?: [number, number] }[] = [
+  { key: "status", label: "Status" },
+  { key: "cpu", label: "CPU", zones: [60, 85] },           // same zones as the server pages
+  { key: "ram", label: "RAM", zones: [80, 95] },
+  { key: "disk", label: "Disk", zones: [85, 95] },
+  { key: "traffic", label: "Traffic" },
+  { key: "latency", label: "Latency", zones: [100, 300] },
+  { key: "loss", label: "Packet loss", zones: [1, 5] },
+];
+
+export function overlayValue(m: Metrics | undefined, o: Overlay): number | null {
+  if (!m) return null;
+  switch (o) {
+    case "cpu": return m.cpu ?? null;
+    case "ram": return m.ram ?? null;
+    case "disk": return m.disk ?? null;
+    case "latency": return m.latency_ms ?? null;
+    case "loss": return m.loss_pct ?? null;
+    case "traffic": return m.rx_kbs == null && m.tx_kbs == null ? null : (m.rx_kbs ?? 0) + (m.tx_kbs ?? 0);
+    default: return null;
+  }
+}
+
+export function overlayText(v: number, o: Overlay): string {
+  if (o === "traffic") return fmtKbs(v);
+  if (o === "latency") return `${v < 10 ? v.toFixed(1) : Math.round(v)} ms`;
+  return `${o === "loss" && v > 0 && v < 1 ? v.toFixed(1) : Math.round(v)}%`;
+}
+
+export function overlayLevel(v: number | null, o: Overlay): "ok" | "warn" | "crit" {
+  return level(v, OVERLAYS.find((x) => x.key === o)?.zones);
+}
+
+/** The `n` nodes with the highest value for the overlay (busiest, slowest, fullest...). */
+export function topBy<N extends GNode>(nodes: N[], o: Overlay, n = 5): { node: N; value: number }[] {
+  if (o === "status") return [];
+  return nodes.flatMap((node) => { const value = overlayValue(node.metrics, o); return value == null ? [] : [{ node, value }]; })
+    .sort((a, b) => b.value - a.value).slice(0, n);
+}
+
+/** A node's readings as short lines ("CPU 42% · RAM 71% · Disk 91%", "In 10.0 KB/s · Out 1.0 KB/s"...). */
+export function metricLines(m: Metrics | undefined): string[] {
+  if (!m) return [];
+  const pct = (label: string, v?: number) => (v == null ? "" : `${label} ${Math.round(v)}%`);
+  const join = (...xs: string[]) => xs.filter(Boolean).join(" · ");
+  return [
+    join(pct("CPU", m.cpu), pct("RAM", m.ram), pct("Disk", m.disk)),
+    join(m.rx_kbs == null ? "" : `In ${fmtKbs(m.rx_kbs)}`, m.tx_kbs == null ? "" : `Out ${fmtKbs(m.tx_kbs)}`,
+         m.util_pct == null ? "" : `busiest port ${Math.round(m.util_pct)}%`),
+    join(m.latency_ms == null ? "" : `Latency ${overlayText(m.latency_ms, "latency")}`, m.loss_pct == null ? "" : `Loss ${overlayText(m.loss_pct, "loss")}`),
+    join(m.ports == null ? "" : `Ports up ${m.ports_up ?? 0}/${m.ports}`, m.uptime_secs == null ? "" : `Up ${fmtDuration(m.uptime_secs)}`),
+    join(m.connections == null ? "" : `Connections ${m.connections}${m.max_connections ? `/${m.max_connections}` : ""}`,
+         m.tps == null ? "" : `${m.tps} tps`, m.cache_hit == null ? "" : `cache hit ${Math.round(m.cache_hit)}%`),
+  ].filter(Boolean);
 }

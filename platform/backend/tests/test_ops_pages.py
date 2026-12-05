@@ -192,3 +192,39 @@ def test_analytics_incident_stats(client, db_session):
     assert inc["mtta_minutes"] == 60.0 and inc["mttr_minutes"] == 120.0 and inc["auto_resolved"] == 3
     assert len(inc["per_day"]) == 7 and sum(d["count"] for d in inc["per_day"]) == 3
     assert client.get("/api/analytics?days=400").status_code == 422
+
+
+# ── topology metrics (workspace phase 2) ──
+
+def test_topology_metric_readers():
+    from app.api.insights import check_metrics, db_metrics, server_metrics, snmp_metrics
+    t0 = NOW - timedelta(seconds=60)
+    rows = [{"ts": NOW, "cpu_percent": 42.5, "ram_percent": 71.0, "uptime_seconds": 3600, "net_bytes_recv": 1024 * 600, "net_bytes_sent": 1024 * 60,
+             "disk_partitions": [{"mountpoint": "/", "percent": 55.0}, {"mountpoint": "/data", "percent": 91.2}]},
+            {"ts": t0, "net_bytes_recv": 0, "net_bytes_sent": 0}]
+    assert server_metrics(rows) == {"cpu": 42.5, "ram": 71.0, "disk": 91.2, "rx_kbs": 10.0, "tx_kbs": 1.0, "uptime_secs": 3600, "at": NOW.isoformat()}
+    assert server_metrics([]) == {}
+    assert "rx_kbs" not in server_metrics(rows[:1])                       # one row: no rate, and no made-up zero
+    c = EndpointCheck(name="r", kind="ping", target="10.0.0.1", last_latency_ms=12.345, packet_loss=25.0, last_checked_at=NOW)
+    assert check_metrics(c) == {"latency_ms": 12.3, "loss_pct": 25.0, "at": NOW.isoformat()}
+    assert check_metrics(EndpointCheck(name="x", kind="ping", target="h")) == {}
+    snmp = SimpleNamespace(snapshot={"cpu_pct": 7.0, "uptime_secs": 99, "polled_at": "t", "interfaces": [
+        {"oper": "up", "in_bps": 8 * 1024 * 100, "out_bps": 8 * 1024 * 50, "util_pct": 12.0},
+        {"oper": "down", "in_bps": None, "out_bps": None, "util_pct": None}]})
+    assert snmp_metrics(snmp) == {"cpu": 7.0, "uptime_secs": 99, "rx_kbs": 100.0, "tx_kbs": 50.0, "util_pct": 12.0, "ports_up": 1, "ports": 2, "at": "t"}
+    assert snmp_metrics(SimpleNamespace(snapshot=None)) == {}
+    dbt = SimpleNamespace(snapshot={"connections": {"total": 12, "max": 100}, "rate": 3.5, "checked_at": "t"})
+    assert db_metrics(dbt) == {"connections": 12, "max_connections": 100, "tps": 3.5, "at": "t"}
+
+
+def test_topology_nodes_carry_metrics(client, db_session):
+    with db_session() as s:
+        s.add(EndpointCheck(name="Core switch", kind="ping", target="10.0.0.2", category="device", device_type="switch", group_name="site1",
+                            status="up", last_message="4/4 replies", consecutive_failures=0, last_latency_ms=3.0, packet_loss=0.0, last_checked_at=NOW))
+        s.commit()
+    login(client, "admin", "Admin@123")
+    g = client.get("/api/topology").json()["graph"]
+    sw = next(n for n in g["nodes"] if n["name"] == "Core switch")
+    assert sw["metrics"]["latency_ms"] == 3.0 and sw["metrics"]["loss_pct"] == 0.0
+    assert next(e for e in g["edges"] if e["target"] == sw["id"])["metrics"]["latency_ms"] == 3.0
+    assert all(isinstance(n["metrics"], dict) for n in g["nodes"]) and all(isinstance(e["metrics"], dict) for e in g["edges"])

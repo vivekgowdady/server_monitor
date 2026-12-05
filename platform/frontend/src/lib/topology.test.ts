@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterByStatus, gridLayout, hierarchyLayout, loadPrefs, parents, savePrefs, sizeScale, summarize, type GNode, type Status } from "./topology";
+import { filterByStatus, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
 
 const n = (id: string, type: string, status: Status = "unknown"): GNode => ({ id, type, status, name: id, detail: "" });
 // hub → site A → server 1 → subnet → camera (down); site A → router (up); site B → server 2 (warning); lone device not linked
@@ -72,15 +72,55 @@ describe("prefs", () => {
     const mem = new Map<string, string>();
     const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
     expect(loadPrefs(store).layout).toBe("force");
-    savePrefs({ layout: "manual", size: "lg", labels: false, positions: { a: [1, 2] } }, store);
-    expect(loadPrefs(store)).toEqual({ layout: "manual", size: "lg", labels: false, positions: { a: [1, 2] } });
-    mem.set("infrapulse.topology", JSON.stringify({ layout: "spiral", size: 9, labels: "yes", positions: { a: [1], b: [1, NaN], c: [3, 4] } }));
-    expect(loadPrefs(store)).toEqual({ layout: "force", size: "md", labels: true, positions: { c: [3, 4] } });
+    savePrefs({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] } }, store);
+    expect(loadPrefs(store)).toEqual({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] } });
+    mem.set("infrapulse.topology", JSON.stringify({ layout: "spiral", size: 9, labels: "yes", overlay: "heat", positions: { a: [1], b: [1, NaN], c: [3, 4] } }));
+    expect(loadPrefs(store)).toEqual({ layout: "force", size: "md", labels: true, overlay: "status", positions: { c: [3, 4] } });
     mem.set("infrapulse.topology", "{not json");
     expect(loadPrefs(store).layout).toBe("force");
   });
   it("scales node sizes from Medium", () => {
     expect(sizeScale("md")).toBe(1);
     expect(sizeScale("xl")).toBeCloseTo(72 / 44);
+  });
+});
+
+describe("metric overlays", () => {
+  const m = (id: string, metrics: GNode["metrics"]): GNode => ({ ...n(id, "server", "up"), metrics });
+  const ns = [m("a", { cpu: 30, rx_kbs: 10 }), m("b", { cpu: 95, tx_kbs: 2048 }), m("c", {}), n("d", "router", "up"), m("e", { cpu: 70 })];
+  it("reads only measured values", () => {
+    expect(overlayValue(ns[0].metrics, "cpu")).toBe(30);
+    expect(overlayValue(ns[2].metrics, "cpu")).toBeNull();
+    expect(overlayValue(undefined, "cpu")).toBeNull();
+    expect(overlayValue(ns[1].metrics, "traffic")).toBe(2048);       // in + out; a missing side counts as 0 only when the other exists
+    expect(overlayValue(ns[2].metrics, "traffic")).toBeNull();
+  });
+  it("grades against the zones", () => {
+    expect(overlayLevel(30, "cpu")).toBe("ok");
+    expect(overlayLevel(70, "cpu")).toBe("warn");
+    expect(overlayLevel(95, "cpu")).toBe("crit");
+    expect(overlayLevel(5000, "traffic")).toBe("ok");                // no zones for traffic
+    expect(overlayLevel(null, "loss")).toBe("ok");
+  });
+  it("formats values", () => {
+    expect(overlayText(42.4, "cpu")).toBe("42%");
+    expect(overlayText(0.5, "loss")).toBe("0.5%");
+    expect(overlayText(3.25, "latency")).toBe("3.3 ms");
+    expect(overlayText(2048, "traffic")).toBe("2.0 MB/s");
+  });
+  it("ranks the top nodes, skipping unmeasured ones", () => {
+    expect(topBy(ns, "cpu", 2).map((x) => x.node.id)).toEqual(["b", "e"]);
+    expect(topBy(ns, "cpu").length).toBe(3);
+    expect(topBy(ns, "status")).toEqual([]);
+  });
+});
+
+describe("metricLines", () => {
+  it("lists only measured readings", () => {
+    expect(metricLines(undefined)).toEqual([]);
+    expect(metricLines({ at: "x" })).toEqual([]);
+    expect(metricLines({ cpu: 42.4, disk: 91, rx_kbs: 10, uptime_secs: 3700 })).toEqual(["CPU 42% · Disk 91%", "In 10.0 KB/s", "Up 1h 1m"]);
+    expect(metricLines({ latency_ms: 3.25, loss_pct: 0 })).toEqual(["Latency 3.3 ms · Loss 0%"]);
+    expect(metricLines({ connections: 12, max_connections: 100, tps: 3.5 })).toEqual(["Connections 12/100 · 3.5 tps"]);
   });
 });

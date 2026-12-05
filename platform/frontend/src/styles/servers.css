@@ -52,3 +52,7 @@ tr.machine-row:hover .srv-name-txt{color:var(--accent);}
 span.topo-stat{margin-left:4px;}
 .topo-stat i{width:10px;height:10px;border-radius:3px;display:inline-block;flex-shrink:0;}
 .topo-workspace.is-full{background:var(--bg);padding:14px;overflow:auto;}
+.topo-top{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:8px 12px;margin-bottom:14px;font-size:12px;}
+.topo-key{display:inline-flex;align-items:center;gap:6px 10px;flex-wrap:wrap;}
+.topo-key i{width:10px;height:10px;border-radius:3px;display:inline-block;margin-right:5px;vertical-align:-1px;}
+.topo-key .fchip{display:inline-flex;align-items:center;}

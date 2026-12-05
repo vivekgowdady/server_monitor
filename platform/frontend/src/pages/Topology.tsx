@@ -8,8 +8,10 @@ import Icon from "../components/Icon";
 import TopologyMap, { TYPE_NAME, type MapHandle, type TEdge, type TNode } from "../components/TopologyMap";
 import { api } from "../lib/api";
 import type { Summary } from "../lib/incidents";
+import { fmtAgo } from "../lib/format";
 import { every } from "../lib/poll";
-import { filterByStatus, LAYOUTS, loadPrefs, NODE_SIZES, savePrefs, sizeScale, summarize, type LayoutKind, type NodeSize, type Prefs } from "../lib/topology";
+import { filterByStatus, LAYOUTS, loadPrefs, metricLines, NODE_SIZES, OVERLAYS, overlayLevel, overlayText, overlayValue, savePrefs, sizeScale, STRUCTURAL, summarize, topBy,
+  type LayoutKind, type Metrics, type NodeSize, type Overlay, type Prefs } from "../lib/topology";
 
 type Status = "up" | "down" | "warning" | "unknown";
 type Node = { type: string; name: string; status: Status; detail: string; link: string };
@@ -81,6 +83,7 @@ function Details({ id, topo, onSelect }: { id: string; topo: Topo; onSelect: (id
         {n.status !== "unknown" && <span className={badge(n.status)}>{n.status}</span>}
       </div>
       {n.detail && <div className="text-muted" style={{ fontSize: 12, marginBottom: 10 }}>{n.detail}</div>}
+      <Health m={n.metrics} stale={n.status === "down"} />
       {srv && <>
         {srv.os && <Row k="OS" v={srv.os} />}
         {srv.hostname && <Row k="Hostname" v={srv.hostname} />}
@@ -199,6 +202,11 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
           <button type="button" className="btn btn-sm btn-ghost" title="Zoom out" aria-label="Zoom out" onClick={() => map.current?.zoomBy(0.8)}>−</button>
           <button type="button" className="btn btn-sm btn-ghost" title="Fit everything in view" onClick={() => map.current?.fit()}>Fit</button>
           <span className="topo-sep" />
+          <label className="topo-field">Show
+            <select className="an-select" value={prefs.overlay} onChange={(e) => set({ overlay: e.target.value as Overlay })}
+                    title="Colour nodes by their status, or by one reading">
+              {OVERLAYS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </select></label>
           <label className="topo-field">Layout
             <select className="an-select" value={prefs.layout} onChange={(e) => set({ layout: e.target.value as LayoutKind })}
                     title={LAYOUTS.find((l) => l.key === prefs.layout)?.hint}>
@@ -223,18 +231,66 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
           <button type="button" className="btn btn-sm btn-ghost" onClick={toggleFull}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
         </div>
       </div>
+      {prefs.overlay !== "status" && <TopStrip nodes={nodes} overlay={prefs.overlay} sel={sel} onSelect={onSelect} />}
       <div style={{ display: "grid", gridTemplateColumns: sel ? "minmax(0,1fr) minmax(260px,340px)" : "minmax(0,1fr)", gap: 14, alignItems: "start" }} className="topo-grid">
         <div className="panel" style={{ margin: 0, padding: 8 }}>
           {nodes.length <= 1
             ? <div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing matches</b>Clear the status filter or choose another site.</div>
             : <TopologyMap ref={map} nodes={nodes} edges={edges} selected={sel} onSelect={onSelect} height={full ? window.innerHeight - 110 : 620}
-                           layout={prefs.layout} scale={sizeScale(prefs.size)} labels={prefs.labels} saved={prefs.positions} relayout={relayout} />}
+                           layout={prefs.layout} scale={sizeScale(prefs.size)} labels={prefs.labels} overlay={prefs.overlay}
+                           saved={prefs.positions} relayout={relayout} />}
           <div className="text-muted" style={{ fontSize: 11, padding: "0 8px 4px" }}>
             Drag nodes to move them · scroll to zoom · click a node for details · click a legend entry to hide that type.
             Border = status; dashed line = internet / no VPN check; dotted = database.</div>
         </div>
         {details}
       </div>
+    </div>
+  );
+}
+
+const LEVEL_COLOR = { ok: "var(--green)", warn: "var(--yellow)", crit: "var(--red)" } as const;
+
+/** With a reading chosen: its colour key and the five highest nodes (click one to select it). */
+function TopStrip({ nodes, overlay, sel, onSelect }: { nodes: TNode[]; overlay: Overlay; sel: string | null; onSelect: (id: string) => void }) {
+  const o = OVERLAYS.find((x) => x.key === overlay)!;
+  const top = topBy(nodes, overlay);
+  const devices = nodes.filter((n) => !STRUCTURAL.has(n.type));
+  const measured = devices.filter((n) => overlayValue(n.metrics, overlay) != null).length;
+  const unit = (v: number) => overlayText(v, overlay);
+  return (
+    <div className="panel topo-top">
+      <span className="text-muted">{o.label}: {measured} of {devices.length} devices report it.</span>
+      {o.zones && <span className="topo-key">
+        <span><i style={{ background: LEVEL_COLOR.ok }} />below {unit(o.zones[0])}</span>
+        <span><i style={{ background: LEVEL_COLOR.warn }} />{unit(o.zones[0])}+</span>
+        <span><i style={{ background: LEVEL_COLOR.crit }} />{unit(o.zones[1])}+</span></span>}
+      {top.length > 0 && <span className="topo-key">Highest
+        {top.map(({ node, value }) => (
+          <button key={node.id} type="button" className={`fchip${sel === node.id ? " active" : ""}`} onClick={() => onSelect(node.id)}>
+            <i style={{ background: LEVEL_COLOR[overlayLevel(value, overlay)] }} />{node.name} · {unit(value)}</button>))}</span>}
+    </div>
+  );
+}
+
+/** A node's latest readings: bars for CPU / RAM / disk, then traffic, latency, ports, uptime, connections. */
+function Health({ m, stale }: { m?: Metrics; stale: boolean }) {
+  const bars = (["cpu", "ram", "disk"] as const).filter((k) => m?.[k] != null);
+  const rest = metricLines(m && { ...m, cpu: undefined, ram: undefined, disk: undefined });
+  if (!m || (!bars.length && !rest.length)) return null;
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div className="text-muted" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".6px", fontWeight: 700, margin: "4px 0 6px" }}>
+        {stale ? "Last reported" : "Health"}{m.at ? ` · ${fmtAgo(m.at)}` : ""}</div>
+      {bars.map((k) => {
+        const v = m[k]!;
+        return (
+          <div key={k} style={{ fontSize: 12, marginBottom: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}><span className="text-muted">{k.toUpperCase()}</span><b>{overlayText(v, k)}</b></div>
+            <div className="progress-bar" style={{ marginTop: 3 }}><div className="progress-fill" style={{ width: `${Math.min(v, 100)}%`, background: LEVEL_COLOR[overlayLevel(v, k)] }} /></div>
+          </div>);
+      })}
+      {rest.map((l) => <div key={l} style={{ fontSize: 12, padding: "2px 0" }}>{l}</div>)}
     </div>
   );
 }

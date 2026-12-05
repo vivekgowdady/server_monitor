@@ -3,8 +3,8 @@ import * as echarts from "echarts/core";
 import { GraphChart } from "echarts/charts";
 import { LegendComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { gridLayout, hierarchyLayout, metricLines, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { circularLayout, forceLayout, gridLayout, hierarchyLayout, metricLines, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
 
@@ -73,7 +73,8 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
   const drawn = useRef<string | null>(null);     // layout + relayout of the last full draw
   const select = useRef(onSelect);
   select.current = onSelect;
-  const baseZoom = () => (layout === "force" && (chart.current?.getWidth() ?? 1000) < 600 ? 0.55 : 1);
+  const [fitReq, setFitReq] = useState(0);      // bumped by fit(): redraw framed around every node
+  const fitDone = useRef(0);
 
   useImperativeHandle(handle, () => ({
     zoomBy: (f) => {
@@ -82,7 +83,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
       const z = (c.getOption() as { series?: { zoom?: number }[] }).series?.[0]?.zoom ?? 1;
       c.setOption({ series: [{ zoom: Math.min(8, Math.max(0.1, z * f)) }] });
     },
-    fit: () => chart.current?.setOption({ series: [{ zoom: baseZoom(), center: null }] }),
+    fit: () => setFitReq((n) => n + 1),
     exportSvg: () => chart.current?.getDataURL({ type: "svg", backgroundColor: token("--bg2") || "#fff" }) ?? null,
     positions: () => (chart.current ? Object.fromEntries(readPositions(chart.current)) : {}),
   }));
@@ -108,10 +109,20 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     // Otherwise keep where nodes already are, so a click or the 30 s refresh doesn't re-shuffle the map.
     const pos = full ? new Map<string, Pos>() : readPositions(c);
     const w = c.getWidth(), h = c.getHeight() - 40;
-    let placed: Map<string, Pos> | null = null;    // positions for the fixed layouts
-    if (layout === "hierarchy" || layout === "manual") placed = hierarchyLayout(nodes, edges, w, h);
-    else if (layout === "grid") placed = gridLayout(nodes, w);
-    if (layout === "manual" && saved && placed) for (const [id, p] of Object.entries(saved)) placed.set(id, p);
+    // Every layout is worked out here and drawn with fixed positions, so the view always frames the whole map
+    // (the chart's own force layout let nodes drift off the canvas). Only new nodes need placing on a refresh.
+    let placed: Map<string, Pos> | null = null;
+    if (nodes.some((n) => !pos.has(n.id))) {
+      if (layout === "force") placed = forceLayout(nodes, edges, w, h, pos);
+      else if (layout === "circular") placed = circularLayout(nodes, edges, w, h);
+      else if (layout === "grid") placed = gridLayout(nodes, w);
+      else placed = hierarchyLayout(nodes, edges, w, h);
+      if (layout === "manual" && saved) for (const [id, p] of Object.entries(saved)) placed.set(id, p);
+    }
+    const refit = full || fitDone.current !== fitReq;
+    fitDone.current = fitReq;
+    const at = (id: string): Pos => pos.get(id) ?? placed?.get(id) ?? [0, 0];
+    const box = viewBox(nodes.map((n) => at(n.id)), c.getWidth(), c.getHeight());
     const neighbours = new Set<string>();
     if (selected) for (const e of edges) { if (e.source === selected) neighbours.add(e.target); if (e.target === selected) neighbours.add(e.source); }
     c.setOption({
@@ -127,10 +138,8 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
       },
       legend: { bottom: 0, data: CATEGORIES.map((x) => x.name), textStyle: { color: muted, fontSize: 11 }, itemWidth: 12, itemHeight: 10 },
       series: [{
-        type: "graph", layout: placed ? "none" : layout, roam: true, bottom: 40, top: 20, left: 20, right: 20, draggable: true,
-        ...(full ? { zoom: baseZoom(), center: null } : {}),
-        force: { repulsion: 420 * scale, edgeLength: [60 * scale, 150 * scale], gravity: 0.06, friction: 0.2, layoutAnimation: true },
-        circular: { rotateLabel: false },
+        type: "graph", layout: "none", roam: true, draggable: true, ...box,
+        ...(refit ? { zoom: 1, center: null } : {}),
         categories: CATEGORIES.map((x) => ({ name: x.name, itemStyle: { color: token(x.color) || x.color }, symbol: x.symbol })),
         label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate",
                  formatter: (p: { data: { name: string; reading?: string } }) => p.data.reading ? `${p.data.name}
@@ -142,8 +151,7 @@ ${p.data.reading}` : p.data.name },
           const cat = catOf(n.type), def = CATEGORIES[cat];
           const dim = selected && n.id !== selected && !neighbours.has(n.id);
           const size = Math.round(def.size * scale);
-          const at = pos.get(n.id) ?? placed?.get(n.id);
-          const pinHub = layout === "force" && n.type === "hub";
+          const [x, y] = at(n.id);
           // Metric view: border by the reading's zone; nodes without that reading fade back.
           const value = overlay === "status" ? null : overlayValue(n.metrics, overlay);
           const unmeasured = overlay !== "status" && value == null;
@@ -152,7 +160,7 @@ ${p.data.reading}` : p.data.name },
           return {
             ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? size + 8 : size,
             reading: value != null ? overlayText(value, overlay) : undefined,
-            fixed: pinHub, x: pinHub && !at ? w / 2 : at?.[0], y: pinHub && !at ? h / 2 : at?.[1],
+            x, y,
             itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : unmeasured || n.status === "unknown" ? 1 : 3,
                          opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
             label: { show: labels && (n.type !== "subnet" || !!selected || nodes.length < 60 || n.id === selected), opacity: dim ? 0.3 : 1,
@@ -170,11 +178,26 @@ ${p.data.reading}` : p.data.name },
     }, full);                                      // later updates merge, so the user's zoom and pan stay
     drawn.current = key;
     // `saved` is left out on purpose: it is only read on a full draw (a layout or relayout change).
-  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout]);
+  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout, fitReq]);
 
   return <div ref={ref} style={{ height, width: "100%" }} />;
 });
 export default TopologyMap;
+
+/**
+ * Where on the canvas to draw the map: the nodes' extent, fitted at its own aspect ratio (so shapes aren't
+ * stretched) inside the canvas less room for labels and the legend. Percentages, so it follows resizes.
+ */
+function viewBox(points: Pos[], width: number, height: number) {
+  const pad = 44, legend = 40;
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+  const bw = Math.max(1, Math.max(...xs) - Math.min(...xs)), bh = Math.max(1, Math.max(...ys) - Math.min(...ys));
+  const aw = Math.max(1, width - 2 * pad), ah = Math.max(1, height - legend - 2 * pad);
+  const scale = Math.min(aw / bw, ah / bh, 1.6);  // a tiny map isn't blown up past 1.6×
+  const w = Math.max(1, bw * scale), h = Math.max(1, bh * scale);
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  return { left: pct((width - w) / 2, width), top: pct(pad + (ah - h) / 2, height), width: pct(w, width), height: pct(h, height) };
+}
 
 function esc(s: string): string {
   return String(s ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);

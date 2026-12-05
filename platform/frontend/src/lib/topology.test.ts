@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterByStatus, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
+import { circularLayout, filterByStatus, forceLayout, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
 
 const n = (id: string, type: string, status: Status = "unknown"): GNode => ({ id, type, status, name: id, detail: "" });
 // hub → site A → server 1 → subnet → camera (down); site A → router (up); site B → server 2 (warning); lone device not linked
@@ -122,5 +122,43 @@ describe("metricLines", () => {
     expect(metricLines({ cpu: 42.4, disk: 91, rx_kbs: 10, uptime_secs: 3700 })).toEqual(["CPU 42% · Disk 91%", "In 10.0 KB/s", "Up 1h 1m"]);
     expect(metricLines({ latency_ms: 3.25, loss_pct: 0 })).toEqual(["Latency 3.3 ms · Loss 0%"]);
     expect(metricLines({ connections: 12, max_connections: 100, tps: 3.5 })).toEqual(["Connections 12/100 · 3.5 tps"]);
+  });
+});
+
+describe("forceLayout", () => {
+  const dist = (p: Map<string, [number, number]>, a: string, b: string) => Math.hypot(p.get(a)![0] - p.get(b)![0], p.get(a)![1] - p.get(b)![1]);
+  it("places every node at a finite spot, connected nodes nearer than the rest, none on top of another", () => {
+    const pos = forceLayout(nodes, edges, 800, 600);
+    expect(pos.size).toBe(nodes.length);
+    expect([...pos.values()].every(([x, y]) => isFinite(x) && isFinite(y))).toBe(true);
+    const linked = edges.map((e) => dist(pos, e.source, e.target));
+    const ids = nodes.map((x) => x.id);
+    const all = ids.flatMap((a, i) => ids.slice(i + 1).map((b) => dist(pos, a, b)));
+    expect(linked.reduce((a, b) => a + b) / linked.length).toBeLessThan(all.reduce((a, b) => a + b) / all.length);
+    expect(Math.min(...all)).toBeGreaterThan(25);
+  });
+  it("gives the same picture every time", () => {
+    expect([...forceLayout(nodes, edges, 800, 600)]).toEqual([...forceLayout(nodes, edges, 800, 600)]);
+  });
+  it("handles empty and single-node maps", () => {
+    expect(forceLayout([], [], 800, 600).size).toBe(0);
+    expect(forceLayout([n("hub", "hub")], [], 800, 600).size).toBe(1);
+  });
+  it("lays out a 400-node network quickly", () => {
+    const big = [n("hub", "hub"), ...Array.from({ length: 399 }, (_, i) => n(`d${i}`, "server"))];
+    const bigEdges = big.slice(1).map((x, i) => ({ source: i < 20 ? "hub" : `d${i % 20}`, target: x.id }));
+    const t0 = performance.now();
+    const pos = forceLayout(big, bigEdges, 1200, 620);
+    expect(pos.size).toBe(400);
+    expect(performance.now() - t0).toBeLessThan(3000);
+  });
+});
+
+describe("circularLayout", () => {
+  it("puts every node on one circle", () => {
+    const pos = circularLayout(nodes, edges, 800, 600);
+    const radii = [...pos.values()].map(([x, y]) => Math.hypot(x, y));
+    expect(pos.size).toBe(nodes.length);
+    expect(Math.max(...radii) - Math.min(...radii)).toBeLessThan(1);
   });
 });

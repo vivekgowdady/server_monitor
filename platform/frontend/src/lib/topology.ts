@@ -85,6 +85,80 @@ export function hierarchyLayout(nodes: GNode[], edges: GEdge[], width: number, h
   return out;
 }
 
+/**
+ * Force-directed layout (Fruchterman-Reingold): linked nodes pull together, all nodes push apart, a light pull
+ * keeps the graph round. Runs to completion here, so the map gets finished positions that always fit the view
+ * (the chart's own live force layout lets nodes drift off the canvas). Deterministic: the same network gives the
+ * same picture. `seeds` keeps known nodes near where they were. O(n² × iterations), with fewer iterations for
+ * bigger networks (about 60 M steps at most).
+ */
+export function forceLayout(nodes: GNode[], edges: GEdge[], width: number, height: number, seeds?: Map<string, Pos>): Map<string, Pos> {
+  const n = nodes.length;
+  const out = new Map<string, Pos>();
+  if (n === 0) return out;
+  const index = new Map(nodes.map((x, i) => [x.id, i]));
+  const start = hierarchyLayout(nodes, edges, width, height);
+  const px = new Float64Array(n), py = new Float64Array(n);
+  nodes.forEach((x, i) => {
+    const p = seeds?.get(x.id) ?? start.get(x.id) ?? [0, 0];
+    px[i] = p[0] + (i % 7) * 0.37;                // nudge apart nodes that start on the same spot
+    py[i] = p[1] + (i % 5) * 0.29;
+  });
+  const links: [number, number][] = [];
+  for (const e of edges) {
+    const a = index.get(e.source), b = index.get(e.target);
+    if (a !== undefined && b !== undefined && a !== b) links.push([a, b]);
+  }
+  const k = Math.max(40, Math.sqrt((Math.max(width, 400) * Math.max(height, 300)) / n) * 0.75);   // ideal spacing
+  const iterations = Math.max(40, Math.min(300, Math.round(6e7 / (n * n + 1))));
+  const dx = new Float64Array(n), dy = new Float64Array(n);
+  let temp = Math.max(width, height) / 8;
+  // The pull toward the middle is weaker sideways on a wide canvas, so the map takes the canvas's shape
+  // instead of a circle that would have to be shrunk to fit the height.
+  const gravity = 0.05 * (k / 40);
+  const squash = Math.min(1, Math.max(0.25, (height / Math.max(width, 1)) ** 2));
+  for (let it = 0; it < iterations; it++) {
+    dx.fill(0); dy.fill(0);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const vx = px[i] - px[j], vy = py[i] - py[j];
+      const f = (k * k) / Math.max(vx * vx + vy * vy, 0.01);
+      dx[i] += vx * f; dy[i] += vy * f; dx[j] -= vx * f; dy[j] -= vy * f;
+    }
+    for (const [a, b] of links) {
+      const vx = px[a] - px[b], vy = py[a] - py[b];
+      const f = (Math.sqrt(vx * vx + vy * vy) / k) * 0.55;     // softer than textbook, so shared neighbours don't stack
+      dx[a] -= vx * f; dy[a] -= vy * f; dx[b] += vx * f; dy[b] += vy * f;
+    }
+    let cx = 0, cy = 0;
+    for (let i = 0; i < n; i++) { cx += px[i]; cy += py[i]; }
+    cx /= n; cy /= n;
+    for (let i = 0; i < n; i++) {
+      const gx = dx[i] - (px[i] - cx) * gravity * squash, gy = dy[i] - (py[i] - cy) * gravity;
+      const len = Math.sqrt(gx * gx + gy * gy);
+      if (len > 0) { const step = Math.min(len, temp) / len; px[i] += gx * step; py[i] += gy * step; }
+    }
+    temp = Math.max(1, temp * 0.96);
+  }
+  nodes.forEach((x, i) => out.set(x.id, [Math.round(px[i] * 10) / 10, Math.round(py[i] * 10) / 10]));
+  return out;
+}
+
+/** Every node on one circle, in hierarchy order so a site's nodes sit together. */
+export function circularLayout(nodes: GNode[], edges: GEdge[], width: number, height: number): Map<string, Pos> {
+  const rows = hierarchyLayout(nodes, edges, width, height);
+  const order = [...nodes].sort((a, b) => {
+    const pa = rows.get(a.id)!, pb = rows.get(b.id)!;
+    return pa[1] - pb[1] || pa[0] - pb[0];
+  });
+  const r = Math.max(Math.min(width, height) / 2, (order.length * 60) / (2 * Math.PI));   // at least 60 px apart
+  const out = new Map<string, Pos>();
+  order.forEach((x, i) => {
+    const a = (2 * Math.PI * i) / order.length - Math.PI / 2;
+    out.set(x.id, [Math.round(r * Math.cos(a) * 10) / 10, Math.round(r * Math.sin(a) * 10) / 10]);
+  });
+  return out;
+}
+
 /** Rows of nodes, grouped by type in the order the types first appear. */
 export function gridLayout(nodes: GNode[], width: number): Map<string, Pos> {
   const types: string[] = [];

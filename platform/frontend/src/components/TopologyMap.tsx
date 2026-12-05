@@ -3,7 +3,8 @@ import * as echarts from "echarts/core";
 import { GraphChart } from "echarts/charts";
 import { LegendComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { gridLayout, hierarchyLayout, type LayoutKind, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
 
@@ -12,7 +13,7 @@ echarts.use([GraphChart, LegendComponent, TooltipComponent, SVGRenderer]);
 export type TNode = { id: string; type: string; name: string; status: "up" | "down" | "warning" | "unknown"; detail: string; link: string | null; engine?: string };
 export type TEdge = { source: string; target: string; kind: string; status: string | null; label: string };
 
-/** Legend groups, in order; each node type belongs to one. */
+/** Legend groups, in order; each node type belongs to one. Sizes are for the Medium node size. */
 export const CATEGORIES: { name: string; color: string; symbol: string; size: number; types: string[] }[] = [
   { name: "Monitoring server", color: "--accent", symbol: "roundRect", size: 46, types: ["hub"] },
   { name: "Sites & cloud regions", color: "--g-violet-b", symbol: "roundRect", size: 34, types: ["site", "cloud-region"] },
@@ -29,14 +30,60 @@ export const TYPE_NAME: Record<string, string> = { hub: "Monitoring server", sit
   "public-ip": "Public IP", database: "Database", ec2: "EC2 instance", rds: "RDS database", dvr: "DVR / NVR", router: "Router", switch: "Switch",
   firewall: "Firewall", access_point: "Access point", camera: "Camera", printer: "Printer", ups: "UPS", device: "Device", other: "Device" };
 
-export default function TopologyMap({ nodes, edges, selected, onSelect, height }: {
+/** What the workspace toolbar can do to the map. */
+export type MapHandle = {
+  zoomBy: (factor: number) => void;
+  fit: () => void;
+  /** The map as an SVG data URL, or null before it is drawn. */
+  exportSvg: () => string | null;
+  /** Where every node is now (data coordinates), for saving a manual layout. */
+  positions: () => Record<string, Pos>;
+};
+
+type Props = {
   nodes: TNode[]; edges: TEdge[]; selected: string | null; onSelect: (id: string | null) => void; height: number;
-}) {
+  layout?: LayoutKind;
+  /** Node size factor: 1 = Medium. */
+  scale?: number;
+  labels?: boolean;
+  /** Saved positions for the manual layout. */
+  saved?: Record<string, Pos>;
+  /** Change it to lay the map out again from scratch (e.g. after resetting a manual layout). */
+  relayout?: number;
+};
+
+type ModelData = { count(): number; getId(i: number): string; getItemLayout(i: number): [number, number] };
+function readPositions(c: echarts.ECharts): Map<string, Pos> {
+  const pos = new Map<string, Pos>();
+  try {
+    const data = (c as unknown as { getModel(): { getSeriesByIndex(i: number): { getData(): ModelData } | undefined } })
+      .getModel().getSeriesByIndex(0)?.getData();
+    if (data) for (let i = 0; i < data.count(); i++) { const l = data.getItemLayout(i); if (l && isFinite(l[0])) pos.set(data.getId(i), [l[0], l[1]]); }
+  } catch { /* not drawn yet */ }
+  return pos;
+}
+
+const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
+  { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, saved, relayout = 0 }, handle) {
   const ref = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
-  const drawn = useRef(false);
+  const drawn = useRef<string | null>(null);     // layout + relayout of the last full draw
   const select = useRef(onSelect);
   select.current = onSelect;
+  const baseZoom = () => (layout === "force" && (chart.current?.getWidth() ?? 1000) < 600 ? 0.55 : 1);
+
+  useImperativeHandle(handle, () => ({
+    zoomBy: (f) => {
+      const c = chart.current;
+      if (!c) return;
+      const z = (c.getOption() as { series?: { zoom?: number }[] }).series?.[0]?.zoom ?? 1;
+      c.setOption({ series: [{ zoom: Math.min(8, Math.max(0.1, z * f)) }] });
+    },
+    fit: () => chart.current?.setOption({ series: [{ zoom: baseZoom(), center: null }] }),
+    exportSvg: () => chart.current?.getDataURL({ type: "svg", backgroundColor: token("--bg2") || "#fff" }) ?? null,
+    positions: () => (chart.current ? Object.fromEntries(readPositions(chart.current)) : {}),
+  }));
+
   useEffect(() => {
     if (!ref.current) return;
     const c = echarts.init(ref.current, undefined, { renderer: "svg" });
@@ -46,20 +93,22 @@ export default function TopologyMap({ nodes, edges, selected, onSelect, height }
     const ro = new ResizeObserver(() => c.resize());
     ro.observe(ref.current);
     const unfix = fixZoomedPointer(ref.current);
-    return () => { unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = false; };
+    return () => { unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = null; };
   }, []);
+
   useEffect(() => {
     const c = chart.current;
     if (!c) return;
     const text = token("--text"), muted = token("--text-muted"), bg = token("--bg2"), border = token("--border-strong") || token("--border");
-    // Keep where nodes already are, so a click or the 30 s refresh doesn't re-shuffle the map.
-    const pos = new Map<string, [number, number]>();
-    try {
-      const data = (c as unknown as { getModel(): { getSeriesByIndex(i: number): { getData(): { count(): number; getId(i: number): string; getItemLayout(i: number): [number, number] } } | undefined } })
-        .getModel().getSeriesByIndex(0)?.getData();
-      if (data) for (let i = 0; i < data.count(); i++) { const l = data.getItemLayout(i); if (l && isFinite(l[0])) pos.set(data.getId(i), [l[0], l[1]]); }
-    } catch { /* first draw */ }
-    const first = !drawn.current;
+    const key = `${layout}:${relayout}`;
+    const full = drawn.current !== key;            // first draw, or a new layout: start from scratch
+    // Otherwise keep where nodes already are, so a click or the 30 s refresh doesn't re-shuffle the map.
+    const pos = full ? new Map<string, Pos>() : readPositions(c);
+    const w = c.getWidth(), h = c.getHeight() - 40;
+    let placed: Map<string, Pos> | null = null;    // positions for the fixed layouts
+    if (layout === "hierarchy" || layout === "manual") placed = hierarchyLayout(nodes, edges, w, h);
+    else if (layout === "grid") placed = gridLayout(nodes, w);
+    if (layout === "manual" && saved && placed) for (const [id, p] of Object.entries(saved)) placed.set(id, p);
     const neighbours = new Set<string>();
     if (selected) for (const e of edges) { if (e.source === selected) neighbours.add(e.target); if (e.target === selected) neighbours.add(e.source); }
     c.setOption({
@@ -68,29 +117,34 @@ export default function TopologyMap({ nodes, edges, selected, onSelect, height }
         backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text"), fontSize: 12 },
         formatter: (p: { dataType: string; data: TNode & TEdge }) => {
           const d = p.data;
-          if (p.dataType === "edge") return d.label || "";
+          if (p.dataType === "edge") return esc(d.label || "");
           return `<b>${esc(d.name)}</b><br/>${TYPE_NAME[d.type] ?? d.type}${d.status !== "unknown" ? ` · ${d.status}` : ""}${d.detail ? `<br/><span style="opacity:.8">${esc(d.detail)}</span>` : ""}`;
         },
       },
       legend: { bottom: 0, data: CATEGORIES.map((x) => x.name), textStyle: { color: muted, fontSize: 11 }, itemWidth: 12, itemHeight: 10 },
       series: [{
-        type: "graph", layout: "force", roam: true, bottom: 40, draggable: true,
-        ...(first ? { zoom: c.getWidth() < 600 ? 0.55 : 1 } : {}),
-        force: { repulsion: 420, edgeLength: [60, 150], gravity: 0.06, friction: 0.2, layoutAnimation: true },
+        type: "graph", layout: placed ? "none" : layout, roam: true, bottom: 40, top: 20, left: 20, right: 20, draggable: true,
+        ...(full ? { zoom: baseZoom(), center: null } : {}),
+        force: { repulsion: 420 * scale, edgeLength: [60 * scale, 150 * scale], gravity: 0.06, friction: 0.2, layoutAnimation: true },
+        circular: { rotateLabel: false },
         categories: CATEGORIES.map((x) => ({ name: x.name, itemStyle: { color: token(x.color) || x.color }, symbol: x.symbol })),
-        label: { show: true, position: "bottom", fontSize: 11, color: text, distance: 4, width: 130, overflow: "truncate" },
+        label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate" },
         labelLayout: { hideOverlap: true },
         emphasis: { focus: "adjacency", lineStyle: { width: 3 } },
-        lineStyle: { color: border, width: 1.4, curveness: 0.06, opacity: 0.9 },
+        lineStyle: { color: border, width: 1.4, curveness: layout === "circular" ? 0.25 : 0.06, opacity: 0.9 },
         data: nodes.map((n) => {
           const cat = catOf(n.type), def = CATEGORIES[cat];
           const dim = selected && n.id !== selected && !neighbours.has(n.id);
+          const size = Math.round(def.size * scale);
+          const at = pos.get(n.id) ?? placed?.get(n.id);
+          const pinHub = layout === "force" && n.type === "hub";
           return {
-            ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? def.size + 8 : def.size,
-            fixed: n.type === "hub", x: n.type === "hub" ? c.getWidth() / 2 : pos.get(n.id)?.[0], y: n.type === "hub" ? (c.getHeight() - 40) / 2 : pos.get(n.id)?.[1],
+            ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? size + 8 : size,
+            fixed: pinHub, x: pinHub && !at ? w / 2 : at?.[0], y: pinHub && !at ? h / 2 : at?.[1],
             itemStyle: { color: token(def.color) || def.color, borderColor: n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]), borderWidth: n.status === "unknown" ? 1 : 3,
                          opacity: dim ? 0.25 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
-            label: { show: n.type !== "subnet" || !!selected || nodes.length < 60, opacity: dim ? 0.3 : 1, fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
+            label: { show: labels && (n.type !== "subnet" || !!selected || nodes.length < 60 || n.id === selected), opacity: dim ? 0.3 : 1,
+                     fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
           };
         }),
         links: edges.map((e) => {
@@ -101,11 +155,14 @@ export default function TopologyMap({ nodes, edges, selected, onSelect, height }
                    opacity: selected && !on ? 0.2 : 0.9 } };
         }),
       }],
-    }, first);                                     // later updates merge, so the user's zoom and pan stay
-    drawn.current = true;
-  }, [nodes, edges, selected]);
+    }, full);                                      // later updates merge, so the user's zoom and pan stay
+    drawn.current = key;
+    // `saved` is left out on purpose: it is only read on a full draw (a layout or relayout change).
+  }, [nodes, edges, selected, layout, scale, labels, relayout]);
+
   return <div ref={ref} style={{ height, width: "100%" }} />;
-}
+});
+export default TopologyMap;
 
 function esc(s: string): string {
   return String(s ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);

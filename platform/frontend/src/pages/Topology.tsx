@@ -1,10 +1,15 @@
-/** Network → Topology: a map of every server with its networks, public IP, databases, devices and cloud, a per-server list, and site cards. */
-import { useEffect, useMemo, useState } from "react";
+/**
+ * Network → Topology: a workspace with a live map of every server and its networks, public IP, databases, devices and
+ * cloud (toolbar, status filters, layouts, node sizes, saved positions, fullscreen, export), a per-server list, and site cards.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
-import TopologyMap, { TYPE_NAME, type TEdge, type TNode } from "../components/TopologyMap";
+import TopologyMap, { TYPE_NAME, type MapHandle, type TEdge, type TNode } from "../components/TopologyMap";
 import { api } from "../lib/api";
+import type { Summary } from "../lib/incidents";
 import { every } from "../lib/poll";
+import { filterByStatus, LAYOUTS, loadPrefs, NODE_SIZES, savePrefs, sizeScale, summarize, type LayoutKind, type NodeSize, type Prefs } from "../lib/topology";
 
 type Status = "up" | "down" | "warning" | "unknown";
 type Node = { type: string; name: string; status: Status; detail: string; link: string };
@@ -147,6 +152,95 @@ function ServersTab({ servers, q, onMap }: { servers: Srv[]; q: string; onMap: (
   );
 }
 
+/** The map with its toolbar: zoom, fit, layout, node size, labels, saved layout, refresh, export and fullscreen. */
+function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details }: {
+  nodes: TNode[]; edges: TEdge[]; sel: string | null; onSelect: (id: string | null) => void;
+  onRefresh: () => void; updated: Date | null; details: React.ReactNode;
+}) {
+  const map = useRef<MapHandle>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
+  const [relayout, setRelayout] = useState(0);
+  const [full, setFull] = useState(false);
+  const [note, setNote] = useState("");
+  useEffect(() => savePrefs(prefs), [prefs]);
+  useEffect(() => {
+    const on = () => setFull(!!box.current && document.fullscreenElement === box.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(""), 2500); return () => clearTimeout(t); }, [note]);
+
+  const set = (p: Partial<Prefs>) => setPrefs((old) => ({ ...old, ...p }));
+  const saveLayout = () => {
+    set({ layout: "manual", positions: { ...prefs.positions, ...map.current?.positions() } });
+    setNote("Layout saved in this browser");
+  };
+  const resetLayout = () => { set({ positions: {} }); setRelayout((r) => r + 1); };
+  const exportSvg = () => {
+    const url = map.current?.exportSvg();
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `topology-${new Date().toISOString().slice(0, 10)}.svg`;
+    a.click();
+  };
+  const toggleFull = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else box.current?.requestFullscreen?.().catch(() => setNote("Fullscreen isn't available in this browser"));
+  };
+  const saved = Object.keys(prefs.positions).length > 0;
+
+  return (
+    <div ref={box} className={`topo-workspace${full ? " is-full" : ""}`}>
+      <div className="panel topo-toolbar">
+        <div className="topo-tools" role="toolbar" aria-label="Map view">
+          <button type="button" className="btn btn-sm btn-ghost" title="Zoom in" aria-label="Zoom in" onClick={() => map.current?.zoomBy(1.25)}>+</button>
+          <button type="button" className="btn btn-sm btn-ghost" title="Zoom out" aria-label="Zoom out" onClick={() => map.current?.zoomBy(0.8)}>−</button>
+          <button type="button" className="btn btn-sm btn-ghost" title="Fit everything in view" onClick={() => map.current?.fit()}>Fit</button>
+          <span className="topo-sep" />
+          <label className="topo-field">Layout
+            <select className="an-select" value={prefs.layout} onChange={(e) => set({ layout: e.target.value as LayoutKind })}
+                    title={LAYOUTS.find((l) => l.key === prefs.layout)?.hint}>
+              {LAYOUTS.map((l) => <option key={l.key} value={l.key} disabled={l.key === "manual" && !saved && prefs.layout !== "manual"}>{l.label}</option>)}
+            </select></label>
+          <label className="topo-field">Nodes
+            <select className="an-select" value={prefs.size} onChange={(e) => set({ size: e.target.value as NodeSize })}>
+              {NODE_SIZES.map((s) => <option key={s.key} value={s.key}>{s.label} · {s.px}px</option>)}
+            </select></label>
+          <label className="topo-field"><input type="checkbox" checked={prefs.labels} onChange={(e) => set({ labels: e.target.checked })} />Labels</label>
+          <span className="topo-sep" />
+          <button type="button" className="btn btn-sm btn-ghost" title="Keep every node where it is now (saved in this browser)" onClick={saveLayout}>Save layout</button>
+          {prefs.layout === "manual" && saved &&
+            <button type="button" className="btn btn-sm btn-ghost" title="Forget the saved positions" onClick={resetLayout}>Reset layout</button>}
+          {note && <span className="text-muted" role="status" style={{ fontSize: 12 }}>{note}</span>}
+        </div>
+        <div className="topo-tools">
+          <span className="live-badge" title="Device status comes from the monitoring checks; the map refreshes every 30 s">
+            <span className="pulse" />Live{updated ? ` · ${updated.toLocaleTimeString()}` : ""}</span>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onRefresh}>Refresh</button>
+          <button type="button" className="btn btn-sm btn-ghost" title="Download the map as an SVG picture" onClick={exportSvg}>Export</button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={toggleFull}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: sel ? "minmax(0,1fr) minmax(260px,340px)" : "minmax(0,1fr)", gap: 14, alignItems: "start" }} className="topo-grid">
+        <div className="panel" style={{ margin: 0, padding: 8 }}>
+          {nodes.length <= 1
+            ? <div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing matches</b>Clear the status filter or choose another site.</div>
+            : <TopologyMap ref={map} nodes={nodes} edges={edges} selected={sel} onSelect={onSelect} height={full ? window.innerHeight - 110 : 620}
+                           layout={prefs.layout} scale={sizeScale(prefs.size)} labels={prefs.labels} saved={prefs.positions} relayout={relayout} />}
+          <div className="text-muted" style={{ fontSize: 11, padding: "0 8px 4px" }}>
+            Drag nodes to move them · scroll to zoom · click a node for details · click a legend entry to hide that type.
+            Border = status; dashed line = internet / no VPN check; dotted = database.</div>
+        </div>
+        {details}
+      </div>
+    </div>
+  );
+}
+
+const STATUS_LABEL: Record<Status, string> = { up: "Online", down: "Offline", warning: "Warning", unknown: "Unknown" };
+
 const TABS = [["map", "Map"], ["servers", "Servers"], ["sites", "Sites"]] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -159,17 +253,21 @@ export default function Topology() {
   const [site, setSite] = useState("");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string | null>(null);
-  useEffect(() => {
-    const load = () => api<Topo>("/topology").then((r) => { setTopo(r); setErr(""); }).catch((e) => setErr(e.message));
-    load(); return every(load, 30000);
+  const [show, setShow] = useState<Set<Status>>(() => new Set());   // map status filter; empty = everything
+  const [alerts, setAlerts] = useState<number | null>(null);
+  const [updated, setUpdated] = useState<Date | null>(null);
+  const load = useCallback(() => {
+    api<Topo>("/topology").then((r) => { setTopo(r); setErr(""); setUpdated(new Date()); }).catch((e) => setErr(e.message));
+    api<Summary>("/incidents/summary").then((s) => setAlerts(s.open + s.acknowledged)).catch(() => setAlerts(null));
   }, []);
+  useEffect(() => { load(); return every(load, 30000); }, [load]);
   const all = topo?.sites ?? [];
   const shown = all.filter((s) => kind === "all" || (kind === "problems" ? s.health === "down" || s.health === "warning" : s.kind === kind));
-  const counts = useMemo(() => {
-    const c = { up: 0, warning: 0, down: 0, unknown: 0 } as Record<Status, number>;
-    for (const n of topo?.graph.nodes ?? []) if (n.type !== "hub" && n.type !== "site" && n.type !== "cloud-region" && n.type !== "subnet" && n.type !== "public-ip") c[n.status]++;
-    return c;
-  }, [topo]);
+  const counts = useMemo(() => summarize(topo?.graph.nodes ?? [], topo?.graph.edges ?? []), [topo]);
+  const toggleStatus = (k: Status) => {
+    setShow((old) => { const n = new Set(old); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+    setSel(null);
+  };
 
   // Map filter: one site keeps its own node and everything reachable from it except through the hub.
   const graph = useMemo(() => {
@@ -187,8 +285,8 @@ export default function Topology() {
       nodes = nodes.filter((n) => keep.has(n.id));
       edges = edges.filter((e) => keep.has(e.source) && keep.has(e.target));
     }
-    return { nodes, edges };
-  }, [topo, site]);
+    return filterByStatus(nodes, edges, show);
+  }, [topo, site, show]);
   const siteNodes = (topo?.graph.nodes ?? []).filter((n) => n.type === "site" || n.type === "cloud-region");
   const findHit = () => {
     const s = q.trim().toLowerCase();
@@ -226,9 +324,16 @@ export default function Topology() {
                      onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") findHit(); }} style={{ minWidth: 320 }} />
               {tab === "map" && q && <button type="button" className="btn btn-sm" onClick={findHit}>Find</button>}
             </div>)}
-          <div style={{ display: "flex", gap: 14, fontSize: 12, flexWrap: "wrap" }}>
-            {(["up", "warning", "down", "unknown"] as const).map((k) => <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <i style={{ width: 10, height: 10, borderRadius: 3, background: COLOR[k], display: "inline-block" }} />{k} {counts[k]}</span>)}
+          <div className="topo-summary">
+            <span className="text-muted">{counts.devices} devices · {counts.connections} connections
+              {alerts !== null && <> · <Link to="/incidents" style={{ color: alerts ? "var(--red)" : "inherit", fontWeight: alerts ? 700 : 400 }}>
+                {alerts} open alert{alerts === 1 ? "" : "s"}</Link></>}</span>
+            {(["up", "down", "warning", "unknown"] as const).map((k) => tab === "map" ? (
+              <button key={k} type="button" className={`fchip topo-stat${show.has(k) ? " active" : ""}`} aria-pressed={show.has(k)}
+                      title={show.has(k) ? `Show every status again` : `Show only ${STATUS_LABEL[k].toLowerCase()} devices`} onClick={() => toggleStatus(k)}>
+                <i style={{ background: COLOR[k] }} />{STATUS_LABEL[k]} {counts[k]}</button>
+            ) : (
+              <span key={k} className="topo-stat"><i style={{ background: COLOR[k] }} />{STATUS_LABEL[k]} {counts[k]}</span>))}
           </div>
         </div>
       </div>
@@ -238,14 +343,8 @@ export default function Topology() {
           <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing to draw yet</b>
             Install the agent on a server, or add DVRs, network devices, cloud accounts or databases.</div></div>
         ) : (
-          <div style={{ display: "grid", gridTemplateColumns: sel ? "minmax(0,1fr) minmax(260px,340px)" : "minmax(0,1fr)", gap: 14, alignItems: "start" }} className="topo-grid">
-            <div className="panel" style={{ margin: 0, padding: 8 }}>
-              <TopologyMap nodes={graph.nodes} edges={graph.edges} selected={sel} onSelect={setSel} height={620} />
-              <div className="text-muted" style={{ fontSize: 11, padding: "0 8px 4px" }}>
-                Drag to move · scroll to zoom · click a node for details. Border = status; dashed line = internet / no VPN check; dotted = database.</div>
-            </div>
-            {sel && <Details id={sel} topo={topo} onSelect={setSel} />}
-          </div>)
+          <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated}
+                        details={sel && <Details id={sel} topo={topo} onSelect={setSel} />} />)
       ) : tab === "servers" ? (
         <ServersTab servers={topo.servers} q={q} onMap={(id) => { setSel(id); setSite(""); go("map"); }} />
       ) : shown.length === 0 ? (

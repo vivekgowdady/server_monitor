@@ -13,7 +13,7 @@ export default function Privacy() {
     api<{ app_name: string }>("/auth/options").then((o) => setApp(o.app_name)).catch(() => undefined);
   }, []);
   return (
-    <div style={{ minHeight: "100vh", background: "var(--bg)", padding: "32px 16px" }}>
+    <div style={{ minHeight: "calc(100 * var(--vh))", background: "var(--bg)", padding: "32px 16px" }}>
       <div style={{ maxWidth: 860, margin: "0 auto" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18, gap: 12, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -55,7 +55,8 @@ export default function Privacy() {
                 Google Gemini to write a summary. Log messages, passwords and settings are never sent.</li>
               <li><strong>Cloud monitoring:</strong> the platform calls the cloud provider's read-only APIs with the keys an administrator entered.</li>
               <li><strong>Vulnerability matching</strong> (only if an administrator turns it on): the names and versions of installed
-                operating-system packages are sent to OSV.dev, Google's open vulnerability database. No host names, IPs or other data.</li>
+                operating-system packages are sent to OSV.dev, Google's open vulnerability database. No host names, IPs or other data.
+                For Windows servers the platform downloads Microsoft's public security update list; nothing is sent to Microsoft.</li>
             </ul>
             <p>Nothing is sold or shared with anyone else.</p>
             <h3>How long it is kept</h3>

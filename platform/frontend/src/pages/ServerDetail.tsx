@@ -13,7 +13,9 @@ import { DiskForecastCard } from "../components/DiskForecast";
 import { RecentLogsCard } from "../components/RecentLogs";
 import { ServerManage } from "../components/ServerManage";
 import EChart, { paint, token } from "../components/EChart";
+import Icon from "../components/Icon";
 import { api, ApiError } from "../lib/api";
+import { every } from "../lib/poll";
 import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
 
 // ── types ──
@@ -25,7 +27,7 @@ type Disk = { mountpoint: string; device: string; fstype: string; total_gb: numb
 type Pm2 = { name: string; id: number | string | null; user: string | null; status: string; cpu: number | null; memory_mb: number | null;
   restarts: number; uptime_secs: number | null; mode: string; instances?: number | null };
 type Proc = { pid: number; name: string; cpu_percent?: number; mem_percent?: number; status?: string };
-type Gpu = Record<string, string | number | null>;
+type Gpu = Record<string, string | number | null | Record<string, number | null>>;
 type Nic = { name: string; ipv4: string[]; mac: string | null; up: boolean; speed_mbps: number | null; mtu: number | null;
   rx_kbs?: number; tx_kbs?: number; errors_in?: number; errors_out?: number; drops_in?: number; drops_out?: number };
 type SystemInfo = { kernel?: string; os_name?: string; load_avg?: number[]; cpu_iowait?: number; cpu_steal?: number;
@@ -56,7 +58,8 @@ type Uptime = { window_start: number; window_end: number; segments: Segment[]; u
   longest_outage_secs: number; offline_secs: number; nodata_secs: number; threshold_secs: number; truncated: boolean };
 type AlertRow = { alert_type: string; subject: string; sent_at: string | null; success: boolean };
 type GpuHist = { labels: string[]; gpus: { index: number; name: string; type: string; load: (number | null)[]; vram_pct: (number | null)[] | null;
-  stats: { avg: number; min: number; max: number; time_above_50: string; time_above_80: string } }[] };
+  stats: { avg: number; min: number; max: number; time_above_50: string; time_above_80: string };
+  engines?: Record<string, (number | null)[]> }[] };
 
 const RANGES: [number, string][] = [[1, "1H"], [6, "6H"], [24, "24H"], [168, "7D"], [720, "30D"]];
 
@@ -68,8 +71,8 @@ function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): [T | nul
     let alive = true;
     const run = () => fn().then((x) => { if (alive) { setD(x); setErr(""); } }).catch((e) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     run();
-    const t = ms > 0 ? setInterval(run, ms) : undefined;
-    return () => { alive = false; if (t) clearInterval(t); };
+    const stop = ms > 0 ? every(run, ms) : undefined;
+    return () => { alive = false; stop?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return [d, err];
@@ -691,78 +694,124 @@ function Pm2Card({ pm2 }: { pm2: Pm2[] }) {
   );
 }
 
+/** Engines this GPU reports (3D, Copy, Video Decode / Encode, Compute ...): they differ by vendor, model and OS. */
+function gpuEngines(g: Gpu): [string, number][] {
+  const e = g.engines;
+  if (e && typeof e === "object") return Object.entries(e).filter((x): x is [string, number] => typeof x[1] === "number");
+  if (g.compute_percent != null)                                        // older Linux agents: intel_gpu_top fields
+    return ([["3D", g.render_3d_percent], ["Video", g.video_percent], ["Compute", g.compute_percent]] as [string, unknown][])
+      .filter(([, v]) => v != null).map(([k, v]) => [k, Number(v)]);
+  return [];
+}
+
+const ENGINE_COLORS = ["g:violet", "g:ocean", "g:sunset", "g:mint", "g:pink", "--series-5", "--yellow", "--red"];
+
 function GpuSection({ table, gpus }: { table: string; gpus: Gpu[] }) {
   const [minutes, setMinutes] = useState(60);
+  const [view, setView] = useState<Record<number, "load" | "engines">>({});
   const [h] = usePoll(() => api<GpuHist>(`/servers/${table}/gpu-history?minutes=${minutes}`), 60000, [table, minutes]);
   if (!gpus.length) return (
-    <div className="gpu-unavail"><div className="gpu-unavail-icon">🎮</div>
-      <div className="gpu-unavail-text"><strong>GPU — Not Monitored</strong>No GPU metrics collected. Install <span className="mono">gputil</span> or <span className="mono">pynvml</span> on the agent and restart it.</div></div>
+    <div className="gpu-unavail"><div className="gpu-unavail-icon"><Icon name="gpu" size={22} /></div>
+      <div className="gpu-unavail-text"><strong>No GPU reported</strong>The agent finds NVIDIA, AMD and Intel GPUs on Linux and Windows by itself. If this machine has one, update the agent to the latest version.</div></div>
   );
   const n = (v: unknown) => Number(v ?? 0) || 0;
+  const has = (v: unknown) => v != null && v !== "" && !(typeof v === "number" && Number.isNaN(v));
   return (
     <>
       <div className="gpu-overview-header">
-        <div><div className="gpu-overview-title">GPU Load Overview</div><div className="gpu-overview-sub">Real-time GPU utilization and performance metrics</div></div>
+        <div><div className="gpu-overview-title">GPU</div><div className="gpu-overview-sub">Load, engines (3D, video encode / decode, copy, compute …), memory, clocks and power, as each GPU reports them</div></div>
         <select className="gpu-range-select" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
           <option value={15}>Last 15 minutes</option><option value={60}>Last 60 minutes</option><option value={360}>Last 6 hours</option><option value={1440}>Last 24 hours</option>
         </select>
       </div>
       {gpus.map((g, gi) => {
         const type = String(g.type ?? "unknown").toLowerCase();
-        const intel = type === "intel";
-        const intelTop = intel && g.compute_percent != null;          // Linux intel_gpu_top breakdown
-        const accent = intel ? "--g-ocean-b" : "--g-violet-b";
-        const load = intel ? n(g.gpu_percent) : n(g.load_percent ?? g.gpu_percent);
+        const accent = type === "intel" ? "--g-ocean-b" : type === "amd" ? "--g-sunset-b" : type === "nvidia" ? "--g-mint-b" : "--g-violet-b";
+        const ring = type === "intel" ? "g:ocean" : type === "amd" ? "g:sunset" : type === "nvidia" ? "g:mint" : "g:violet";
+        const load = n(g.load_percent ?? g.gpu_percent);
         const rawTemp = g.temperature ?? g.temp_c;
         const temp = rawTemp == null || Number(rawTemp) <= 0 ? null : Number(rawTemp);
-        const power = g.power_w ?? null, freq = g.freq_mhz ?? g.freq_actual_mhz ?? null;
+        const freq = g.freq_mhz ?? g.freq_actual_mhz ?? null;
         const vu = n(g.memory_used_mb ?? g.mem_used_mb), vt = n(g.memory_total_mb ?? g.mem_total_mb);
+        const su = n(g.shared_used_mb), st = n(g.shared_total_mb);
+        const engines = gpuEngines(g);
+        const power = g.power_w ?? g.power_gpu_w ?? null;
+        // Details differ by vendor; show whichever this GPU sends.
+        const details: [string, string][] = ([
+          ["Temperature", temp == null ? null : `${temp.toFixed(0)}°C`],
+          ["Hotspot", has(g.junction_temp_c) ? `${n(g.junction_temp_c).toFixed(0)}°C` : null],
+          ["Memory temp", has(g.mem_temp_c) ? `${n(g.mem_temp_c).toFixed(0)}°C` : null],
+          ["Power", has(power) ? `${n(power).toFixed(1)} W${has(g.power_limit_w) ? ` / ${n(g.power_limit_w).toFixed(0)} W` : ""}` : null],
+          ["Package power", has(g.power_package_w) && n(g.power_package_w) > 0 ? `${n(g.power_package_w).toFixed(1)} W` : null],
+          ["Clock", has(freq) && n(freq) > 0 ? `${n(freq).toFixed(0)} MHz` : null],
+          ["Memory clock", has(g.mem_clock_mhz) && n(g.mem_clock_mhz) > 0 ? `${n(g.mem_clock_mhz).toFixed(0)} MHz` : null],
+          ["Video clock", has(g.video_clock_mhz) && n(g.video_clock_mhz) > 0 ? `${n(g.video_clock_mhz).toFixed(0)} MHz` : null],
+          ["Fan", has(g.fan_percent) ? `${n(g.fan_percent).toFixed(0)}%` : has(g.fan_rpm) ? `${n(g.fan_rpm).toFixed(0)} RPM` : null],
+          ["Performance state", has(g.pstate) ? String(g.pstate) : null],
+          ["Encoder sessions", has(g.encoder_sessions) ? String(g.encoder_sessions) : null],
+          ["Idle (RC6)", has(g.rc6_idle_percent) ? `${n(g.rc6_idle_percent).toFixed(0)}%` : null],
+          ["PCIe ↑ / ↓", has(g.pcie_tx_kbs) ? `${fmtKbs(n(g.pcie_tx_kbs))} / ${fmtKbs(n(g.pcie_rx_kbs))}` : null],
+        ] as [string, string | null][]).filter((x): x is [string, string] => x[1] != null);
         const gh = h?.gpus[gi];
         const labels = (h?.labels ?? []).map((x) => Date.parse(x));
-        const s: Series[] = gh ? [{ name: "Load", color: intel ? "g:ocean" : "g:violet", area: true, data: labels.map((t, i) => [t, gh.load[i]]) },
-          ...(gh.vram_pct ? [{ name: "VRAM", color: "--series-5", dashed: true, data: labels.map((t, i) => [t, gh.vram_pct![i]] as [number, number | null]) }] : [])] : [];
+        const engHist = Object.entries(gh?.engines ?? {});
+        const mode = view[gi] ?? "load";
+        const s: Series[] = !gh ? [] : mode === "engines"
+          ? engHist.slice(0, 8).map(([name, vals], i) => ({ name, color: ENGINE_COLORS[i % ENGINE_COLORS.length], data: labels.map((t, k) => [t, vals[k]] as [number, number | null]) }))
+          : [{ name: "Load", color: ring, area: true, data: labels.map((t, i) => [t, gh.load[i]]) },
+            ...(gh.vram_pct ? [{ name: "VRAM", color: "--series-5", dashed: true, data: labels.map((t, i) => [t, gh.vram_pct![i]] as [number, number | null]) }] : [])];
         return (
           <div key={gi} className="gpu-card">
             <div className="gpu-card-left">
               <div className="gpu-card-badge-row">
                 <span className="gpu-vendor-badge" style={{ background: `color-mix(in srgb,var(${accent}) 16%,transparent)`, color: `var(${accent})` }}>{type[0]?.toUpperCase()}</span>
-                <span className="gpu-card-title-txt">{type.toUpperCase()} GPU {gi + 1}</span>
+                <span className="gpu-card-title-txt">{type === "gpu" || type === "unknown" ? "GPU" : type.toUpperCase()} · GPU {gi + 1}</span>
               </div>
-              <div className="gpu-card-name">{String(g.name ?? `GPU ${gi + 1}`).split("\n")[0]}</div>
-              <div className="gpu-ring-wrap"><Ring value={load} color={intel ? "g:ocean" : "g:violet"} size={140} />
-                <div className="gpu-ring-val"><span className="num">{load.toFixed(0)}%</span><span className="lbl">GPU Load</span></div></div>
-              {intelTop ? (
-                <div className="gpu-intel-grid">
-                  <div>Compute <b>{n(g.compute_percent).toFixed(0)}%</b></div><div>Render <b>{n(g.render_3d_percent).toFixed(0)}%</b></div>
-                  <div>Video <b>{n(g.video_percent).toFixed(0)}%</b></div><div>RC6 Idle <b>{n(g.rc6_idle_percent).toFixed(0)}%</b></div>
-                  <div>GPU Pwr <b>{n(g.power_gpu_w).toFixed(1)}W</b></div><div>Pkg Pwr <b>{n(g.power_package_w).toFixed(1)}W</b></div>
-                  <div style={{ gridColumn: "1/-1" }}>Freq <b>{n(g.freq_actual_mhz).toFixed(0)} MHz</b></div>
-                </div>
-              ) : (
-                <>
-                  {vt > 0 && (
-                    <div className="gpu-side-metric">
-                      <div className="gpu-side-metric-row"><span>VRAM Usage</span><b>{((vu / vt) * 100).toFixed(0)}%</b></div>
-                      <div className="gpu-side-bar"><div className="gpu-side-bar-fill" style={{ width: `${Math.min((vu / vt) * 100, 100)}%`, background: `var(${intel ? "--g-ocean" : "--g-violet"})` }} /></div>
-                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: -4, marginBottom: 8 }}>{fmtMb(vu)} / {fmtMb(vt)}</div>
-                    </div>
-                  )}
-                  <div className="gpu-side-metric-row"><span>Temperature</span><b>{temp == null ? "—" : `${temp.toFixed(0)}°C`}</b></div>
-                  {power != null && <div className="gpu-side-metric-row"><span>Power</span><b>{n(power).toFixed(1)} W</b></div>}
-                  {freq != null && n(freq) > 0 && <div className="gpu-side-metric-row"><span>Clock</span><b>{n(freq).toFixed(0)} MHz</b></div>}
-                </>
-              )}
+              <div className="gpu-card-name" title={String(g.name ?? "")}>{String(g.name ?? `GPU ${gi + 1}`).split("\n")[0]}</div>
+              <div className="gpu-ring-wrap"><Ring value={load} color={ring} size={140} />
+                <div className="gpu-ring-val"><span className="num">{load.toFixed(0)}%</span><span className="lbl">GPU load</span></div></div>
+              {vt > 0 && (
+                <div className="gpu-side-metric">
+                  <div className="gpu-side-metric-row"><span>{st > 0 ? "Dedicated memory" : "GPU memory"}</span><b>{((vu / vt) * 100).toFixed(0)}%</b></div>
+                  <div className="gpu-side-bar"><div className="gpu-side-bar-fill" style={{ width: `${Math.min((vu / vt) * 100, 100)}%`, background: `var(${accent.replace("-b", "")})` }} /></div>
+                  <div className="gpu-side-sub">{fmtMb(vu)} / {fmtMb(vt)}</div>
+                </div>)}
+              {st > 0 && (
+                <div className="gpu-side-metric">
+                  <div className="gpu-side-metric-row"><span>Shared memory</span><b>{((su / st) * 100).toFixed(0)}%</b></div>
+                  <div className="gpu-side-bar"><div className="gpu-side-bar-fill" style={{ width: `${Math.min((su / st) * 100, 100)}%`, background: "var(--g-violet)" }} /></div>
+                  <div className="gpu-side-sub">{fmtMb(su)} / {fmtMb(st)}</div>
+                </div>)}
+              {details.length > 0 && <dl className="gpu-details">{details.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
             </div>
             <div style={{ minWidth: 0 }}>
               <div className="gpu-stats-row">
-                {([["Average Load", `${gh?.stats.avg ?? 0}%`], ["Min Load", `${gh?.stats.min ?? 0}%`], ["Max Load", `${gh?.stats.max ?? 0}%`],
+                {([["Average load", `${gh?.stats.avg ?? 0}%`], ["Lowest", `${gh?.stats.min ?? 0}%`], ["Peak", `${gh?.stats.max ?? 0}%`],
                    ["Time > 50%", gh?.stats.time_above_50 ?? "0m 0s"], ["Time > 80%", gh?.stats.time_above_80 ?? "0m 0s"]] as const).map(([l, v]) => (
                   <div key={l} className="gpu-stat-pill"><div className="gpu-stat-pill-lbl">{l}</div><div className="gpu-stat-pill-val">{v}</div></div>
                 ))}
               </div>
-              <div className="dash-card-title" style={{ marginBottom: 8 }}>GPU load (%)</div>
+              {engines.length > 0 && (
+                <div className="gpu-engines">
+                  <div className="gpu-engines-title">Engines <span>right now</span></div>
+                  <div className="gpu-engines-grid">
+                    {engines.map(([name, v]) => (
+                      <div key={name} className="gpu-engine" title={`${name}: ${v.toFixed(1)}%`}>
+                        <div className="gpu-engine-row"><span>{name}</span><b>{v.toFixed(0)}%</b></div>
+                        <div className="gpu-side-bar"><div className="gpu-side-bar-fill" style={{ width: `${Math.min(v, 100)}%`, background: v >= 80 ? "var(--red)" : v >= 50 ? "var(--yellow)" : `var(${accent.replace("-b", "")})` }} /></div>
+                      </div>))}
+                  </div>
+                </div>)}
+              <div className="gpu-chart-head">
+                <div className="dash-card-title">{mode === "engines" ? "Engine load (%)" : "GPU load (%)"}</div>
+                {engHist.length > 0 && (
+                  <div className="an-range" role="group" aria-label="Graph">
+                    <button type="button" className={`an-range-btn${mode === "load" ? " active" : ""}`} onClick={() => setView({ ...view, [gi]: "load" })}>Load</button>
+                    <button type="button" className={`an-range-btn${mode === "engines" ? " active" : ""}`} onClick={() => setView({ ...view, [gi]: "engines" })}>Engines</button>
+                  </div>)}
+              </div>
               <div style={{ height: 220, position: "relative" }}>
-                {s.length && labels.length ? <Chart series={s} height={220} unit="%" max={100} legend={!!gh?.vram_pct} />
+                {s.length && labels.length ? <Chart series={s} height={220} unit="%" max={100} legend={mode === "engines" || !!gh?.vram_pct} />
                   : <div className="an-empty">No GPU history in this range.</div>}
               </div>
             </div>
@@ -914,27 +963,27 @@ export default function ServerDetail() {
       {/* Stat cards */}
       <div className="stat-cards-row">
         <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-ocean)" }}>
-          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-ocean)" }} /><span className="stat-label">CPU Usage</span></div>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-ocean)" }}><Icon name="cpu" /></span><span className="stat-label">CPU Usage</span></div>
           <div className="stat-card-val"><span>{pct(live?.cpu_percent)}</span>{tCpu != null && <span className="stat-trend" title="vs. the last hour's average">{tCpu >= 0 ? "+" : ""}{tCpu.toFixed(1)}%</span>}</div>
           <div className="stat-progress"><div className="stat-progress-fill cyan" style={{ width: `${live?.cpu_percent ?? 0}%` }} /></div>
           <div className="stat-sub">{live?.cpu_freq_mhz ? `${live.cpu_freq_mhz.toFixed(0)} MHz` : "—"}</div>
         </div>
         <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-violet)" }}>
-          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-violet)" }} /><span className="stat-label">RAM Usage</span></div>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-violet)" }}><Icon name="memory" /></span><span className="stat-label">RAM Usage</span></div>
           <div className="stat-card-val"><span>{pct(live?.ram_percent)}</span>{tRam != null && <span className="stat-trend" title="vs. the last hour's average">{tRam >= 0 ? "+" : ""}{tRam.toFixed(1)}%</span>}</div>
           <div className="stat-progress"><div className="stat-progress-fill purple" style={{ width: `${live?.ram_percent ?? 0}%` }} /></div>
           <div className="stat-sub">{live?.ram_used_gb?.toFixed(1) ?? 0} / {live?.ram_total_gb?.toFixed(1) ?? 0} GB</div>
         </div>
         {!!live?.swap_total_gb && (
           <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-mint)" }}>
-            <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }} /><span className="stat-label">Swap Usage</span></div>
+            <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }}><Icon name="swap" /></span><span className="stat-label">Swap Usage</span></div>
             <div className="stat-card-val"><span>{pct(live.swap_percent)}</span></div>
             <div className="stat-progress"><div className="stat-progress-fill" style={{ width: `${live.swap_percent ?? 0}%`, background: "var(--g-mint)" }} /></div>
             <div className="stat-sub">{(live.swap_used_gb ?? 0).toFixed(1)} / {(live.swap_total_gb ?? 0).toFixed(1)} GB</div>
           </div>
         )}
         <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-sunset)" }}>
-          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-sunset)" }} /><span className="stat-label">CPU Temperature</span></div>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-sunset)" }}><Icon name="thermo" /></span><span className="stat-label">CPU Temperature</span></div>
           <div className="stat-card-val"><span>{live?.cpu_temp ? `${live.cpu_temp.toFixed(0)}°C` : "—"}</span></div>
           <div className="stat-card-row">
             <span className="stat-status-ok" style={tempL ? { color: `var(${tempL.color})` } : undefined}>{tempL?.text ?? "No sensor"}</span>
@@ -946,7 +995,7 @@ export default function ServerDetail() {
           </div>
         </div>
         <div className="stat-card" style={{ ["--kpi-g" as string]: "var(--g-mint)" }}>
-          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }} /><span className="stat-label">Uptime</span></div>
+          <div className="stat-card-top"><span className="stat-icon" style={{ background: "var(--g-mint)" }}><Icon name="clock" /></span><span className="stat-label">Uptime</span></div>
           <div className="stat-card-val"><span style={{ fontSize: 19 }}>{live?.uptime_seconds ? fmtDuration(live.uptime_seconds) : "—"}</span></div>
           <div className="stat-status-ok" style={{ color: online ? undefined : "var(--red)" }}>{online ? "ONLINE" : "offline"}</div>
         </div>

@@ -26,9 +26,10 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
+from app.core.db import lock_connection
 from app.models.incident import (
     SEVERITY_RANK, Incident, IncidentCondition, IncidentEvent, IncidentRule, MaintenanceWindow,
     NotificationChannel, NotificationLog, RULE_LABELS,
@@ -191,6 +192,7 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
         db.flush()
         st.incident_id = inc.id
         open_by_key[key] = inc
+        correlate(db, inc, now)
         held = f" (held for {rule.for_minutes} min)" if rule.for_minutes else ""
         _event(db, inc, "opened", now, f"{RULE_LABELS.get(c.rule, c.rule)}{held}."
                + (f" Notifications suppressed: {inc.suppressed.replace('_', ' ')}." if inc.suppressed else ""))
@@ -233,6 +235,47 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
     return out
 
 
+CORRELATE_WINDOW = timedelta(minutes=10)
+
+
+def _site_tables(db: Session, table: str) -> list[str]:
+    """Servers at the same location as this one (machine_registry.location)."""
+    try:
+        with db.begin_nested():
+            return [r[0] for r in db.execute(text(
+                "SELECT table_name FROM machine_registry WHERE location <> '' AND location = "
+                "(SELECT location FROM machine_registry WHERE table_name = :t)"), {"t": table})]
+    except Exception:
+        return [table]
+
+
+def correlate(db: Session, inc: Incident, now: datetime) -> Incident | None:
+    """Group a new incident with others about the same server, site or hospital
+    opened within CORRELATE_WINDOW, so one outage reads as one story. The group
+    id is the first incident's id. Returns the incident it was grouped with."""
+    near = [Incident.opened_at >= now - CORRELATE_WINDOW, Incident.id != inc.id]
+    match = []
+    if inc.server_table:
+        match.append(Incident.server_table.in_(_site_tables(db, inc.server_table) or [inc.server_table]))
+    if inc.hospital_id is not None:
+        match.append(Incident.hospital_id == inc.hospital_id)
+    if not match:
+        return None
+    related = list(db.scalars(select(Incident).where(*near, or_(*match)).order_by(Incident.opened_at, Incident.id)))
+    if not related:
+        return None
+    first = related[0]
+    group = min((r.group_id or r.id) for r in related)
+    for r in related:
+        if r.group_id is None:
+            r.group_id = group
+    inc.group_id = group
+    why = ("hospital" if inc.hospital_id is not None and first.hospital_id == inc.hospital_id
+           else "server" if first.server_table == inc.server_table else "site")
+    _event(db, inc, "related", now, f"Grouped with incident #{group} ({first.title[:120]}): same {why}, opened within 10 minutes.")
+    return first
+
+
 def channels_for(db: Session, inc: Incident, kind: str) -> list[NotificationChannel]:
     purpose = "escalation" if kind == "escalation" else "primary"
     rank = SEVERITY_RANK.get(inc.severity, 9)
@@ -253,11 +296,20 @@ def message_for(inc: Incident, kind: str, public_url: str = "") -> notify.Messag
                           link=f"{public_url}/incidents/{inc.id}" if public_url else None)
 
 
+SKIP_AFTER_FAILS = 2       # a channel failing this many times in a row is skipped for the rest of the batch
+
+
 def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=notify.deliver) -> None:
-    """Send what run_cycle scheduled. Called after commit; each delivery is logged."""
+    """Send what run_cycle scheduled. Called after commit; each delivery is logged.
+
+    A channel that keeps failing within one batch (dead webhook, SMTP down) is
+    skipped for the rest of that batch, and the skip is logged on each incident:
+    otherwise a site-wide outage would spend ~20 s of timeouts per incident
+    before the engine can check anything again. The next batch tries it again."""
     if not outbox:
         return
     smtp = None
+    fails: dict[int, tuple[int, str]] = {}      # channel id → (consecutive failures, last error)
     for item in outbox:
         inc = db.get(Incident, item.incident_id)
         if inc is None:
@@ -270,6 +322,13 @@ def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=not
             continue
         sent = []
         for ch in chans:
+            streak, last_err = fails.get(ch.id, (0, ""))
+            if streak >= SKIP_AFTER_FAILS:
+                err = f"skipped: failed {streak} times in a row just now ({last_err[:200]})"
+                db.add(NotificationLog(at=now, incident_id=inc.id, channel_id=ch.id, channel_name=ch.name,
+                                       kind=item.kind, success=False, error=err))
+                _event(db, inc, "notify_failed", now, f"{ch.name}: {err}")
+                continue
             try:
                 cfg = notify.decrypt_config(ch.config_enc)
                 if ch.type == "email" and smtp is None:
@@ -281,7 +340,9 @@ def dispatch(db: Session, outbox: list[Outbox], public_url: str = "", sender=not
                                    kind=item.kind, success=err is None, error=err))
             if err is None:
                 sent.append(ch.name)
+                fails.pop(ch.id, None)
             else:
+                fails[ch.id] = (streak + 1, err)
                 _event(db, inc, "notify_failed", now, f"{ch.name}: {err}")
         if sent:
             if item.kind == "opened" and inc.notified_at is None:
@@ -303,7 +364,9 @@ def collect(db: Session) -> tuple[dict[str, Condition], set[str]]:
     ok: set[str] = set()
     for source, fn in (("server", _collect_servers), ("dvr", _collect_dvr), ("dbmon", _collect_dbmon),
                        ("check", _collect_checks), ("logs", _collect_logs), ("cloud", _collect_cloud), ("backup", _collect_backups),
-                       ("security", _collect_security), ("database", _collect_databases), ("network", _collect_network)):
+                       ("slo", _collect_slo), ("asset", _collect_assets),
+                       ("security", _collect_security), ("database", _collect_databases), ("network", _collect_network),
+                       ("virtualization", _collect_virtualization)):
         cur = _cursor(db)
         cur.execute("SAVEPOINT collect")
         try:
@@ -324,12 +387,84 @@ def _metric(rule, key, open_keys, value):
     return value >= limit
 
 
+ANOMALY_EVERY = 600        # seconds between anomaly checks per server
+ANOMALY_MIN_POINTS = 48    # hourly averages needed before judging (2 days)
+ANOMALY_MIN_DELTA = 20.0   # and at least this many points above normal, so flat servers don't alert on noise
+_anomaly_cache: dict[str, tuple[float, dict]] = {}
+
+
+def anomaly_score(history: list[float], current: float | None) -> tuple[float | None, float | None]:
+    """(robust z-score, median) of `current` against `history`: how many
+    "typical deviations" above normal it is. Median / MAD ignore past spikes.
+    None when there isn't enough history."""
+    vals = sorted(v for v in history if v is not None)
+    if current is None or len(vals) < ANOMALY_MIN_POINTS:
+        return None, None
+    n = len(vals)
+    med = (vals[n // 2] + vals[(n - 1) // 2]) / 2
+    dev = sorted(abs(v - med) for v in vals)
+    mad = (dev[n // 2] + dev[(n - 1) // 2]) / 2
+    spread = max(1.4826 * mad, 1.0)          # floor: a perfectly flat line still has 1 point of "normal" wobble
+    return round((current - med) / spread, 2), round(med, 1)
+
+
+def _anomaly_conditions(cur, rules, open_keys, machines):
+    """Servers whose CPU or memory is far above their own normal for this week."""
+    if "metric_anomaly" not in rules:
+        return
+    limit = rules["metric_anomaly"].threshold or 6.0
+    now_m = time.monotonic()
+    for m in machines:
+        t = m["table_name"]
+        if m["status"] != "online":
+            continue
+        hit = _anomaly_cache.get(t)
+        if hit and now_m - hit[0] < ANOMALY_EVERY + fc.spread(t):     # spread: not every server in one cycle
+            res = hit[1]
+        else:
+            q = sql.SQL("""SELECT date_trunc('hour', ts) AS h, AVG(cpu_percent) AS cpu, AVG(ram_percent) AS ram FROM {t}
+                           WHERE ts > NOW() - INTERVAL '7 days' AND ts < NOW() - INTERVAL '1 hour' GROUP BY 1""").format(t=sql.Identifier(t))
+            cur.execute(q)
+            hist = cur.fetchall()
+            cur.execute(sql.SQL("SELECT AVG(cpu_percent) AS cpu, AVG(ram_percent) AS ram FROM {t} "
+                                "WHERE ts > NOW() - INTERVAL '15 minutes'").format(t=sql.Identifier(t)))
+            cur_row = cur.fetchone() or {}
+            res = {}
+            for metric in ("cpu", "ram"):
+                now_v = _num(cur_row.get(metric))
+                z, med = anomaly_score([_num(h[metric]) for h in hist], now_v)
+                res[metric] = (z, med, now_v)
+            _anomaly_cache[t] = (now_m, res)
+        name = f"{m['system_name']} ({m['location']})"
+        for metric, label in (("cpu", "CPU"), ("ram", "memory")):
+            z, med, now_v = res.get(metric, (None, None, None))
+            key = f"server:{t}:anomaly_{metric}"
+            active = None if z is None else (z >= (limit - 1 if key in open_keys else limit) and now_v - med >= ANOMALY_MIN_DELTA)
+            yield Condition(key=key, rule="metric_anomaly", source="server", server_table=t, muted=not m["alerts_enabled"],
+                            title=f"Unusual {label} on {name}", value=now_v,
+                            detail=(f"{label} has averaged {now_v:.0f} % for the last 15 minutes; normal for this server this week is "
+                                    f"about {med:.0f} % ({z:g}× its usual variation).") if z is not None else "",
+                            active=active)
+
+
 def _collect_servers(cur, rules, open_keys):
     cur.execute("SELECT table_name, alert_type FROM machine_alert_overrides WHERE NOT enabled")
     disabled = {(r["table_name"], r["alert_type"]) for r in cur.fetchall()}
     cur.execute("SELECT table_name, system_name, location, status, alerts_enabled, last_seen FROM machine_registry")
     now = utcnow()
     machines = [{**r, "status": effective_status(r["last_seen"], now)} for r in cur.fetchall()]
+    # Anomalies run in their own savepoint: a failure there must neither break the
+    # server checks nor auto-resolve open anomaly incidents (they're left as they are).
+    cur.execute("SAVEPOINT anomaly")
+    try:
+        anomalies = list(_anomaly_conditions(cur, rules, open_keys, machines))
+        cur.execute("RELEASE SAVEPOINT anomaly")
+    except Exception as e:
+        cur.execute("ROLLBACK TO SAVEPOINT anomaly")
+        log.warning("anomaly check failed: %s", e)
+        anomalies = [Condition(key=k, rule="metric_anomaly", source="server", title="", active=None)
+                     for k in open_keys if ":anomaly_" in k]
+    yield from anomalies
     for m in machines:
         t, name = m["table_name"], f"{m['system_name']} ({m['location']})"
         base = dict(source="server", server_table=t, muted=not m["alerts_enabled"])
@@ -395,17 +530,19 @@ def _forecast_conditions(cur, t, name, rule, open_keys, base):
     """Disk predicted to be full within rule.threshold days (cached per server)."""
     prefix = f"server:{t}:diskfc:"
     now = time.time()
-    cached = _forecast_cache.get(t)
-    if cached is None or now - cached[0] >= FORECAST_EVERY:
+    failed = _forecast_cache.get(t)                     # remembers failures only (retry after FORECAST_EVERY)
+    if failed is not None and now - failed[0] < FORECAST_EVERY:
+        parts = None
+    else:
         cur.execute("SAVEPOINT fc")
         try:
-            parts = fc.server_forecast(cur, t, now=now)
+            parts = fc.cached_server_forecast(cur, t, FORECAST_EVERY)   # shared with the Capacity page
             cur.execute("RELEASE SAVEPOINT fc")
+            _forecast_cache.pop(t, None)
         except Exception:
             cur.execute("ROLLBACK TO SAVEPOINT fc")
             parts = None
-        cached = _forecast_cache[t] = (now, parts)
-    parts = cached[1]
+            _forecast_cache[t] = (now, None)
     if parts is None:                                   # couldn't compute: leave open ones as they are
         for k in open_keys:
             if k.startswith(prefix):
@@ -551,7 +688,9 @@ def _collect_logs(cur, rules, open_keys):
                         active=active)
 
 
-_CLOUD_LABEL = {"ec2": "EC2 instance", "rds": "RDS database", "s3": "S3 bucket"}
+_CLOUD_LABEL = {"ec2": "EC2 instance", "rds": "RDS database", "s3": "S3 bucket",
+                "azure_vm": "Azure VM", "azure_sql": "Azure SQL database", "azure_storage": "Azure storage account",
+                "gce": "Compute Engine VM", "cloudsql": "Cloud SQL instance", "gcs": "Cloud Storage bucket"}
 
 
 def _collect_cloud(cur, rules, open_keys):
@@ -592,6 +731,8 @@ def _collect_cloud(cur, rules, open_keys):
 def _collect_backups(cur, rules, open_keys):
     """Backup jobs that missed their schedule or reported a failure."""
     want_missed, want_failed = "backup_missed" in rules, "backup_failed" in rules
+    # Restore tests share this collector, so a failure here never resolves them on its own.
+    yield from _collect_restore_tests(cur, rules, open_keys)
     if not (want_missed or want_failed):
         return
     cur.execute("""SELECT id, name, group_name, enabled, alerts_enabled, every_hours, grace_minutes, created_at,
@@ -611,6 +752,103 @@ def _collect_backups(cur, rules, open_keys):
             yield Condition(key=f"backup:{j['id']}:failed", rule="backup_failed", title=f"Backup failed: {name}",
                             detail=f"{name} reported a failure" + (f": {str(j['last_message'])[:300]}" if j["last_message"] else "."),
                             active=bool(j["enabled"]) and j["last_status"] == "fail", **base)
+
+
+def _collect_restore_tests(cur, rules, open_keys):
+    """Backup jobs whose restore test is overdue or last failed (restore_every_days > 0)."""
+    if "backup_restore_overdue" not in rules:
+        return
+    cur.execute("""SELECT id, name, group_name, enabled, alerts_enabled, restore_every_days, created_at,
+                          last_restore_at, last_restore_ok, last_restore_message FROM backup_jobs WHERE restore_every_days > 0""")
+    now = utcnow()
+    for j in cur.fetchall():
+        name = j["name"] + (f" ({j['group_name']})" if j["group_name"] else "")
+        last = _aware(j["last_restore_at"])
+        due = (last or _aware(j["created_at"]) or now) + timedelta(days=j["restore_every_days"])
+        failed = j["last_restore_ok"] is False
+        if failed:
+            detail = f"The last restore test of {name} failed" + (f": {str(j['last_restore_message'])[:300]}" if j["last_restore_message"] else ".")
+        else:
+            since = f"last test {last.astimezone():%d %b %Y}" if last else "it has never been tested"
+            detail = f"{name} should be test-restored every {j['restore_every_days']} days ({since})."
+        yield Condition(key=f"backup:{j['id']}:restore", rule="backup_restore_overdue", source="backup",
+                        title=f"Restore test {'failed' if failed else 'overdue'}: {name}", detail=detail,
+                        active=bool(j["enabled"]) and (failed or now > due), muted=not j["alerts_enabled"])
+
+
+SLO_EVERY = 600            # seconds between SLO evaluations (server uptime reads weeks of rows)
+_slo_cache: dict[int, tuple[float, float | None]] = {}
+
+
+def _slo_actual(cur, s: dict) -> float | None:
+    from app.services import metrics as m  # noqa: PLC0415
+    since = utcnow() - timedelta(days=s["window_days"])
+    if s["kind"] == "server":
+        return m.uptime_timeline(cur, s["target"], s["window_days"] * 24).get("uptime_pct")
+    if not str(s["target"]).isdigit():
+        return None
+    if s["kind"] == "endpoint":
+        cur.execute("SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE ok) AS good FROM endpoint_check_results "
+                    "WHERE check_id = %s AND ts >= %s", (int(s["target"]), since))
+    else:
+        cur.execute("SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE status = 'ok') AS good FROM backup_runs "
+                    "WHERE job_id = %s AND ts >= %s AND kind = 'backup' AND status IN ('ok', 'fail')", (int(s["target"]), since))
+    r = cur.fetchone()
+    return round(100.0 * r["good"] / r["n"], 3) if r and r["n"] else None
+
+
+def _collect_slo(cur, rules, open_keys):
+    """SLOs whose error budget is used up (budget left below the rule's threshold, default 0 %)."""
+    if "slo_budget" not in rules:
+        return
+    from app.services.slo import budget  # noqa: PLC0415
+    limit = rules["slo_budget"].threshold or 0.0
+    cur.execute("SELECT id, name, kind, target, objective_pct, window_days FROM slo_targets")
+    now_m = time.monotonic()
+    for s in cur.fetchall():
+        hit = _slo_cache.get(s["id"])
+        if hit and now_m - hit[0] < SLO_EVERY:
+            actual = hit[1]
+        else:
+            cur.execute("SAVEPOINT slo_one")
+            try:
+                actual = _slo_actual(cur, s)
+                cur.execute("RELEASE SAVEPOINT slo_one")
+            except Exception:             # e.g. the server's metric table was removed
+                cur.execute("ROLLBACK TO SAVEPOINT slo_one")
+                actual = None
+            _slo_cache[s["id"]] = (now_m, actual)
+        b = budget(s["objective_pct"], actual, s["window_days"])
+        cur.execute("UPDATE slo_targets SET actual_pct = %s, budget_remaining_pct = %s, evaluated_at = NOW() WHERE id = %s",
+                    (actual, b["remaining_pct"], s["id"]))
+        left = b["remaining_pct"]
+        yield Condition(key=f"slo:{s['id']}:budget", rule="slo_budget", source="slo",
+                        server_table=s["target"] if s["kind"] == "server" else None,
+                        title=f"SLO missed: {s['name']}", value=left,
+                        detail=(f"{s['name']} is at {actual:.3f} % over the last {s['window_days']} days against an objective of "
+                                f"{s['objective_pct']:g} %. Error budget left: {left:g} % "
+                                f"({b['used_minutes']:g} of {b['allowed_minutes']:g} minutes used).") if actual is not None else "",
+                        active=None if left is None else left < limit)
+
+
+def _collect_assets(cur, rules, open_keys):
+    """Servers whose hardware warranty ends within the rule's threshold (days, default 30)."""
+    if "warranty_expiring" not in rules:
+        return
+    days = int(rules["warranty_expiring"].threshold or 30)
+    cur.execute("""SELECT a.server_table, a.warranty_until, a.vendor, m.system_name, m.location
+                   FROM asset_records a LEFT JOIN machine_registry m ON m.table_name = a.server_table
+                   WHERE a.warranty_until IS NOT NULL""")
+    today = utcnow().date()
+    for a in cur.fetchall():
+        left = (a["warranty_until"] - today).days
+        name = f"{a['system_name']} ({a['location']})" if a["system_name"] else a["server_table"]
+        yield Condition(key=f"asset:{a['server_table']}:warranty", rule="warranty_expiring", source="asset",
+                        server_table=a["server_table"], value=float(left),
+                        title=f"Warranty {'expired' if left < 0 else 'ending'}: {name}",
+                        detail=(f"The {a['vendor'] + ' ' if a['vendor'] else ''}warranty for {name} "
+                                f"{'ended' if left < 0 else 'ends'} on {a['warranty_until']:%d %b %Y}."),
+                        active=left <= days)
 
 
 def _collect_security(cur, rules, open_keys):
@@ -654,7 +892,8 @@ def _collect_security(cur, rules, open_keys):
                                    "Install the security updates (Security page lists them).", active=n > 0)
 
 
-ENGINE_LABEL = {"postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongodb": "MongoDB", "redis": "Redis"}
+ENGINE_LABEL = {"postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongodb": "MongoDB", "redis": "Redis",
+                "mssql": "SQL Server", "oracle": "Oracle"}
 
 
 def _collect_databases(cur, rules, open_keys):
@@ -746,6 +985,12 @@ def _collect_network(cur, rules, open_keys):
                                 active=_metric(r, key, open_keys, v) if known else None, **base)
 
 
+def _collect_virtualization(cur, rules, open_keys):
+    """Proxmox / vCenter / Kubernetes sources (app/services/virt_incidents.py)."""
+    from app.services.virt_incidents import collect_virtualization  # noqa: PLC0415  (imports this module)
+    yield from collect_virtualization(cur, rules, open_keys)
+
+
 # ═══════════════════════ runner ═══════════════════════
 
 def tick(session_factory) -> int:
@@ -793,7 +1038,7 @@ class EngineThread(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 if lock_conn is None:
-                    lock_conn = self.engine.raw_connection()
+                    lock_conn = lock_connection(self.engine)
                     cur = lock_conn.cursor()
                     cur.execute("SELECT pg_try_advisory_lock(%s)", (ENGINE_LOCK_ID,))
                     got = cur.fetchone()[0]

@@ -3,9 +3,11 @@ Hardware inventory, virtual machines and security (from the agents' inventory sn
 
   GET /api/inventory     every server: maker, model, serial, CPU, memory, disks, OS, virtualization
   GET /api/vms           virtual machines: agent-detected VMs + EC2 instances from Cloud resources
+                         + Proxmox / vCenter VMs from Virtualization sources
   GET /api/security      per-server findings and score; for admins also platform findings
                          (accounts without two-factor sign-in, certificates expiring)
-  GET  /api/security/servers/{table}/vulns        CVEs matched in its installed packages
+  GET  /api/security/servers/{table}/vulns        CVEs matched in its installed packages (Linux, OSV.dev)
+                                                  or its Windows build and updates (Microsoft, MSRC)
   GET  /api/security/servers/{table}/files        changes to its watched files
   POST /api/security/servers/{table}/files/ack    acknowledge changes ({ids} or all)
   POST /api/security/servers/{table}/files/rebaseline   (admin) next snapshot becomes the baseline
@@ -27,8 +29,9 @@ from app.models.check import EndpointCheck
 from app.models.cloud import CloudAccount, CloudResource
 from app.models.security import FimEvent, FimState, VulnAdvisory, VulnFinding, VulnScan
 from app.models.user import User
-from app.services import audit, secscan
+from app.services import audit, msrc, secscan
 from app.services import inventory as inv_svc
+from app.services import virtualization as virt_svc
 
 router = APIRouter(tags=["inventory"])
 
@@ -69,9 +72,11 @@ def vms(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         out.append({"source": "aws", "id": r.resource_id, "name": r.name, "location": f"{accounts.get(r.account_id, '')} · {r.region}",
                     "platform": f"AWS EC2 · {r.type}", "state": r.state, "health": r.health, "vcpus": None, "memory_gb": None,
                     "os": (r.details or {}).get("platform"), "cpu_percent": r.cpu_percent, "link": "/cloud"})
+    out += virt_svc.vm_rows(db)
     return {"vms": out, "summary": {"total": len(out), "running": sum(1 for v in out if v["state"] == "running"),
                                     "agent": sum(1 for v in out if v["source"] == "agent"),
                                     "aws": sum(1 for v in out if v["source"] == "aws"),
+                                    "hypervisor": sum(1 for v in out if v["source"] in ("proxmox", "vmware")),
                                     "platforms": sorted({v["platform"].split(" · ")[0] for v in out})}}
 
 
@@ -87,6 +92,9 @@ def security(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         sec = (s["inventory"] or {}).get("security") or {}
         sc = scans.get(t)
         pk = (s["inventory"] or {}).get("packages") or {}
+        wu = (s["inventory"] or {}).get("windows_updates") or {}
+        if not isinstance(wu, dict) or not wu.get("build"):
+            wu = {}
         servers.append({**{k: s[k] for k in ("table_name", "system_name", "location", "status", "collected_at")},
                         "reported": s["inventory"] is not None, "findings": fs, "score": inv_svc.score(fs) if s["inventory"] else None,
                         "firewall": sec.get("firewall"), "ssh": sec.get("ssh"), "antivirus": sec.get("antivirus"),
@@ -94,7 +102,10 @@ def security(db: Session = Depends(get_db), user: User = Depends(servers_user)):
                         "failed_ssh_24h": sec.get("failed_ssh_24h"),
                         "security_updates": sec.get("security_updates"),
                         "vulns": {**{k: 0 for k in secscan.SEVERITY_ORDER}, **vulns.get(t, {}),
-                                  "ecosystem": pk.get("ecosystem"), "packages": len(pk.get("list") or []),
+                                  "ecosystem": pk.get("ecosystem") or (msrc.server_key(wu) or wu.get("product") if wu else None),
+                                  "packages": len(pk.get("list") or []) if not wu else len(wu.get("hotfixes") or []),
+                                  "source": "msrc" if wu else "osv" if pk.get("ecosystem") else None,
+                                  "build": wu.get("build") if wu else None,
                                   "scanned_at": sc.scanned_at.isoformat() if sc and sc.scanned_at else None,
                                   "status": sc.status if sc else None, "error": sc.error if sc else ""},
                         "files": {"high": 0, "medium": 0, **fim.get(t, {})},
@@ -170,8 +181,9 @@ def server_vulns(table: str, severity: str = Query("", pattern="^(|critical|high
             continue
         out.append({"id": f.vuln_id, "package": f.package, "version": f.version, "fixed_version": f.fixed_version,
                     "severity": sev, "score": a.score if a else None, "cves": (a.cves if a else []) or [],
-                    "summary": a.summary if a else "", "first_seen": _iso(f.first_seen),
-                    "url": f"https://osv.dev/vulnerability/{f.vuln_id}"})
+                    "summary": a.summary if a else "", "first_seen": _iso(f.first_seen), "source": f.source or "osv",
+                    "url": (f"https://msrc.microsoft.com/update-guide/vulnerability/{f.vuln_id.removeprefix('MSRC-')}"
+                            if f.source == "msrc" else f"https://osv.dev/vulnerability/{f.vuln_id}")})
     out.sort(key=lambda v: (secscan.SEVERITY_ORDER.get(v["severity"], 9), -(v["score"] or 0), v["package"]))
     sc = db.get(VulnScan, table)
     return {"vulns": out, "scan": {"scanned_at": _iso(sc.scanned_at) if sc else None, "status": sc.status if sc else None,

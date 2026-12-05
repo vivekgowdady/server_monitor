@@ -4,7 +4,7 @@
 .srv-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
 .srv-search{position:relative;}
 .srv-search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--text-muted);pointer-events:none;}
-.srv-search input{width:280px;max-width:70vw;height:36px;padding:0 14px 0 36px;border-radius:99px;margin:0;}
+.srv-search input{width:280px;max-width:calc(70 * var(--vw));height:36px;padding:0 14px 0 36px;border-radius:99px;margin:0;}
 .filter-chips{display:flex;gap:6px;flex-wrap:wrap;}
 .fchip{height:32px;padding:0 14px;border-radius:99px;border:1px solid var(--border);background:var(--bg2);color:var(--text-muted);font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
 .fchip:hover{color:var(--text);border-color:var(--border-strong);}
@@ -37,3 +37,6 @@ tr.machine-row:hover .srv-name-txt{color:var(--accent);}
 .mute-switch .alerts-toggle-knob{position:absolute;top:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s;}
 .fleet-grid{display:grid;grid-template-columns:1fr 2fr;gap:16px;margin-bottom:22px;}
 @media(max-width:1000px){.fleet-grid{grid-template-columns:1fr;}}
+
+/* Topology: map + details side by side; stacked on narrow screens */
+@media (max-width: 900px){ .topo-grid{grid-template-columns:minmax(0,1fr) !important;} }

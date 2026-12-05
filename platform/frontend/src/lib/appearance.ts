@@ -1,6 +1,7 @@
 /**
- * Appearance (per browser): theme, accent colour, density, text size, navigation
- * layout, content width, motion. Applied as attributes on <html> so plain CSS
+ * Appearance (per browser): theme, accent colour, zoom, density, text size,
+ * navigation layout, content width, motion. Zoom applies only inside the app
+ * (Layout marks <html data-app>), never to the sign-in or privacy pages. Applied as attributes on <html> so plain CSS
  * (styles/appearance.css) does the work; index.html applies the stored choice
  * before first paint so nothing flashes.
  */
@@ -16,11 +17,13 @@ export type Appearance = {
   width: "full" | "centered";
   motion: "full" | "reduced";
   corners: "rounded" | "square";
+  scale: "70" | "80" | "90" | "100" | "110";        // % zoom of the signed-in app
+  topTabs: string[] | null;                         // page paths shown as top tabs, in order; null = the standard set
 };
 
 export const DEFAULTS: Appearance = {
   theme: "system", accent: "sky", density: "comfortable", text: "medium", nav: "top", sideCollapsed: false,
-  width: "full", motion: "full", corners: "rounded",
+  width: "full", motion: "full", corners: "rounded", scale: "80", topTabs: null,
 };
 
 /** [label, dark-theme colour, light-theme colour] */
@@ -63,6 +66,7 @@ export function apply(a: Appearance = current): void {
   root.setAttribute("data-width", a.width);
   root.setAttribute("data-motion", a.motion);
   root.setAttribute("data-corners", a.corners);
+  root.setAttribute("data-scale", a.scale);
   const acc = ACCENTS[a.accent] ?? ACCENTS.sky;
   if (a.accent === "sky") {
     root.style.removeProperty("--accent");

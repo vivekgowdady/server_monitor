@@ -15,14 +15,15 @@ type Srv = { table_name: string; system_name: string; location: string; status: 
   pending_updates: number | null; reboot_required: boolean | null; failed_ssh_24h: number | null; open_ports: Port[];
   security_updates: { tool: string; count: number; packages: string[]; by_severity?: Record<string, number> } | null;
   vulns: { critical: number; high: number; medium: number; low: number; unknown: number; ecosystem: string | null; packages: number;
-    scanned_at: string | null; status: string | null; error: string };
+    scanned_at: string | null; status: string | null; error: string; source?: "osv" | "msrc" | null; build?: string | null };
   files: { high: number; medium: number } };
 type Out = { servers: Srv[]; platform: Finding[]; summary: { high: number; medium: number; low: number; score: number | null; reported: number;
   servers: number; open_risky: number; vulns_critical: number; vulns_high: number; file_changes: number; vuln_scan_enabled: boolean } };
 type Vuln = { id: string; package: string; version: string; fixed_version: string; severity: string; score: number | null; cves: string[];
-  summary: string; first_seen: string | null; url: string };
+  summary: string; first_seen: string | null; url: string; source?: string };
 type FileEv = { id: number; path: string; change: string; severity: "high" | "medium"; detail: Record<string, unknown>; detected_at: string;
   acknowledged_at: string | null; acknowledged_by: string | null };
+const SOURCE: Record<string, string> = { msrc: "Microsoft", osv: "OSV" };
 const VSEV: Record<string, string> = { critical: "badge-offline", high: "badge-offline", medium: "badge-warning", low: "badge-info", unknown: "badge-info" };
 
 /** Expanded row: CVEs in installed packages and changes to watched files. */
@@ -45,6 +46,7 @@ function ServerDetail({ x, onChanged }: { x: Srv; onChanged: () => void }) {
   }
   const open = (f?.events ?? []).filter((e) => !e.acknowledged_at);
   const vulns = (v?.vulns ?? []).filter((y) => showAll || y.severity === "critical" || y.severity === "high");
+  const win = x.vulns.source === "msrc";
   return (
     <div style={{ marginTop: 12, display: "grid", gap: 14 }}>
       {err && <div className="flash danger">{err}</div>}
@@ -53,20 +55,24 @@ function ServerDetail({ x, onChanged }: { x: Srv; onChanged: () => void }) {
       <div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
           <b style={{ fontSize: 13 }}>Known vulnerabilities</b>
+          {win && <span className="badge badge-warning" title="Windows CVE matching (Microsoft security updates) is new">Untested — not yet verified on real Windows servers</span>}
           <span className="text-muted" style={{ fontSize: 12 }}>
-            {!v ? "Loading…" : !v.enabled ? "CVE matching is off (Settings → Security)." : !x.vulns.ecosystem ? "This OS isn't covered (Linux packages only)."
-              : x.vulns.status === "error" ? `Last check failed: ${x.vulns.error}` : x.vulns.scanned_at ? `${x.vulns.packages} packages checked ${fmtAgo(x.vulns.scanned_at)}` : "Waiting for the first check."}</span>
+            {!v ? "Loading…" : !v.enabled ? "CVE matching is off (Settings → Security)." : !x.vulns.ecosystem ? "This OS isn't covered (Linux packages or Windows updates)."
+              : x.vulns.status === "error" ? `Last check failed: ${x.vulns.error}`
+              : x.vulns.scanned_at ? (win ? `${x.vulns.ecosystem}, build ${x.vulns.build ?? "?"}, ${x.vulns.packages} updates installed · checked ${fmtAgo(x.vulns.scanned_at)}`
+                : `${x.vulns.packages} packages checked ${fmtAgo(x.vulns.scanned_at)}`) : "Waiting for the first check."}</span>
           {v && v.vulns.length > 0 && <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={() => setShowAll(!showAll)}>
             {showAll ? "Critical and high only" : `Show all ${v.vulns.length}`}</button>}
         </div>
         {v && vulns.length > 0 && <div className="table-wrap" style={{ maxHeight: 320, overflowY: "auto" }}><table>
-          <thead><tr><th>Severity</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Advisory</th></tr></thead>
+          <thead><tr><th>Severity</th><th>{win ? "Windows" : "Package"}</th><th>Installed</th><th>Fixed in</th><th>Advisory</th><th>Source</th></tr></thead>
           <tbody>{vulns.map((y) => (
             <tr key={`${y.id}-${y.package}`}><td><span className={`badge ${VSEV[y.severity]}`}>{y.severity}{y.score != null ? ` ${y.score}` : ""}</span></td>
               <td><b>{y.package}</b></td><td className="mono" style={{ fontSize: 11 }}>{y.version}</td>
               <td className="mono" style={{ fontSize: 11, color: y.fixed_version ? "var(--green)" : undefined }}>{y.fixed_version || "no fix yet"}</td>
               <td style={{ fontSize: 12 }}><a href={y.url} target="_blank" rel="noreferrer">{y.cves[0] ?? y.id}</a>
-                <div className="text-muted" style={{ maxWidth: 380 }}>{y.summary}</div></td></tr>))}</tbody></table></div>}
+                <div className="text-muted" style={{ maxWidth: 380 }}>{y.summary}</div></td>
+              <td style={{ fontSize: 12 }}>{SOURCE[y.source ?? "osv"] ?? y.source}</td></tr>))}</tbody></table></div>}
         {v && v.enabled && v.vulns.length > 0 && vulns.length === 0 && <div className="text-muted" style={{ fontSize: 12 }}>No critical or high vulnerabilities.</div>}
       </div>
       <div>
@@ -130,7 +136,7 @@ export default function Security() {
 
       {d && !d.summary.vuln_scan_enabled && user?.is_admin && (
         <div className="flash-messages"><div className="flash warning">CVE matching is off. Turn it on in <Link to="/settings#security">Settings → Security</Link> to
-          check installed packages against OSV.dev (only package names and versions are sent).</div></div>)}
+          check installed packages against OSV.dev (only package names and versions are sent) and Windows servers against Microsoft's security updates.</div></div>)}
       {d && d.platform.length > 0 && (
         <div className="panel" style={{ marginBottom: 14 }}>
           <div className="panel-head"><div><div className="panel-title">InfraPulse itself</div><div className="panel-sub">Accounts and certificates (admins only)</div></div></div>

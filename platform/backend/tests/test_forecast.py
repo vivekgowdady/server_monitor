@@ -60,6 +60,7 @@ class FakeCur:
 
 def _conds(parts, open_keys=()):
     eng._forecast_cache.clear()
+    fc._cache.clear()
     orig = fc.server_forecast
     fc.server_forecast = lambda cur, t, now=None: parts
     try:

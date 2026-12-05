@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 
 import requests
 
+_http = requests.Session()   # keep-alive to the server (one poll per report)
+
 log = logging.getLogger("agent")
 IS_WIN = sys.platform == "win32"
 ACTIONS = ("pm2_restart", "service_restart", "docker_restart")
@@ -204,7 +206,7 @@ def poll(api_url: str, table_name: str, headers: dict) -> int:
         return 0
     _last["t"] = now
     try:
-        r = requests.post(f"{api_url}/actions/poll", json={"table_name": table_name, "allowed": sorted(ALLOWED)},
+        r = _http.post(f"{api_url}/actions/poll", json={"table_name": table_name, "allowed": sorted(ALLOWED)},
                           headers=headers, timeout=10)
     except requests.RequestException as e:
         log.debug("actions poll: %s", e)
@@ -220,7 +222,7 @@ def poll(api_url: str, table_name: str, headers: dict) -> int:
         ok, output = execute(item)
         ran += 1
         try:
-            requests.post(f"{api_url}/actions/result", json={"table_name": table_name, "id": item.get("id"),
+            _http.post(f"{api_url}/actions/result", json={"table_name": table_name, "id": item.get("id"),
                                                              "ok": ok, "output": output}, headers=headers, timeout=10)
         except requests.RequestException as e:
             log.warning("Couldn't report recovery action #%s: %s", item.get("id"), e)

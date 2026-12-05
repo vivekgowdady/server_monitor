@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
 from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
@@ -23,6 +24,27 @@ def get_engine():
         )
         _SessionLocal = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
     return _engine
+
+
+_lock_engines: dict[str, object] = {}
+
+
+def lock_connection(engine):
+    """A dedicated DBAPI connection for a background runner's advisory lock.
+
+    Each runner holds its lock connection for as long as it runs, so these must
+    not come out of the request pool (pool_size + max_overflow): ten runners
+    would hold every pooled connection and starve requests and the runners' own
+    sessions. On PostgreSQL this opens an unpooled connection (closing it really
+    closes it, which releases the lock); elsewhere (tests) the engine's own."""
+    if engine.dialect.name != "postgresql":
+        return engine.raw_connection()
+    key = engine.url.render_as_string(hide_password=False)
+    if key not in _lock_engines:
+        _lock_engines[key] = create_engine(engine.url, poolclass=NullPool,
+                                           connect_args={"options": "-c timezone=Asia/Kolkata",
+                                                         "application_name": "infrapulse-runner-lock"})
+    return _lock_engines[key].raw_connection()
 
 
 def get_db() -> Iterator[Session]:

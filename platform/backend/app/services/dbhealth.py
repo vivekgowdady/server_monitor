@@ -1,8 +1,10 @@
 """
-Database health checks: PostgreSQL, MySQL / MariaDB, MongoDB and Redis internals,
-read with a read-only account (PostgreSQL: grant pg_monitor; MySQL: PROCESS,
-REPLICATION CLIENT and SELECT on performance_schema / sys; MongoDB: the
-clusterMonitor role; Redis: an ACL user allowed +info +ping +slowlog|get +config|get).
+Database health checks: PostgreSQL, MySQL / MariaDB, MongoDB, Redis, Microsoft SQL Server and
+Oracle internals, read with a read-only account (PostgreSQL: grant pg_monitor; MySQL: PROCESS,
+REPLICATION CLIENT and SELECT on performance_schema / sys; MongoDB: the clusterMonitor role;
+Redis: an ACL user allowed +info +ping +slowlog|get +config|get; SQL Server: VIEW SERVER STATE,
+via python-tds; Oracle: SELECT_CATALOG_ROLE, via python-oracledb thin mode). SQL Server and Oracle
+are built from the documentation and unit-tested with fakes: not yet verified on real servers.
 
 Each check opens one short connection in read-only mode with tight timeouts and
 collects: connections (vs. the limit), long-running and blocked queries, the
@@ -27,6 +29,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.db import lock_connection
 from app.models.dbhealth import DbSample, DbTarget
 from app.services import notify
 
@@ -118,12 +121,122 @@ def connect_redis(t: DbTarget, pw: str):
     return open_(True, mode == "verify-full")
 
 
+PYTDS_NO_VERIFY = "<infrapulse:no-verify>"     # cafile marker: encrypt without checking the certificate
+_pytds_patched = False
+
+
+def _pytds_tls() -> bool:
+    """TLS for python-tds needs pyOpenSSL. pytds always checks the certificate against a CA file; for
+    "require" (as with the other engines: encrypted, certificate not checked) its context factory learns a marker."""
+    global _pytds_patched
+    from pytds import tls
+    if not tls.OPENSSL_AVAILABLE:
+        return False
+    if not _pytds_patched:
+        orig = tls.create_context
+
+        def create_context(cafile):
+            if cafile != PYTDS_NO_VERIFY:
+                return orig(cafile)
+            import OpenSSL.SSL
+            ctx = OpenSSL.SSL.Context(getattr(OpenSSL.SSL, "TLS_CLIENT_METHOD", OpenSSL.SSL.TLSv1_2_METHOD))
+            ctx.set_verify(OpenSSL.SSL.VERIFY_NONE, lambda *a: True)
+            return ctx
+        tls.create_context = create_context
+        _pytds_patched = True
+    return True
+
+
+def connect_mssql(t: DbTarget, pw: str):
+    import pytds
+    kw = {"dsn": t.host, "port": t.port, "database": t.dbname or "master", "user": t.username, "password": pw,
+          "login_timeout": CONNECT_TIMEOUT, "timeout": 15, "appname": "InfraPulse", "autocommit": True}
+
+    def open_(tls_mode: str | None):
+        extra: dict = {}
+        if tls_mode == "verify":
+            import certifi
+            extra = {"cafile": certifi.where(), "validate_host": True}
+        elif tls_mode == "noverify":
+            extra = {"cafile": PYTDS_NO_VERIFY, "validate_host": False}
+        try:
+            return pytds.connect(**kw, **extra)
+        except Exception as e:
+            if str(e).strip():
+                raise
+            raise ConnectionError(f"No answer from {t.host}:{t.port} ({type(e).__name__}).") from e
+    mode = t.ssl or "prefer"
+    if mode == "disable":
+        conn = open_(None)
+    elif mode == "prefer":
+        if _pytds_tls():
+            try:
+                conn = open_("noverify")
+            except (pytds.LoginError, ConnectionError):  # wrong password / no answer: plain won't help
+                raise
+            except Exception:
+                conn = open_(None)
+        else:
+            conn = open_(None)
+    else:
+        if not _pytds_tls():
+            raise RuntimeError("TLS to SQL Server needs the pyOpenSSL package on the InfraPulse server.")
+        conn = open_("verify" if mode == "verify-full" else "noverify")
+    cur = conn.cursor()
+    for stmt in ("SET LOCK_TIMEOUT 5000", "SET DEADLOCK_PRIORITY LOW", "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"):
+        try:
+            cur.execute(stmt)
+        except Exception:
+            pass
+    return conn
+
+
+def connect_oracle(t: DbTarget, pw: str):
+    import oracledb                                 # thin mode: no Oracle Client libraries needed
+    kw = {"user": t.username, "password": pw, "host": t.host, "port": t.port, "service_name": t.dbname or None,
+          "tcp_connect_timeout": CONNECT_TIMEOUT, "retry_count": 0, "program": "InfraPulse"}
+
+    def open_(tls: bool, verify: bool = False):
+        extra: dict = {}
+        if tls:
+            extra = {"protocol": "tcps", "ssl_server_dn_match": verify}
+            if not verify:
+                import ssl
+                ctx = ssl.create_default_context()
+                ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+                extra["ssl_context"] = ctx
+        c = oracledb.connect(**kw, **extra)
+        c.call_timeout = 15000                      # ms, per round trip
+        return c
+    mode = t.ssl or "prefer"
+    if mode == "disable":
+        conn = open_(False)
+    elif mode == "prefer":
+        try:
+            conn = open_(True)
+        except Exception as e:
+            if any(code in str(e) for code in ("ORA-01017", "ORA-28000", "ORA-01045")):   # bad login / locked: don't retry
+                raise
+            conn = open_(False)
+    else:
+        conn = open_(True, mode == "verify-full")
+    try:
+        conn.cursor().execute("SET TRANSACTION READ ONLY")
+    except Exception:
+        pass
+    return conn
+
+
 def connect(t: DbTarget, password: str | None = None):
     pw = password_of(t) if password is None else password
     if t.engine == "mongodb":
         return connect_mongo(t, pw)
     if t.engine == "redis":
         return connect_redis(t, pw)
+    if t.engine == "mssql":
+        return connect_mssql(t, pw)
+    if t.engine == "oracle":
+        return connect_oracle(t, pw)
     if t.engine == "postgresql":
         import psycopg2
         conn = psycopg2.connect(host=t.host, port=t.port, dbname=t.dbname or "postgres", user=t.username, password=pw,
@@ -555,13 +668,324 @@ def _redis_cmd(cmd, collect_queries: bool) -> str:
     return parts[0].upper() + ((" " + " ".join("?" * 1 for _ in parts[1:])) if collect_queries and len(parts) > 1 else "")
 
 
+# ═══════════════════════ Microsoft SQL Server ═══════════════════════
+# Needs VIEW SERVER STATE (VIEW ANY DEFINITION adds file sizes from sys.master_files). Built from the
+# documentation and tested with fake connections only: not yet verified on a real SQL Server.
+
+def _i(v):
+    return int(v) if v is not None else None
+
+
+MSSQL_COUNTERS = ("Batch Requests/sec", "Transactions/sec", "Page life expectancy", "Buffer cache hit ratio",
+                  "Buffer cache hit ratio base", "Page reads/sec", "Page writes/sec", "Number of Deadlocks/sec", "Lock Waits/sec",
+                  "Log Bytes Flushed/sec", "Total Server Memory (KB)", "Target Server Memory (KB)", "Data File(s) Size (KB)",
+                  "Log File(s) Size (KB)", "Percent Log Used", "Errors/sec")
+# waits that are normal for a long time (Service Broker, WAITFOR, diagnostics)
+MSSQL_IDLE_WAITS = ("WAITFOR", "BROKER_RECEIVE_WAITFOR", "SP_SERVER_DIAGNOSTICS_SLEEP", "XE_LIVE_TARGET_TVF", "TRACEWRITE")
+
+
+def collect_mssql(conn, collect_queries: bool) -> dict:
+    q = _Q(conn)
+    qt = (lambda s: normalise(s)) if collect_queries else (lambda s: None)
+    v = (q.try_rows("""SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)), CAST(SERVERPROPERTY('Edition') AS nvarchar(128))""")
+         or [(None, None)])[0]
+    snap: dict = {"engine": "mssql", "version": " ".join(str(x) for x in v if x) or None, "rate_label": "batch requests/s"}
+    info = (q.try_rows("SELECT DATEDIFF(SECOND, sqlserver_start_time, SYSDATETIME()), cpu_count FROM sys.dm_os_sys_info") or [(None, None)])[0]
+    snap["uptime_secs"], cpu_count = _f(info[0]), _i(info[1]) or 1
+
+    pc: dict = {}
+    names = ", ".join(f"N'{n}'" for n in MSSQL_COUNTERS)
+    for obj, name, inst, val in q.rows(f"""SELECT RTRIM(object_name), RTRIM(counter_name), RTRIM(instance_name), cntr_value
+                                          FROM sys.dm_os_performance_counters WHERE counter_name IN ({names})"""):
+        pc[(str(obj).split(":", 1)[-1].strip(), str(name).strip(), str(inst or "").strip())] = int(val or 0)
+
+    def ctr(obj, name, inst=""):
+        return pc.get((obj, name, inst))
+
+    max_conn = _i(q.one("SELECT @@MAX_CONNECTIONS"))
+    c = q.rows("""SELECT COUNT(*),
+                         (SELECT COUNT(*) FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s2 ON s2.session_id = r.session_id
+                          WHERE s2.is_user_process = 1 AND r.session_id <> @@SPID),
+                         SUM(CASE WHEN status = 'sleeping' AND open_transaction_count > 0 THEN 1 ELSE 0 END)
+                  FROM sys.dm_exec_sessions WHERE is_user_process = 1""")[0]
+    total, active = int(c[0] or 0), int(c[1] or 0)
+    snap["connections"] = {"total": total, "max": max_conn, "active": active, "idle": max(total - active, 0), "idle_in_tx": int(c[2] or 0),
+                           "pct": round(total * 100 / max_conn, 1) if max_conn else None}
+    idle = ", ".join(f"'{w}'" for w in MSSQL_IDLE_WAITS)
+    snap["long_running"] = [
+        {"pid": _i(r[0]), "user": r[1], "db": r[2], "app": r[3], "client": r[4], "state": r[5], "seconds": round(_f(r[6]) or 0),
+         "wait": r[7], "query": qt(r[8])}
+        for r in q.rows(f"""SELECT TOP 20 r.session_id, s.login_name, DB_NAME(r.database_id), s.program_name, s.host_name, r.status,
+                                   r.total_elapsed_time / 1000.0, r.wait_type, SUBSTRING(t.text, 1, 2000)
+                            FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
+                            OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t
+                            WHERE s.is_user_process = 1 AND r.session_id <> @@SPID AND r.total_elapsed_time > {LONG_SECS * 1000}
+                              AND ISNULL(r.wait_type, '') NOT IN ({idle}) AND r.command NOT LIKE 'WAITFOR%'
+                            ORDER BY r.total_elapsed_time DESC""")]
+    snap["blocked"] = [
+        {"pid": _i(r[0]), "blocked_by": [_i(r[1])], "user": r[2], "seconds": round(_f(r[3]) or 0), "wait": r[4], "query": qt(r[5])}
+        for r in q.rows("""SELECT TOP 50 r.session_id, r.blocking_session_id, s.login_name, r.wait_time / 1000.0, r.wait_type,
+                                  SUBSTRING(t.text, 1, 2000)
+                           FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
+                           OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t
+                           WHERE r.blocking_session_id <> 0 ORDER BY r.wait_time DESC""")]
+
+    ratio, base = ctr("Buffer Manager", "Buffer cache hit ratio"), ctr("Buffer Manager", "Buffer cache hit ratio base")
+    snap["cache_hit"] = round(min(ratio * 100 / base, 100), 2) if ratio is not None and base else None
+    snap["counters"] = {k: x for k, x in {
+        "transactions": ctr("SQL Statistics", "Batch Requests/sec"), "tx": ctr("Databases", "Transactions/sec", "_Total"),
+        "disk_reads": ctr("Buffer Manager", "Page reads/sec"), "disk_writes": ctr("Buffer Manager", "Page writes/sec"),
+        "deadlocks": ctr("Locks", "Number of Deadlocks/sec", "_Total"), "row_lock_waits": ctr("Locks", "Lock Waits/sec", "_Total"),
+        "wal_bytes": ctr("Databases", "Log Bytes Flushed/sec", "_Total"), "errors": ctr("SQL Errors", "Errors/sec", "_Total"),
+    }.items() if x is not None}
+
+    tot = q.try_rows("SELECT SUM(execution_count), SUM(total_elapsed_time) / 1000.0 FROM sys.dm_exec_query_stats")
+    if tot and tot[0][0] is not None:
+        snap["counters"].update(stmt_calls=int(tot[0][0]), stmt_ms=float(tot[0][1] or 0))
+    rows = q.try_rows("""SELECT TOP 10 qs.execution_count, qs.total_elapsed_time / 1000.0 / NULLIF(qs.execution_count, 0),
+                                qs.total_elapsed_time / 1000.0, qs.total_rows,
+                                SUBSTRING(st.text, qs.statement_start_offset / 2 + 1,
+                                          (CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(st.text) ELSE qs.statement_end_offset END
+                                           - qs.statement_start_offset) / 2 + 1)
+                         FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+                         ORDER BY qs.total_elapsed_time DESC""")
+    snap["slow_statements"] = None if rows is None else [
+        {"calls": int(r[0] or 0), "mean_ms": round(_f(r[1]) or 0, 2), "total_ms": round(_f(r[2]) or 0), "rows": int(r[3] or 0),
+         "query": qt(str(r[4] or "")[:2000])} for r in rows]
+    if rows is None:
+        snap["slow_statements_note"] = "Grant VIEW SERVER STATE to see the statements using the most time."
+
+    # Sizes: sys.master_files (VIEW ANY DEFINITION), else the per-database performance counters. Log use from the counters.
+    log_pct = {inst: x for (obj, name, inst), x in pc.items() if obj == "Databases" and name == "Percent Log Used" and inst != "_Total"}
+    files = q.try_rows("""SELECT DB_NAME(database_id), SUM(CAST(size AS bigint)) * 8192 FROM sys.master_files
+                          GROUP BY database_id ORDER BY 2 DESC""")
+    if not files:
+        sizes: dict = {}
+        for (obj, name, inst), x in pc.items():
+            if obj == "Databases" and inst != "_Total" and name in ("Data File(s) Size (KB)", "Log File(s) Size (KB)"):
+                sizes[inst] = sizes.get(inst, 0) + x * 1024
+        files = sorted(sizes.items(), key=lambda kv: -kv[1])
+    snap["databases"] = [{"name": str(r[0]), "size_bytes": _i(r[1]), "log_used_pct": log_pct.get(str(r[0]))} for r in files[:20] if r[0]]
+    snap["size_bytes"] = sum(d["size_bytes"] or 0 for d in snap["databases"]) or None
+
+    # CPU: the scheduler monitor's last minute, SQL Server's share of the machine, shown as % of one core like the others.
+    cpu = q.try_rows("""SELECT TOP 1 x.record.value('(./Record/SchedulerMonitorEvent/SystemHealth/ProcessUtilization)[1]', 'int')
+                        FROM (SELECT timestamp, CONVERT(xml, record) AS record FROM sys.dm_os_ring_buffers
+                              WHERE ring_buffer_type = N'RING_BUFFER_SCHEDULER_MONITOR' AND record LIKE N'%<SystemHealth>%') x
+                        ORDER BY x.timestamp DESC""")
+    cpu_pct = _f(cpu[0][0]) if cpu and cpu[0][0] is not None else None
+    snap["replication"] = _mssql_replication(q)
+    pages_kb = ctr("Memory Manager", "Total Server Memory (KB)")
+    target_kb = ctr("Memory Manager", "Target Server Memory (KB)")
+    cn = snap["connections"]
+    snap["gauges"] = {"connections": total, "max_connections": max_conn, "active": active, "idle": cn["idle"], "idle_in_tx": cn["idle_in_tx"],
+                      "blocked": len(snap["blocked"]), "long_running": len(snap["long_running"]), "size_bytes": snap["size_bytes"],
+                      "ple": ctr("Buffer Manager", "Page life expectancy"),
+                      "cpu": round(cpu_pct * cpu_count, 1) if cpu_pct is not None else None,
+                      "mem_bytes": pages_kb * 1024 if pages_kb is not None else None,
+                      "mem_max": target_kb * 1024 if target_kb is not None else None,
+                      "log_used_pct": max(log_pct.values(), default=None)}
+    return snap
+
+
+def _mssql_replication(q: _Q) -> dict:
+    """Always On availability groups (lag from last commit times, or secondary_lag_seconds), else database mirroring."""
+    cols = """ar.replica_server_name, DB_NAME(drs.database_id), drs.is_local, drs.is_primary_replica, drs.synchronization_state_desc,
+              drs.synchronization_health_desc, drs.last_commit_time"""
+    src = """FROM sys.dm_hadr_database_replica_states drs JOIN sys.availability_replicas ar ON ar.replica_id = drs.replica_id"""
+    rows = q.try_rows(f"SELECT {cols}, drs.secondary_lag_seconds {src}")
+    if rows is None:
+        rows = q.try_rows(f"SELECT {cols}, NULL {src}")
+    if rows:
+        primary_ct = {r[1]: r[6] for r in rows if r[3]}
+        local_primary = any(r[2] and r[3] for r in rows)
+        replicas, own_lags, broken = [], [], []
+        for server, dbn, is_local, is_primary, state, health, ct, lag2 in rows:
+            if is_primary:
+                continue
+            lag = _f(lag2)
+            p = primary_ct.get(dbn)
+            if lag is None and p is not None and ct is not None:
+                lag = max((p - ct).total_seconds(), 0.0)
+            if state not in ("SYNCHRONIZED", "SYNCHRONIZING") or health == "NOT_HEALTHY":
+                broken.append(f"{dbn} on {server} is {str(state).lower().replace('_', ' ')}")
+            if is_local:
+                own_lags.append(lag)
+            else:
+                replicas.append({"client": server, "name": dbn, "state": str(state).lower(), "lag_secs": lag})
+        if local_primary:
+            return {"role": "primary", "replicas": replicas, "lag_secs": max((r["lag_secs"] or 0 for r in replicas), default=None),
+                    **({"error": "; ".join(broken)[:300]} if broken else {})}
+        return {"role": "replica", "lag_secs": max((x for x in own_lags if x is not None), default=None),
+                "io_running": "No" if broken else "Yes", "error": "; ".join(broken)[:300]}
+    mir = q.try_rows("""SELECT DB_NAME(database_id), mirroring_role_desc, mirroring_state_desc, mirroring_partner_name
+                        FROM sys.database_mirroring WHERE mirroring_guid IS NOT NULL""")
+    if mir:
+        broken = [f"{r[0]} is {str(r[2]).lower()}" for r in mir if r[2] not in ("SYNCHRONIZED", "SYNCHRONIZING")]
+        role = "replica" if all(r[1] == "MIRROR" for r in mir) else "primary"
+        rep: dict = {"role": role, "lag_secs": None, "replicas": [] if role == "replica" else
+                     [{"client": r[3], "name": r[0], "state": str(r[2]).lower(), "lag_secs": None} for r in mir]}
+        if role == "replica":
+            rep["io_running"] = "No" if broken else "Yes"
+        if broken:
+            rep["error"] = "Mirroring: " + "; ".join(broken)[:280]
+        return rep
+    return {"role": "primary", "replicas": [], "lag_secs": None}
+
+
+# ═══════════════════════ Oracle ═══════════════════════
+# Needs SELECT_CATALOG_ROLE (or SELECT ANY DICTIONARY). Built from the documentation and tested with fake
+# connections only: not yet verified on a real Oracle database.
+
+ORACLE_STATS = ("execute count", "user commits", "user rollbacks", "session logical reads", "db block changes", "physical reads",
+                "physical writes", "redo size", "bytes received via SQL*Net from client", "bytes sent via SQL*Net to client",
+                "enqueue deadlocks", "consistent gets from cache", "db block gets from cache", "physical reads cache")
+
+
+def _interval_secs(v) -> float | None:
+    """v$dataguard_stats values: '+00 00:00:05' (day to second)."""
+    if v is None:
+        return None
+    m = re.match(r"\s*([+-])?(\d+) (\d+):(\d+):(\d+(?:\.\d+)?)", str(v))
+    if not m:
+        return None
+    s = int(m.group(2)) * 86400 + int(m.group(3)) * 3600 + int(m.group(4)) * 60 + float(m.group(5))
+    return -s if m.group(1) == "-" else s
+
+
+def wait_key(cls: str) -> str:
+    return "w_" + re.sub(r"\W+", "_", str(cls).lower().replace("/", "")).strip("_")     # "User I/O" -> w_user_io
+
+
+def collect_oracle(conn, collect_queries: bool) -> dict:
+    q = _Q(conn)
+    qt = (lambda s: normalise(s)) if collect_queries else (lambda s: None)
+    inst = q.rows("SELECT version, (SYSDATE - startup_time) * 86400, instance_name FROM v$instance")[0]
+    full = q.try_rows("SELECT version_full FROM v$instance")      # 18c+
+    banner = q.try_rows("SELECT banner FROM v$version WHERE banner LIKE 'Oracle%'") or []
+    ed = re.search(r"(\w+ Edition)", str(banner[0][0])) if banner else None
+    version = (full[0][0] if full and full[0][0] else inst[0]) or ""
+    snap: dict = {"engine": "oracle", "version": f"{version} {ed.group(1)}".strip() if ed else (version or None),
+                  "uptime_secs": round(_f(inst[1]) or 0), "rate_label": "executions/s", "instance": inst[2]}
+    db_role = (q.try_rows("SELECT database_role, open_mode FROM v$database") or [(None, None)])[0]
+
+    limits = {str(r[0]): r for r in q.try_rows("""SELECT resource_name, current_utilization, limit_value FROM v$resource_limit
+                                                  WHERE resource_name IN ('processes', 'sessions')""") or []}
+
+    def limit(name):
+        x = str((limits.get(name) or (None, None, ""))[2] or "").strip()
+        return int(x) if x.isdigit() else None
+    max_conn = limit("processes")
+    c = q.rows("""SELECT COUNT(*), SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END),
+                         SUM(CASE WHEN status = 'INACTIVE' AND taddr IS NOT NULL THEN 1 ELSE 0 END)
+                  FROM v$session WHERE type = 'USER'""")[0]
+    total, active = int(c[0] or 0), int(c[1] or 0)
+    snap["connections"] = {"total": total, "max": max_conn, "active": active, "idle": max(total - active, 0), "idle_in_tx": int(c[2] or 0),
+                           "pct": round(total * 100 / max_conn, 1) if max_conn else None}
+
+    longops = {_i(r[0]): r for r in q.try_rows("""SELECT sid, opname, sofar, totalwork FROM v$session_longops
+                                                  WHERE time_remaining > 0 AND totalwork > 0""") or []}
+
+    def state(sid, status):
+        lo = longops.get(_i(sid))
+        return f"{lo[1]} {round(_f(lo[2]) * 100 / _f(lo[3]))}%" if lo else str(status or "").lower()
+    snap["long_running"] = [
+        {"pid": _i(r[0]), "user": r[1], "db": r[2], "app": r[3], "client": r[4], "state": state(r[0], r[5]), "seconds": int(r[6] or 0),
+         "wait": r[7], "query": qt(r[8])}
+        for r in q.rows(f"""SELECT * FROM (
+                              SELECT s.sid, s.username, s.schemaname, s.program, s.machine, s.status, s.last_call_et, s.event,
+                                     SUBSTR(a.sql_text, 1, 2000)
+                              FROM v$session s LEFT JOIN v$sqlarea a ON a.sql_id = s.sql_id
+                              WHERE s.type = 'USER' AND s.status = 'ACTIVE' AND s.last_call_et > {LONG_SECS}
+                                AND s.sid <> SYS_CONTEXT('USERENV', 'SID')
+                              ORDER BY s.last_call_et DESC) WHERE ROWNUM <= 20""")]
+    snap["blocked"] = [
+        {"pid": _i(r[0]), "blocked_by": [_i(r[1])], "user": r[2], "seconds": int(r[3] or 0), "wait": r[4], "query": qt(r[5])}
+        for r in q.rows("""SELECT * FROM (
+                             SELECT s.sid, s.blocking_session, s.username, s.last_call_et, s.event, SUBSTR(a.sql_text, 1, 2000)
+                             FROM v$session s LEFT JOIN v$sqlarea a ON a.sql_id = s.sql_id
+                             WHERE s.blocking_session IS NOT NULL ORDER BY s.last_call_et DESC) WHERE ROWNUM <= 50""")]
+
+    names = ", ".join(f"'{n}'" for n in ORACLE_STATS)
+    st = {str(r[0]): int(r[1] or 0) for r in q.rows(f"SELECT name, value FROM v$sysstat WHERE name IN ({names})")}
+    tm = {str(r[0]): int(r[1] or 0) for r in q.try_rows("""SELECT stat_name, value FROM v$sys_time_model
+                                                            WHERE stat_name IN ('DB CPU', 'background cpu time', 'DB time')""") or []}
+    gets = (st.get("consistent gets from cache") or 0) + (st.get("db block gets from cache") or 0)
+    phys = st.get("physical reads cache")
+    snap["cache_hit"] = round(max(1 - phys / gets, 0) * 100, 2) if gets and phys is not None else None
+    counters = {"transactions": st.get("execute count"),
+                "tx": (st["user commits"] + st.get("user rollbacks", 0)) if "user commits" in st else None,
+                "rollbacks": st.get("user rollbacks"), "rows_read": st.get("session logical reads"), "rows_written": st.get("db block changes"),
+                "disk_reads": st.get("physical reads"), "disk_writes": st.get("physical writes"), "wal_bytes": st.get("redo size"),
+                "net_in": st.get("bytes received via SQL*Net from client"), "net_out": st.get("bytes sent via SQL*Net to client"),
+                "deadlocks": st.get("enqueue deadlocks"),
+                "cache_hits": max(gets - phys, 0) if gets and phys is not None else None, "cache_misses": phys if gets else None}
+    if "DB CPU" in tm:
+        counters["cpu_secs"] = (tm["DB CPU"] + tm.get("background cpu time", 0)) / 1e6
+    if "DB time" in tm and st.get("execute count") is not None:
+        counters.update(stmt_ms=tm["DB time"] / 1000, stmt_calls=st["execute count"])
+    waits = q.try_rows("SELECT wait_class, total_waits, time_waited_micro FROM v$system_wait_class WHERE wait_class <> 'Idle'") or []
+    snap["wait_classes"] = sorted(({"name": str(r[0]), "waits": int(r[1] or 0), "secs": round((_f(r[2]) or 0) / 1e6, 1)} for r in waits),
+                                  key=lambda w: -w["secs"])
+    for w in snap["wait_classes"]:
+        counters["wait:" + wait_key(w["name"])] = w["secs"]
+    snap["counters"] = {k: x for k, x in counters.items() if x is not None}
+
+    rows = q.try_rows("""SELECT * FROM (
+                           SELECT executions, elapsed_time / 1000 / GREATEST(executions, 1), elapsed_time / 1000, rows_processed,
+                                  SUBSTR(sql_text, 1, 2000)
+                           FROM v$sqlstats ORDER BY elapsed_time DESC) WHERE ROWNUM <= 10""")
+    snap["slow_statements"] = None if rows is None else [
+        {"calls": int(r[0] or 0), "mean_ms": round(_f(r[1]) or 0, 2), "total_ms": round(_f(r[2]) or 0), "rows": int(r[3] or 0),
+         "query": qt(r[4])} for r in rows]
+    if rows is None:
+        snap["slow_statements_note"] = "Grant SELECT_CATALOG_ROLE to see the SQL using the most time."
+
+    tbs = q.try_rows("""SELECT m.tablespace_name, m.used_space * t.block_size, m.tablespace_size * t.block_size, m.used_percent
+                        FROM dba_tablespace_usage_metrics m JOIN dba_tablespaces t ON t.tablespace_name = m.tablespace_name
+                        ORDER BY m.used_percent DESC""")
+    if tbs is None:
+        snap["tablespaces_note"] = "Grant SELECT_CATALOG_ROLE (or SELECT ANY DICTIONARY) to see tablespace use."
+    snap["databases"] = [{"name": str(r[0]), "size_bytes": _i(r[1]), "max_bytes": _i(r[2]), "used_pct": round(_f(r[3]) or 0, 1)}
+                         for r in (tbs or [])[:20]]
+    size = q.try_rows("SELECT SUM(bytes) FROM v$datafile")
+    snap["size_bytes"] = (_i(size[0][0]) if size and size[0][0] is not None else None) or \
+        (sum(d["size_bytes"] or 0 for d in snap["databases"]) or None)
+
+    role = str(db_role[0] or "PRIMARY").upper()
+    if "STANDBY" in role:
+        dg = {str(r[0]): r[1] for r in q.try_rows("SELECT name, value FROM v$dataguard_stats WHERE name IN ('apply lag', 'transport lag')") or []}
+        snap["replication"] = {"role": "replica", "lag_secs": _interval_secs(dg.get("apply lag")), "transport_lag_secs": _interval_secs(dg.get("transport lag")),
+                               "set": role.title()}
+    else:
+        dests = q.try_rows("""SELECT dest_id, destination, status, error FROM v$archive_dest
+                              WHERE target = 'STANDBY' AND status <> 'INACTIVE' AND destination IS NOT NULL""") or []
+        rep: dict = {"role": "primary", "replicas": [{"client": str(r[1]), "name": f"dest {r[0]}", "state": str(r[2]).lower(), "lag_secs": None}
+                                                     for r in dests], "lag_secs": None}
+        bad = [f"{r[1]}: {r[3] or r[2]}" for r in dests if str(r[2]).upper() in ("ERROR", "BAD PARAM", "DISABLED")]
+        if bad:
+            rep["error"] = ("Data Guard destination " + "; ".join(bad))[:300]
+        snap["replication"] = rep
+
+    mem = q.try_rows("SELECT (SELECT SUM(value) FROM v$sga), (SELECT value FROM v$pgastat WHERE name = 'total PGA allocated') FROM dual")
+    sga, pga = (mem[0] if mem else (None, None))
+    cn = snap["connections"]
+    snap["gauges"] = {"connections": total, "max_connections": max_conn, "active": active, "idle": cn["idle"], "idle_in_tx": cn["idle_in_tx"],
+                      "blocked": len(snap["blocked"]), "long_running": len(snap["long_running"]), "size_bytes": snap["size_bytes"],
+                      "sessions_max": limit("sessions"),
+                      "mem_bytes": (_i(sga) or 0) + (_i(pga) or 0) if sga is not None or pga is not None else None,
+                      "tbs_max_pct": max((d["used_pct"] for d in snap["databases"]), default=None)}
+    return snap
+
+
 # ═══════════════════════ metrics for graphs ═══════════════════════
 
 # counter → per-second graph metric
 RATES = {"transactions": "ops", "rows_read": "reads", "rows_written": "writes", "disk_reads": "disk_reads", "disk_writes": "disk_writes",
          "net_in": "net_in", "net_out": "net_out", "rollbacks": "rollbacks", "wal_bytes": "wal", "temp_bytes": "temp",
          "tmp_disk_tables": "tmp_disk", "evicted": "evicted", "expired": "expired", "page_faults": "page_faults",
-         "row_lock_waits": "lock_waits", "aborted_connects": "failed_conns", "deadlocks": "deadlocks", "slow_queries": "slow"}
+         "row_lock_waits": "lock_waits", "aborted_connects": "failed_conns", "deadlocks": "deadlocks", "slow_queries": "slow",
+         "tx": "tx", "errors": "errors"}
 # (time counter, count counter, metric, divisor to get milliseconds)
 LATENCIES = (("stmt_ms", "stmt_calls", "avg_ms", 1), ("cmd_usec", "cmd_calls", "avg_ms", 1000),
              ("read_lat_us", "read_ops", "read_ms", 1000), ("write_lat_us", "write_ops", "write_ms", 1000))
@@ -575,6 +999,11 @@ def derive_metrics(prev: dict, snap: dict, secs: float) -> dict:
             v = _rate(prev, snap, counter, secs)
             if v is not None:
                 m[name] = v
+        for counter in (snap.get("counters") or {}):
+            if counter.startswith("wait:"):                      # Oracle wait classes: seconds waited per second
+                v = _rate(prev, snap, counter, secs)
+                if v is not None:
+                    m[counter[5:]] = v
         cpu = _rate(prev, snap, "cpu_secs", secs)
         if cpu is not None:
             m["cpu"] = round(cpu * 100, 1)                       # % of one core
@@ -594,7 +1023,7 @@ def derive_metrics(prev: dict, snap: dict, secs: float) -> dict:
 
 
 COLLECTORS = {"postgresql": collect_pg, "mysql": collect_mysql, "mariadb": lambda c, q: collect_mysql(c, q, "mariadb"),
-              "mongodb": collect_mongo, "redis": collect_redis}
+              "mongodb": collect_mongo, "redis": collect_redis, "mssql": collect_mssql, "oracle": collect_oracle}
 
 
 def collect(t: DbTarget, conn, collect_queries: bool) -> dict:
@@ -688,7 +1117,7 @@ class DbHealthRunner(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 if lock_conn is None:
-                    lock_conn = self.engine.raw_connection()
+                    lock_conn = lock_connection(self.engine)
                     cur = lock_conn.cursor()
                     cur.execute("SELECT pg_try_advisory_lock(%s)", (RUNNER_LOCK_ID,))
                     got = cur.fetchone()[0]

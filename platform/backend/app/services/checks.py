@@ -30,6 +30,7 @@ import requests
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
+from app.core.db import lock_connection
 from app.models.check import EndpointCheck, EndpointCheckResult
 
 log = logging.getLogger("checks")
@@ -389,20 +390,41 @@ def run_now(db: Session, checks: list[EndpointCheck], pool: ThreadPoolExecutor |
         apply(db, c, p, now)
 
 
+PURGE_BATCH = 20000
+
+
+def _delete_before(db: Session, model, cutoff: datetime) -> int:
+    """Delete rows older than `cutoff` in batches, committing each, so a large
+    backlog (first run, shorter retention) never becomes one huge transaction."""
+    n = 0
+    while True:
+        ids = select(model.id).where(model.ts < cutoff).limit(PURGE_BATCH).scalar_subquery()
+        got = db.execute(delete(model).where(model.id.in_(ids))).rowcount or 0
+        db.commit()
+        n += got
+        if got < PURGE_BATCH:
+            return n
+
+
 def purge(db: Session, now: datetime) -> int:
     row = db.execute(text("SELECT value FROM app_settings WHERE key = 'data_retention_days'")).scalar()
     try:
         days = max(1, int(row or 7))
     except ValueError:
         days = 7
-    res = db.execute(delete(EndpointCheckResult).where(EndpointCheckResult.ts < now - timedelta(days=days)))
-    n = res.rowcount or 0
-    # Agent logs follow the same retention.
-    from app.models.log import LogEntry  # noqa: PLC0415
-    n += db.execute(delete(LogEntry).where(LogEntry.ts < now - timedelta(days=days))).rowcount or 0
+    cutoff = now - timedelta(days=days)
     from app.models.backup import BackupRun  # noqa: PLC0415
+    from app.models.dbhealth import DbSample  # noqa: PLC0415
+    from app.models.log import LogEntry  # noqa: PLC0415
+    from app.models.network import SnmpSample  # noqa: PLC0415
+    n = _delete_before(db, EndpointCheckResult, cutoff)
+    n += _delete_before(db, LogEntry, cutoff)                       # agent logs follow the same retention
+    # Database-health and SNMP trend samples: purged here too, so they don't
+    # depend on the platform's metric purge being switched on.
+    n += _delete_before(db, DbSample, cutoff)
+    n += _delete_before(db, SnmpSample, cutoff)
     # Backup history is short and useful for longer: keep at least 30 days.
-    n += db.execute(delete(BackupRun).where(BackupRun.ts < now - timedelta(days=max(days, 30)))).rowcount or 0
+    n += _delete_before(db, BackupRun, now - timedelta(days=max(days, 30)))
     return n
 
 
@@ -410,6 +432,7 @@ def tick(session_factory, pool: ThreadPoolExecutor, state: dict) -> int:
     now = utcnow()
     with session_factory() as db:
         checks = due(db, now)
+        db.commit()        # end the read transaction: don't hold a pooled connection idle through the probes
         run_now(db, checks, pool)
         if now - state.get("purged", datetime.min.replace(tzinfo=timezone.utc)) > timedelta(hours=1):
             n = purge(db, now)
@@ -434,7 +457,7 @@ class CheckRunner(threading.Thread):
             while not self.stop_event.is_set():
                 try:
                     if lock_conn is None:
-                        lock_conn = self.engine.raw_connection()
+                        lock_conn = lock_connection(self.engine)
                         cur = lock_conn.cursor()
                         cur.execute("SELECT pg_try_advisory_lock(%s)", (RUNNER_LOCK_ID,))
                         got = cur.fetchone()[0]

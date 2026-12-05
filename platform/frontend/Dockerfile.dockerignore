@@ -1,0 +1,7 @@
+**
+!platform/frontend/**
+platform/frontend/node_modules/**
+platform/frontend/dist/**
+platform/frontend/*.tsbuildinfo
+# Screenshots are taken per deployment and never baked into the image.
+platform/frontend/public/docs/**

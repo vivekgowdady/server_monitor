@@ -3,8 +3,12 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
+import { fixZoomedPointer } from "../lib/zoomPointer";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer, SVGRenderer]);
+
+/** Label steps for the time axis, in ms: 1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12 h, 1, 2, 7 days. */
+const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080].map((m) => m * 60000);
 
 export type Series = {
   name: string;
@@ -68,7 +72,8 @@ export default function Chart({ series, height = 240, unit = "", max, thresholds
     chart.current = echarts.init(ref.current, undefined, { renderer: svg ? "svg" : "canvas" });
     const ro = new ResizeObserver(() => chart.current?.resize());
     ro.observe(ref.current);
-    return () => { ro.disconnect(); chart.current?.dispose(); chart.current = null; };
+    const unfix = fixZoomedPointer(ref.current);
+    return () => { unfix(); ro.disconnect(); chart.current?.dispose(); chart.current = null; };
   }, [svg]);
 
   useEffect(() => {
@@ -76,6 +81,22 @@ export default function Chart({ series, height = 240, unit = "", max, thresholds
     const text = css("--chart-text"), grid = css("--chart-grid");
     const fmt = valueFormat ?? ((v: number) => `${v.toFixed(1)}${unit}`);
     const warnColor = css("--yellow"), critColor = css("--red");
+    // ECharts treats splitNumber as a hint only and put a label every 2 minutes on wide charts; a minimum gap
+    // between labels (time span ÷ how many fit) keeps them readable at any width.
+    const ticks = Math.max(3, Math.floor((ref.current?.clientWidth ?? 600) / 110));
+    let t0 = Infinity, t1 = -Infinity;
+    for (const s of series) for (const [t] of s.data) { if (t < t0) t0 = t; if (t > t1) t1 = t; }
+    const minInterval = t1 > t0 ? (t1 - t0) / ticks : undefined;
+    // ECharts still ticks every minute or two on wide charts, so only label ticks on a round step that fits.
+    const step = STEPS.find((m) => m >= (minInterval ?? 0)) ?? STEPS[STEPS.length - 1];
+    const timeLabel = (v: number) => {
+      const d = new Date(v), local = v - d.getTimezoneOffset() * 60000;
+      const mod = local % step;
+      if (mod > 1000 && step - mod > 1000) return "";
+      const midnight = local % 86400000 < 1000;
+      return step >= 86400000 || midnight ? d.toLocaleDateString(undefined, { day: "numeric", month: "short" })
+        : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+    };
     chart.current.setOption({
       animation: false,
       grid: { left: 8, right: 16, top: legend && series.length > 1 ? 30 : 12, bottom: 8, containLabel: true },
@@ -89,8 +110,8 @@ export default function Chart({ series, height = 240, unit = "", max, thresholds
       xAxis: {
         type: "time", axisLine: { lineStyle: { color: grid } }, axisTick: { show: false },
         // Fewer ticks on narrow charts (phones, graph grids) so time and date labels don't run into each other.
-        splitNumber: Math.max(2, Math.floor((ref.current?.clientWidth ?? 600) / 110)),
-        axisLabel: { color: text, hideOverlap: true }, splitLine: { show: false },
+        splitNumber: ticks, minInterval,
+        axisLabel: { color: text, hideOverlap: true, formatter: timeLabel }, splitLine: { show: false },
       },
       yAxis: {
         type: "value", min: 0, max,

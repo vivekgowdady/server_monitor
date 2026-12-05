@@ -403,13 +403,17 @@ def gpu_history(cur, table_name: str, minutes: int) -> dict:
     gpus = []
     for gi in range(count):
         loads, vrams, name, gtype = [], [], None, "unknown"
-        for r in rows:
+        engines: dict[str, list] = {}                    # engine name → load per row (3D, Video Decode, Copy ...)
+        for ri, r in enumerate(rows):
             arr = json_list(r["gpu_info"])
             if gi >= len(arr):
                 loads.append(None)
                 vrams.append(None)
                 continue
             g = arr[gi]
+            eng = g.get("engines") if isinstance(g.get("engines"), dict) else {}
+            for ename, v in eng.items():
+                engines.setdefault(str(ename), [None] * len(rows))[ri] = num(v)
             gtype = str(g.get("type") or "unknown").lower()
             name = g.get("name") or name
             if gtype == "intel":
@@ -427,5 +431,7 @@ def gpu_history(cur, table_name: str, minutes: int) -> dict:
                      "time_above_50": _fmt_secs(sum(v >= 50 for v in clean) / len(clean) * window),
                      "time_above_80": _fmt_secs(sum(v >= 80 for v in clean) / len(clean) * window)}
         gpus.append({"index": gi, "name": str(name or f"GPU {gi + 1}").split("\n")[0], "type": gtype, "load": loads,
-                     "vram_pct": vrams if any(v is not None for v in vrams) else None, "stats": stats})
+                     "vram_pct": vrams if any(v is not None for v in vrams) else None, "stats": stats,
+                     # busiest engines first, so the chart can show the ones that matter
+                     "engines": dict(sorted(engines.items(), key=lambda kv: -max((v for v in kv[1] if v is not None), default=0)))})
     return {"labels": labels, "gpus": gpus}

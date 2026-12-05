@@ -227,10 +227,11 @@
 .sdl .an-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text-muted);cursor:pointer;font-size:14px;}
 .sdl .an-icon-btn:hover{color:var(--text);border-color:var(--border-strong);}
 .sdl .an-icon-btn svg{width:14px;height:14px;}
-.sdl .an-select{height:30px;padding:0 8px;font-size:12px;border-radius:8px;max-width:180px;}
+.sdl .an-select{height:30px;padding:0 8px;font-size:12px;border-radius:8px;width:auto;max-width:180px;flex:none;}
 .sdl .an-body{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:stretch;}
 .sdl .an-cores .an-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
-@container (max-width:640px){.an-body,.an-cores .an-body{grid-template-columns:minmax(0,1fr);}}
+/* .sdl prefix: a container rule adds no weight, so without it the two-column rule above always won and phones got a sliver of chart */
+@container (max-width:640px){.sdl .an-body,.sdl .an-cores .an-body{grid-template-columns:minmax(0,1fr);}}
 .sdl .an-live{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;border-radius:14px;background:var(--bg3);min-width:0;}
 .sdl .an-gauge{position:relative;width:100%;max-width:210px;height:118px;}
 .sdl .an-gauge-center{position:absolute;left:0;right:0;bottom:2px;text-align:center;pointer-events:none;}
@@ -271,7 +272,7 @@
 .sdl .an-cores-live .an-stats{margin:0;}
 .sdl .an-cores-bars{position:relative;height:190px;}
 .sdl .an-extra{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);}
-@container (max-width:760px){.an-extra{grid-template-columns:minmax(0,1fr);}}
+@container (max-width:760px){.sdl .an-extra{grid-template-columns:minmax(0,1fr);}}
 .sdl .an-sub-title{font-size:13px;font-weight:700;}
 .sdl .an-io-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;}
 .sdl .an-io-now{font-size:12px;color:var(--text-muted);}
@@ -289,8 +290,8 @@
 .sdl .an-part-bar>div>i{display:block;height:100%;border-radius:99px;}
 .sdl .an-part-bar b{font-size:12px;min-width:44px;text-align:right;}
 .sdl .an-card.an-full{position:fixed;inset:12px;z-index:1000;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.45);}
-.sdl .an-card.an-full .an-chart{height:min(52vh,520px);}
-.sdl .an-card.an-full .an-cores-bars{height:min(40vh,420px);}
+.sdl .an-card.an-full .an-chart{height:min(calc(52 * var(--vh)),520px);}
+.sdl .an-card.an-full .an-cores-bars{height:min(calc(40 * var(--vh)),420px);}
 .sdl .an-noscroll{overflow:hidden;}
 .sdl .an-backdrop{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.5);}
 .sdl .an-backdrop[hidden]{display:none;}
@@ -331,3 +332,22 @@
 
 /* React port: let gauge sub-values wrap instead of being cut off in the narrow column. */
 .sdl .an-subs b{white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;}
+
+/* GPU: engines (3D, video encode / decode, copy, compute …) and vendor-specific details */
+.sdl .gpu-side-sub{font-size:11px;color:var(--text-muted);margin-top:-4px;margin-bottom:8px;}
+.sdl .gpu-details{width:100%;margin:6px 0 0;display:grid;gap:5px;font-size:12px;text-align:left;}
+.sdl .gpu-details>div{display:flex;justify-content:space-between;gap:10px;}
+.sdl .gpu-details dt{color:var(--text-muted);}
+.sdl .gpu-details dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;}
+.sdl .gpu-engines{margin-bottom:14px;}
+.sdl .gpu-engines-title{font-size:13px;font-weight:700;margin-bottom:8px;}
+.sdl .gpu-engines-title span{font-size:11px;font-weight:500;color:var(--text-muted);margin-left:4px;}
+.sdl .gpu-engines-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:4px 16px;}
+.sdl .gpu-engine{min-width:0;}
+.sdl .gpu-engine-row{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-bottom:4px;}
+.sdl .gpu-engine-row span{color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.sdl .gpu-engine-row b{font-variant-numeric:tabular-nums;}
+.sdl .gpu-engine .gpu-side-bar{margin-bottom:6px;}
+.sdl .gpu-chart-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;}
+.sdl .gpu-chart-head .dash-card-title{margin:0;}
+.sdl .gpu-card-name{font-size:11.5px;}

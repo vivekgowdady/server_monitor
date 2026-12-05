@@ -1,9 +1,10 @@
 /** Disk forecast for every server: which partitions fill up first. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { daysColor, daysText, type Forecast, gbText, growthText, STATUS_BADGE } from "../components/DiskForecast";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 
 type Row = Forecast & { table_name: string; system_name: string; location: string; server_status: string };
 
@@ -15,7 +16,7 @@ export default function Capacity() {
 
   const load = useCallback(() => api<{ partitions: Row[] }>("/servers/disk-forecast")
     .then((r) => { setRows(r.partitions); setErr(""); }).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 300000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 300000);
 
   const all = rows ?? [];
   const soon = (r: Row) => r.status === "full" || (r.status === "growing" && r.days_to_full != null && r.days_to_full <= 30);

@@ -1,6 +1,7 @@
 /** CloudWatch graphs for one cloud resource (RDS / EC2 / S3), used by Cloud resources and Database health. */
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 import Chart, { type Series } from "./Chart";
 
 export type Unit = "%" | "count" | "bytes" | "bytes/s" | "ops/s" | "ms" | "s";
@@ -50,8 +51,8 @@ export default function CloudMetrics({ resourceId, hours, title }: { resourceId:
     const load = () => api<CW>(`/cloud/resources/${resourceId}/metrics?hours=${hours}`)
       .then((x) => { if (alive) setD(x); }).catch((e) => { if (alive) setErr(e instanceof Error ? e.message : "Could not read CloudWatch"); });
     load();
-    const t = setInterval(load, 120000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = every(load, 120000);
+    return () => { alive = false; stop(); };
   }, [resourceId, hours]);
   if (err) return <div className="flash warning" style={{ margin: 0 }}>{err}</div>;
   if (!d) return <div className="text-muted" style={{ fontSize: 12 }}>Reading CloudWatch…</div>;

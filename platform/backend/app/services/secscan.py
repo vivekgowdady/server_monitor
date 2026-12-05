@@ -7,6 +7,8 @@ OSV ecosystem in inventory_info.packages. When an admin turns on
 (https://osv.dev, free, no key) when it changes and at least once a day; the
 advisories found are cached in vuln_advisories and shared by all servers.
 Only package names and versions leave this server: never host names or IPs.
+Windows servers are matched against Microsoft's security updates instead (services/msrc.py,
+called from tick()).
 
 File integrity: the agent sends hashes of security-critical files
 (fim_info). Each new snapshot is compared with the last one processed
@@ -25,8 +27,10 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.db import lock_connection
 from app.models.security import FimEvent, FimState, VulnAdvisory, VulnFinding, VulnScan
 from app.services import app_settings as store
+from app.services import msrc
 
 log = logging.getLogger("secscan")
 OSV = "https://api.osv.dev/v1"
@@ -161,7 +165,8 @@ def packages_hash(eco: str, pkgs: list) -> str:
 
 def apply_scan(db: Session, table: str, eco: str, pkgs: list, hits: dict, now: datetime) -> int:
     """Replace a server's findings with `hits`; keep first_seen of ones still there."""
-    old = {(f.package, f.vuln_id): f for f in db.scalars(select(VulnFinding).where(VulnFinding.table_name == table))}
+    old = {(f.package, f.vuln_id): f for f in db.scalars(select(VulnFinding).where(VulnFinding.table_name == table,
+                                                                                VulnFinding.source != "msrc"))}
     seen = set()
     for (name, ver), ids in hits.items():
         for vid in ids:
@@ -303,12 +308,16 @@ def tick(session_factory, http: httpx.Client | None = None) -> dict:
         own = http is None
         http = http or httpx.Client(headers={"User-Agent": "InfraPulse-vulnscan"})
         budget = [DETAILS_PER_TICK]
+        windows: dict[str, dict] = {}                  # Windows servers: matched against MSRC below
         try:
             for t in tables:
-                if budget[0] <= 0:
-                    break
                 cur = db.connection().connection.cursor(cursor_factory=RealDictCursor)
                 inventory, _ = inv.latest(cur, t)
+                wu = (inventory or {}).get("windows_updates")
+                if isinstance(wu, dict) and wu.get("build"):
+                    windows[t] = wu
+                if budget[0] <= 0:
+                    continue
                 pk = (inventory or {}).get("packages")
                 if not isinstance(pk, dict) or not pk.get("ecosystem") or not due_for_scan(db, t, pk, now):
                     continue
@@ -321,6 +330,7 @@ def tick(session_factory, http: httpx.Client | None = None) -> dict:
                     sc.status, sc.error, sc.scanned_at = "error", f"OSV.dev: {e}"[:500], now
                     db.add(sc)
                 db.commit()
+            stats["windows"] = msrc.run(db, windows, http, now)
         finally:
             if own:
                 http.close()
@@ -340,7 +350,7 @@ class SecurityRunner(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 if lock_conn is None:
-                    lock_conn = self.engine.raw_connection()
+                    lock_conn = lock_connection(self.engine)
                     cur = lock_conn.cursor()
                     cur.execute("SELECT pg_try_advisory_lock(%s)", (RUNNER_LOCK_ID,))
                     got = cur.fetchone()[0]

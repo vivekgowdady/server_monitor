@@ -13,6 +13,7 @@ My profile (any signed-in user), ported from the legacy auth.profile routes.
 import io
 from datetime import datetime, timezone
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
@@ -107,13 +108,15 @@ def normalise_avatar(data: bytes) -> bytes:
 
 @router.post("/profile/avatar", response_model=UserOut)
 async def upload_avatar(request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    data = b""
+    chunks, size = [], 0
     async for chunk in request.stream():
-        data += chunk
-        if len(data) > AVATAR_MAX_BYTES:
+        size += len(chunk)
+        if size > AVATAR_MAX_BYTES:
             raise HTTPException(413, "That image is larger than 3 MB.")
+        chunks.append(chunk)
+    data = b"".join(chunks)
     try:
-        png = normalise_avatar(data)
+        png = await run_in_threadpool(normalise_avatar, data)   # image decode / resize: not on the event loop
     except Exception:
         raise HTTPException(400, "That file isn't a supported image (PNG, JPG, WEBP or GIF).")
     db.execute(text("""

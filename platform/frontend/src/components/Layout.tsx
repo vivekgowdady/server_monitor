@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { every } from "../lib/poll";
+import { useAppearance } from "../lib/appearance";
+import { avatarUrl, useAuth } from "../lib/auth";
+import { subscribe } from "../lib/live";
 import type { Summary } from "../lib/incidents";
-import { avatarUrl } from "../pages/Profile";
 import { findNavItem, moreFor, tabsFor, type NavItem } from "../lib/nav";
 import { useTheme } from "../lib/theme";
 import GlobalSearch from "./GlobalSearch";
@@ -43,16 +45,20 @@ function useUrgentIncidents(): number {
     const load = () => api<Summary>("/incidents/summary")
       .then((s) => { if (alive) setN(s.by_severity.critical + s.by_severity.high); }).catch(() => undefined);
     load();
-    const t = setInterval(load, 30000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = every(load, 30000);
+    const off = subscribe("incidents", load);
+    return () => { alive = false; stop(); off(); };
   }, []);
   return n;
 }
 
+/** Pages without their own icon get their initials, as in the side bar. */
+export const initials = (label: string) => label.replace(/[^A-Za-z0-9 ]/g, "").split(" ").filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+
 function Tab({ item, badge }: { item: NavItem; badge?: number }) {
   return (
     <NavLink to={item.path} end={item.path === "/"} className={({ isActive }) => `navtab${isActive ? " active" : ""}`}>
-      <Icon name={item.icon} />
+      {item.icon === "dot" ? <span className="navtab-letters" aria-hidden="true">{initials(item.label)}</span> : <Icon name={item.icon} />}
       {item.label}
       {item.milestone !== "live" && <span className="ms-tag">{item.milestone}</span>}
       {!!badge && <span className="nav-count" title={`${badge} active critical/high incident${badge === 1 ? "" : "s"}`}>{badge}</span>}
@@ -68,8 +74,10 @@ function MoreTab() {
   const location = useLocation();
   useClickOutside(ref, () => setOpen(false), open);
   useEffect(() => setOpen(false), [location.pathname]);
+  const { topTabs } = useAppearance();
   if (!user) return null;
-  const groups = moreFor(user);
+  const groups = moreFor(user, topTabs);
+  if (groups.length === 0) return null;                 // every page is a tab: nothing left for "More"
   const active = groups.some((g) => g.items.some((i) => i.path === location.pathname));
 
   function toggle(e: React.MouseEvent<HTMLButtonElement>) {
@@ -171,6 +179,15 @@ function AccountMenu() {
 const OTHER_TITLES: Record<string, string> = { "/profile": "My profile", "/appearance": "Appearance", "/agents": "Agents" };
 
 /** Keeps --appbar-h in step with the header (its height changes with density and layout), for the side bar. */
+/** Marks <html data-app> while the signed-in app is on screen, so the Appearance zoom applies here and not on sign-in. */
+function useAppZoom() {
+  useLayoutEffect(() => {
+    const r = document.documentElement;
+    r.setAttribute("data-app", "");
+    return () => r.removeAttribute("data-app");
+  }, []);
+}
+
 function useAppbarHeight(ref: React.RefObject<HTMLElement>) {
   useEffect(() => {
     const el = ref.current;
@@ -187,11 +204,13 @@ export default function Layout() {
   const [drawer, setDrawer] = useState(false);
   const header = useRef<HTMLElement>(null);
   useAppbarHeight(header);
+  useAppZoom();
   useEffect(() => setDrawer(false), [location.pathname]);
   const urgent = useUrgentIncidents();
+  const { topTabs } = useAppearance();
   if (!user) return null;
   const pageTitle = OTHER_TITLES[location.pathname] ?? findNavItem(location.pathname)?.label ?? (location.pathname === "/" ? "Dashboard" : "Page not found");
-  const adminTabs = tabsFor(user, "admin");
+  const adminTabs = tabsFor(user, "admin", topTabs);
 
   return (
     <>
@@ -216,7 +235,7 @@ export default function Layout() {
           </div>
         </div>
         <nav className="navtabs" aria-label="Main">
-          {tabsFor(user, "main").map((i) => <Tab key={i.path} item={i} badge={i.path === "/incidents" ? urgent : 0} />)}
+          {tabsFor(user, "main", topTabs).map((i) => <Tab key={i.path} item={i} badge={i.path === "/incidents" ? urgent : 0} />)}
           <MoreTab />
           {adminTabs.length > 0 && <span className="navtab-sep" aria-hidden="true" />}
           {adminTabs.map((i) => <Tab key={i.path} item={i} />)}
@@ -225,7 +244,7 @@ export default function Layout() {
       <Sidebar open={drawer} onClose={() => setDrawer(false)} urgent={urgent} />
       <main id="main">
         <div id="content">
-          <Outlet />
+          <Suspense fallback={<div className="text-muted">Loading…</div>}><Outlet /></Suspense>
         </div>
       </main>
     </>

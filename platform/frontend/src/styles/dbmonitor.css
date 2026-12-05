@@ -110,3 +110,27 @@
 .graph-card-head b { font-size: 12.5px; }
 .graph-card-head span { font-size: 11px; color: var(--text-muted); text-align: right; }
 @media (max-width: 600px) { .graph-grid { grid-template-columns: 1fr; } }
+
+/* Database health: pick which database the monitoring panel (above the table) shows */
+.db-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 8px; margin: 0 0 12px; }
+.db-pick-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+  color: var(--text); text-align: left; cursor: pointer; font: inherit; min-width: 0; }
+.db-pick-item:hover { border-color: var(--border-strong, var(--border)); }
+.db-pick-item.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; background: var(--bg3); }
+.db-pick-text { display: flex; flex-direction: column; min-width: 0; }
+.db-pick-text b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-pick-text small { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-pick-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-muted); }
+.db-pick-dot.s-ok { background: var(--green); } .db-pick-dot.s-down { background: var(--red); } .db-pick-dot.s-paused { background: var(--yellow); }
+.db-monitor { scroll-margin-top: 120px; }
+tr.db-row-on > td { background: var(--bg3); }
+tr.db-row-on > td:first-child { box-shadow: 3px 0 0 var(--accent) inset; }
+
+/* Add a database: connection URL or separate fields */
+.db-conn-mode { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--bg3); border: 1px solid var(--border); margin-bottom: 14px; }
+.db-conn-mode button { border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+.db-conn-mode button.on { background: var(--bg2); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .15); }
+.db-url-parsed { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.db-url-parsed > span { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--bg3); border: 1px solid var(--border); }
+.db-url-parsed .link-btn { background: none; border: 0; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 3px 4px; }
+#d-url { font-size: 12.5px; }

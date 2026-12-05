@@ -165,4 +165,22 @@ def deliver_via(db: Session, ctype: str, cfg: dict, m: notify.Message, smtp: dic
     """notify.deliver, plus on-call channels (which need the database to find the person)."""
     if ctype == "oncall":
         return deliver_on_call(db, cfg, m, smtp, sender)
+    if ctype == "push":
+        return deliver_push(db, cfg, m)
     return sender(ctype, cfg, m, smtp)
+
+
+def deliver_push(db: Session, cfg: dict, m: notify.Message, sender=None) -> str | None:
+    """Browser push to the devices of the people on the channel."""
+    from app.services import push  # noqa: PLC0415
+    ids = None if cfg.get("user_ids") in (None, "all") else list(cfg["user_ids"])
+    url = f"/incidents/{m.incident_id}" if m.incident_id else "/incidents"
+    try:
+        kw = {"sender": sender} if sender else {}
+        ok, errors = push.send_to_users(db, ids, m.subject, (m.detail or "").strip()[:300], url,
+                                        tag=f"incident-{m.incident_id}" if m.incident_id else "", **kw)
+    except Exception as e:
+        return str(e)[:500] or e.__class__.__name__
+    if ok == 0:
+        return "; ".join(errors[:3]) if errors else "Nobody on this channel has turned on notifications on a device yet."
+    return None

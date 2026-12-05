@@ -1,6 +1,6 @@
 /* Sign-in page — same look as the legacy templates/_auth_base.html,
    rewritten onto the shared tokens in app.css. */
-.auth-page{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:radial-gradient(900px 500px at 90% -10%,var(--accent-soft),transparent 60%),var(--bg);}
+.auth-page{min-height:calc(100 * var(--vh));display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:radial-gradient(900px 500px at 90% -10%,var(--accent-soft),transparent 60%),var(--bg);}
 .auth-card{width:100%;max-width:1040px;background:var(--bg2);border:1px solid var(--border);box-shadow:0 20px 50px rgba(0,0,0,.18);border-radius:28px;padding:36px;display:grid;grid-template-columns:1fr 1fr;gap:32px;}
 @media(max-width:840px){.auth-card{grid-template-columns:1fr;max-width:460px;padding:28px 24px;gap:20px;}}
 .auth-logo{width:64px;height:64px;object-fit:contain;margin-bottom:18px;display:block;}
@@ -28,12 +28,12 @@
 /* "More" dropdown on the tab bar (new; same look as the account menu) */
 .navtab-more{position:relative;flex-shrink:0;}
 .navtab-more > button{background:none;border:none;font-family:inherit;cursor:pointer;}
-.more-menu{position:fixed;width:300px;max-width:calc(100vw - 24px);max-height:70vh;overflow-y:auto;background:var(--bg2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:6px;z-index:300;animation:accIn .14s ease-out;}
+.more-menu{position:fixed;width:300px;max-width:calc(100 * var(--vw) - 24px);max-height:calc(70 * var(--vh));overflow-y:auto;background:var(--bg2);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:6px;z-index:300;animation:accIn .14s ease-out;}
 .ms-tag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;background:var(--bg3);color:var(--text-muted);letter-spacing:.3px;}
 .navtab .ms-tag{margin-left:-2px;}
 
 /* ── Sign-in page (2026-12): brand panel + form ── */
-.login2{min-height:100vh;display:grid;grid-template-columns:minmax(380px,46%) 1fr;background:var(--bg);}
+.login2{min-height:calc(100 * var(--vh));display:grid;grid-template-columns:minmax(380px,46%) 1fr;background:var(--bg);}
 .login2-brand{position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:40px 48px;color:#fff;
   background:radial-gradient(700px 420px at 15% 110%,rgba(56,189,248,.35),transparent 60%),radial-gradient(600px 400px at 100% 0%,rgba(52,211,153,.30),transparent 60%),linear-gradient(150deg,#0b1220,#0f2a44 55%,#0b3b3a);}
 .login2-brand::after{content:'';position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:36px 36px;mask-image:linear-gradient(180deg,transparent,#000 30%,#000 70%,transparent);pointer-events:none;}

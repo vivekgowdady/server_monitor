@@ -16,8 +16,10 @@ import "./styles/reports.css";
 import "./styles/incidents.css";
 import "./styles/appearance.css";
 import { apply as applyAppearance } from "./lib/appearance";
+import { registerServiceWorker } from "./lib/pwa";
 
 applyAppearance();   // accent colour etc. (index.html already set the theme and layout attributes)
+registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

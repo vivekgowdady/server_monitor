@@ -14,6 +14,9 @@ import app.models.log  # noqa: F401
 import app.models.oncall  # noqa: F401
 import app.models.network  # noqa: F401
 import app.models.security  # noqa: F401
+import app.models.slo  # noqa: F401
+import app.models.trace  # noqa: F401
+import app.models.virtualization  # noqa: F401
 import app.models.user  # noqa: F401
 from app.core.config import get_settings
 from app.core.db import Base

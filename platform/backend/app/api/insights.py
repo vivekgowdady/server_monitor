@@ -1,9 +1,13 @@
 """
 Network topology and fleet analytics.
 
-  GET /api/topology              sites with their servers, DVRs, network devices, VPN tunnels and cloud regions
+  GET /api/topology              sites with their servers, DVRs, network devices, VPN tunnels and cloud regions,
+                                 a graph of how they connect (subnets, public IPs, databases, LLDP links between
+                                 devices) and every server's network facts
   GET /api/analytics?days=7|30   per-server averages / peaks / uptime, fleet daily trend, incident statistics
 """
+import ipaddress
+import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -13,13 +17,18 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.api.servers import allowed_tables, raw_cursor, servers_user
+from app.core import access
 from app.core.access import require_page
 from app.core.db import get_db
 from app.models.check import EndpointCheck
 from app.models.cloud import CloudAccount, CloudResource
+from app.models.dbhealth import DbTarget
 from app.models.incident import RULE_LABELS, Incident
+from app.models.network import SnmpDevice
 from app.models.user import User
+from app.services import inventory as inv_svc
 from app.services import metrics as m
+from app.services import snmpmon
 
 router = APIRouter(tags=["insights"])
 
@@ -30,28 +39,143 @@ def _aware(v):
     return v if v is None or v.tzinfo else v.replace(tzinfo=timezone.utc)
 
 
+# Virtual adapters every machine has (container bridges, hypervisor switches): they'd falsely join unrelated servers.
+_VIRTUAL_NIC = re.compile(r"^(docker|br-|veth|virbr|cni|flannel|cali|vethernet|vmware|virtualbox|vboxnet|hyper-v|npcap|lo\b)", re.I)
+
+
+def _server_nets(nics) -> list[dict]:
+    """[{iface, ip, net, private, speed}] for the real IPv4 addresses of one server's interfaces."""
+    out = []
+    for n in nics or []:
+        if not isinstance(n, dict) or n.get("up") is False or _VIRTUAL_NIC.match(str(n.get("name") or "")):
+            continue
+        cidrs = [c for c in (n.get("ipv4_cidr") or []) if isinstance(c, str)]
+        for ip in n.get("ipv4") or []:
+            try:
+                addr = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            if addr.is_loopback or addr.is_link_local:
+                continue
+            cidr = next((c for c in cidrs if c.split("/")[0] == ip), None)
+            try:                                   # older agents send no netmask: assume a /24 LAN
+                net = ipaddress.ip_network(cidr or f"{ip}/24", strict=False)
+                if net.prefixlen < 16:
+                    net = ipaddress.ip_network(f"{ip}/16", strict=False)
+            except ValueError:
+                continue
+            out.append({"iface": n.get("name"), "ip": ip, "net": str(net), "private": addr.is_private,
+                        "speed_mbps": n.get("speed_mbps")})
+    return out
+
+
+def _server_facts(cur, table: str) -> dict:
+    """Latest interfaces, apps and listening ports of one server (best effort)."""
+    facts: dict = {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None}
+    cur.execute("SAVEPOINT topo")
+    try:
+        cur.execute(sql.SQL("SELECT * FROM {} ORDER BY ts DESC LIMIT 1").format(sql.Identifier(table)))
+        r = cur.fetchone() or {}
+        si = m.as_json(r.get("system_info"))
+        si = si if isinstance(si, dict) else {}
+        facts["nets"] = _server_nets(si.get("net_interfaces"))
+        facts["os"] = si.get("os_name")
+        facts["pm2"] = len(m.parse_pm2(r.get("pm2_processes")))
+        if "docker_info" in r:
+            cur.execute(sql.SQL("""SELECT docker_info FROM {} WHERE docker_info IS NOT NULL
+                                   AND ts > NOW() - INTERVAL '1 hour' ORDER BY ts DESC LIMIT 1""").format(sql.Identifier(table)))
+            d = cur.fetchone()
+            dk = m.as_json(d["docker_info"]) if d else None
+            facts["containers"] = len([c for c in (dk or {}).get("containers") or [] if isinstance(c, dict)]) if isinstance(dk, dict) else 0
+        invd, _ = inv_svc.latest(cur, table)
+        if invd:
+            facts["ports"] = [{"port": p.get("port"), "process": p.get("process"), "risky": p.get("risky")}
+                              for p in inv_svc.exposed(invd.get("security") or {})][:40]
+        cur.execute("RELEASE SAVEPOINT topo")
+    except Exception:
+        cur.execute("ROLLBACK TO SAVEPOINT topo")
+    return facts
+
+
 @router.get("/topology", dependencies=[Depends(require_page("network"))])
 def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
+    """Sites (cards) plus a graph: monitoring hub → sites → servers → their subnets / public IP, with databases,
+    network devices, DVRs and cloud resources attached where they belong; and every server's network facts."""
     sites: dict[str, dict] = {}
+    nodes: dict[str, dict] = {}
+    edges: list[dict] = []
 
     def site(name: str, kind: str = "site") -> dict:
         name = (name or "").strip() or "Unassigned"
         return sites.setdefault(name, {"name": name, "kind": kind, "nodes": [], "links": []})
 
+    def node(nid: str, **kw) -> str:
+        if nid not in nodes:
+            nodes[nid] = {"id": nid, "status": "unknown", "detail": "", "link": None, **kw}
+        return nid
+
+    def edge(a: str, b: str, kind: str, status: str | None = None, label: str = ""):
+        edges.append({"source": a, "target": b, "kind": kind, "status": status, "label": label})
+
+    hub = node("hub", type="hub", name="InfraPulse monitoring server", status="up", detail="Checks run from here")
+
+    def site_node(name: str, kind: str = "site") -> str:
+        s = site(name, kind)
+        return node(f"site:{s['name']}", type="cloud-region" if kind == "cloud" else "site", name=s["name"])
+
     allowed = allowed_tables(db, user)
-    for r in db.execute(text("SELECT table_name, system_name, location, last_seen FROM machine_registry")).mappings():
-        if allowed is not None and r["table_name"] not in allowed:
+    pg = db.bind.dialect.name == "postgresql"
+    cur = raw_cursor(db) if pg else None
+    servers: list[dict] = []
+    by_ip: dict[str, str] = {}                     # server IP / host name → server node id
+    net_nodes: dict[str, str] = {}
+    for r in db.execute(text("SELECT * FROM machine_registry")).mappings():
+        t = r["table_name"]
+        if allowed is not None and t not in allowed:
             continue
         st = m.effective_status(r["last_seen"])
-        site(r["location"])["nodes"].append({"type": "server", "name": r["system_name"], "status": "up" if st == "online" else "down",
-                                             "detail": st, "link": f"/servers/{r['table_name']}"})
+        status = "up" if st == "online" else "down"
+        site(r["location"])["nodes"].append({"type": "server", "name": r["system_name"], "status": status,
+                                             "detail": st, "link": f"/servers/{t}"})
+        sid = node(f"srv:{t}", type="server", name=r["system_name"], status=status, detail=st, link=f"/servers/{t}")
+        edge(site_node(r["location"]), sid, "site")
+        facts = _server_facts(cur, t) if cur is not None and m.TABLE_RE.match(t or "") else {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None}
+        public_ip = r.get("public_ip")
+        for k in (r.get("hostname"), r.get("system_name"), public_ip, *[x["ip"] for x in facts["nets"]]):
+            if k:
+                by_ip.setdefault(str(k).lower(), sid)
+        for x in facts["nets"]:
+            if not x["private"]:
+                continue
+            nid = net_nodes.get(x["net"]) or node(f"net:{x['net']}", type="subnet", name=x["net"], detail="Private network")
+            net_nodes[x["net"]] = nid
+            edge(sid, nid, "lan", label=f"{x['iface']} · {x['ip']}")
+        if public_ip:
+            pid = node(f"pub:{public_ip}", type="public-ip", name=public_ip, detail="Public IP (internet egress)")
+            edge(sid, pid, "wan")
+        servers.append({"id": sid, "table_name": t, "name": r["system_name"], "site": (r["location"] or "").strip() or "Unassigned",
+                        "status": status, "detail": st, "hostname": r.get("hostname"), "public_ip": public_ip,
+                        "os": facts["os"] or r.get("os_type"), "nets": facts["nets"], "ports": facts["ports"],
+                        "pm2": facts["pm2"], "containers": facts["containers"], "databases": [], "devices": []})
+    srv_by_id = {x["id"]: x for x in servers}
+
+    def in_subnet(ip: str) -> str | None:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return None
+        for net, nid in net_nodes.items():
+            if a in ipaddress.ip_network(net):
+                return nid
+        return None
+
     if user.is_admin or user.can_view_dvr:
         hids = None
         if not user.is_admin:
             hids = {x[0] for x in db.execute(text("SELECT hospital_id FROM user_hospital_access WHERE user_id = :u"), {"u": user.id})}
         try:
             with db.begin_nested():
-                rows = db.execute(text("""SELECT d.name, d.ip, d.status, h.id AS hid, h.name AS hosp, l.name AS loc
+                rows = db.execute(text("""SELECT d.id, d.name, d.ip, d.status, h.id AS hid, h.name AS hosp, l.name AS loc
                                           FROM dvr_devices d JOIN dvr_locations l ON l.id = d.location_id
                                           JOIN dvr_hospitals h ON h.id = l.hospital_id""")).mappings().all()
         except Exception:
@@ -59,9 +183,12 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         for d in rows:
             if hids is not None and d["hid"] not in hids:
                 continue
-            site(d["hosp"])["nodes"].append({"type": "dvr", "name": d["name"], "detail": f"{d['loc']} · {d['ip']}",
-                                             "status": {"online": "up", "offline": "down"}.get(d["status"], "unknown"),
+            st = {"online": "up", "offline": "down"}.get(d["status"], "unknown")
+            site(d["hosp"])["nodes"].append({"type": "dvr", "name": d["name"], "detail": f"{d['loc']} · {d['ip']}", "status": st,
                                              "link": f"/dvr/{d['hid']}"})
+            nid = node(f"dvr:{d['id']}", type="dvr", name=d["name"], status=st, detail=f"{d['loc']} · {d['ip']}", link=f"/dvr/{d['hid']}")
+            edge(in_subnet(str(d["ip"] or "")) or site_node(d["hosp"]), nid, "device")
+    dev_keys: dict[str, str] = {}                 # device target / name → node id, for LLDP links
     for c in db.scalars(select(EndpointCheck).where(EndpointCheck.category.in_(("device", "vpn")))):
         s = site(c.group_name)
         st = _CHECK_STATE.get(c.status, "unknown")
@@ -70,11 +197,71 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         else:
             s["nodes"].append({"type": c.device_type or "device", "name": c.name, "status": st,
                                "detail": f"{c.target} · {c.last_message}".strip(" ·"), "link": "/network/devices"})
+            nid = node(f"dev:{c.id}", type=c.device_type or "device", name=c.name, status=st,
+                       detail=f"{c.target} · {c.last_message}".strip(" ·"), link="/network/devices")
+            host = (c.target or "").split(":")[0]
+            dev_keys.setdefault(host.lower(), nid)
+            dev_keys.setdefault(c.name.lower(), nid)
+            sub = in_subnet(host)
+            edge(sub or site_node(c.group_name), nid, "device")
+            for srv in servers:
+                if sub and any(x["net"] == nodes[sub]["name"] for x in srv["nets"]):
+                    srv["devices"].append(c.name)
     accounts = {a.id: a.name for a in db.scalars(select(CloudAccount))}
+    rds_by_endpoint: dict[str, str] = {}
     for r in db.scalars(select(CloudResource).where(CloudResource.kind.in_(("ec2", "rds")))):
         st = {"ok": "up", "impaired": "down", "stopped": "warning"}.get(r.health, "unknown")
-        site(f"AWS · {accounts.get(r.account_id, '')} · {r.region}", "cloud")["nodes"].append(
-            {"type": r.kind, "name": r.name, "status": st, "detail": r.type, "link": "/cloud"})
+        region = f"AWS · {accounts.get(r.account_id, '')} · {r.region}"
+        site(region, "cloud")["nodes"].append({"type": r.kind, "name": r.name, "status": st, "detail": r.type, "link": "/cloud"})
+        nid = node(f"{r.kind}:{r.id}", type=r.kind, name=r.name, status=st, detail=r.type, link="/cloud")
+        edge(site_node(region, "cloud"), nid, "cloud")
+        ep = ((r.details or {}).get("endpoint") or "").lower()
+        if ep:
+            rds_by_endpoint[ep] = nid
+        for ip in ((r.details or {}).get("private_ip"), (r.details or {}).get("public_ip")):
+            if ip:
+                by_ip.setdefault(str(ip).lower(), nid)
+    if user.is_admin or "dbmon" in access.pages_of(user):
+        for t in db.scalars(select(DbTarget)):
+            st = {"ok": "up", "down": "down", "paused": "warning"}.get(t.status, "unknown")
+            nid = node(f"db:{t.id}", type="database", name=t.name, status=st, detail=f"{t.engine} · {t.host}:{t.port}",
+                       link="/databases/health", engine=t.engine)
+            host = (t.host or "").lower().rstrip(".")
+            owner = (f"srv:{t.server_table}" if t.server_table and f"srv:{t.server_table}" in nodes else None) \
+                or rds_by_endpoint.get(host) or by_ip.get(host) or in_subnet(host)
+            if owner is None:
+                owner = site_node(t.group_name or "Databases outside the fleet")
+                sites[nodes[owner]["name"]]["nodes"].append({"type": "database", "name": t.name, "status": st,
+                                                             "detail": nodes[nid]["detail"], "link": "/databases/health"})
+            edge(owner, nid, "database")
+            if owner in srv_by_id:
+                srv_by_id[owner]["databases"].append(t.name)
+
+    # LLDP: device-to-device links from SNMP devices' neighbour tables (an SNMP device not on the map yet joins it)
+    snmp_devs = list(db.scalars(select(SnmpDevice).where(SnmpDevice.enabled.is_(True))))
+    links = snmpmon.lldp_links(snmp_devs, {**by_ip, **dev_keys}) if any(d.lldp_neighbors for d in snmp_devs) else []
+    snmp_by_id = {f"snmp:{d.id}": d for d in snmp_devs}
+
+    def lldp_end(key: str) -> str:
+        d = snmp_by_id.get(key)
+        if d is None:
+            return key
+        own = dev_keys.get(d.host.lower()) or by_ip.get(d.host.lower())
+        if own:
+            return own
+        if key not in nodes:
+            st = {"ok": "up", "down": "down"}.get(d.status, "unknown")
+            node(key, type=d.device_type or "device", name=d.name, status=st, detail=f"{d.host} · SNMP", link="/network/snmp")
+            sub = in_subnet(d.host)
+            if sub is None:
+                site(d.group_name)["nodes"].append({"type": d.device_type or "device", "name": d.name, "status": st,
+                                                    "detail": f"{d.host} · SNMP", "link": "/network/snmp"})
+            edge(sub or site_node(d.group_name), key, "device")
+        return key
+    for lk in links:
+        a, b = lldp_end(lk["a"]), lldp_end(lk["b"])
+        if a != b:
+            edge(a, b, "lldp", label=f"LLDP · {lk['a_port']} ↔ {lk['b_port']}".rstrip(" ↔"))
 
     out = []
     for s in sites.values():
@@ -87,8 +274,14 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         health = "down" if s["nodes"] and states["down"] == len(s["nodes"]) else \
             "warning" if states["down"] or states["warning"] or uplink in ("down", "warning") else "up" if s["nodes"] else "unknown"
         out.append({**s, "uplink": uplink, "health": health, "counts": dict(states)})
+        sid = f"site:{s['name']}"
+        if sid in nodes:
+            nodes[sid].update(status=health, detail=f"{len(s['nodes'])} monitored · uplink {uplink}")
+            edge(hub, sid, "uplink", status=None if uplink == "none" else uplink,
+                 label=", ".join(f"VPN {lk['name']}" for lk in s["links"]))
     out.sort(key=lambda s: (s["kind"] == "cloud", {"down": 0, "warning": 1, "up": 2, "unknown": 3}[s["health"]], s["name"].lower()))
-    return {"sites": out}
+    servers.sort(key=lambda x: (x["site"].lower(), x["name"].lower()))
+    return {"sites": out, "graph": {"nodes": list(nodes.values()), "edges": edges}, "servers": servers}
 
 
 @router.get("/analytics", dependencies=[Depends(require_page("analytics"))])

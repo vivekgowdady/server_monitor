@@ -20,6 +20,11 @@ Sent at start-up and then every INFRAPULSE_INVENTORY_INTERVAL seconds
               and the OSV ecosystem (e.g. "Ubuntu:22.04:LTS"), so the
               platform can match them against known CVEs. Names and
               versions only.
+  windows_updates  Windows only: product (e.g. "Windows Server 2022
+              Datacenter"), version (23H2), full build with UBR
+              (20348.2849), architecture and the installed hotfix KB
+              numbers (Get-HotFix, wmic qfe as fallback; at most every 4 h),
+              so the platform can match Microsoft's security updates.
 Each part is best effort; a failing part is left out.
 
 File integrity (also here, separate cadence): every INFRAPULSE_FIM_INTERVAL
@@ -395,6 +400,82 @@ def security_updates() -> dict | None:
     return None
 
 
+# ── Windows build and installed updates (for CVE matching on the platform) ───
+
+WINUPD_INTERVAL = 4 * 3600          # Get-HotFix is slow: at most every 4 h, cached in between
+_winupd: dict = {"t": 0.0, "data": None}
+_NT_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+_KB_RE = re.compile(r"\bKB(\d{6,8})\b", re.I)
+
+
+def _reg_values(path: str, names: tuple) -> dict:
+    """Read some HKLM values (read-only); missing ones are left out."""
+    out = {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as k:
+            for n in names:
+                try:
+                    out[n] = winreg.QueryValueEx(k, n)[0]
+                except OSError:
+                    pass
+    except (ImportError, OSError):
+        pass
+    return out
+
+
+def parse_hotfixes(text: str) -> list[str]:
+    """KB numbers ("KB5044281") from Get-HotFix / wmic qfe output, sorted, no duplicates."""
+    return sorted({f"KB{m.group(1)}" for m in _KB_RE.finditer(text or "")})
+
+
+def windows_product(v: dict) -> str:
+    """Readable product from the CurrentVersion values: "Windows Server 2022 Datacenter",
+    "Windows 11 23H2". Windows 11 still says "Windows 10" in ProductName; build 22000+ is 11."""
+    name = str(v.get("ProductName") or "").strip()
+    ver = str(v.get("DisplayVersion") or v.get("ReleaseId") or "").strip()
+    try:
+        build = int(str(v.get("CurrentBuild") or v.get("CurrentBuildNumber") or "0"))
+    except ValueError:
+        build = 0
+    if "server" in name.lower() or str(v.get("InstallationType") or "").lower().startswith("server"):
+        return name or "Windows Server"
+    major = "11" if build >= 22000 else "10"
+    return f"Windows {major} {ver}".strip()
+
+
+def windows_updates() -> dict | None:
+    """Windows only: product, full build (CurrentBuild.UBR), version and installed hotfix KBs.
+    Read-only (registry reads and Get-HotFix); cached for WINUPD_INTERVAL."""
+    if not IS_WIN:
+        return None
+    now = time.time()
+    if _winupd["data"] is not None and now - _winupd["t"] < WINUPD_INTERVAL:
+        return _winupd["data"]
+    v = _reg_values(_NT_KEY, ("ProductName", "EditionID", "InstallationType", "DisplayVersion", "ReleaseId",
+                              "CurrentBuild", "CurrentBuildNumber", "UBR"))
+    build = str(v.get("CurrentBuild") or v.get("CurrentBuildNumber") or "")
+    if not build:
+        return None
+    arch = _reg_values(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+                       ("PROCESSOR_ARCHITECTURE",)).get("PROCESSOR_ARCHITECTURE") or platform.machine()
+    source, kbs = "Get-HotFix", None
+    out = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-HotFix | Select-Object -ExpandProperty HotFixID"], 90)
+    if out.strip():
+        kbs = parse_hotfixes(out)
+    elif shutil.which("wmic"):
+        source, out = "wmic qfe", _run(["wmic", "qfe", "get", "HotFixID"], 90)
+        kbs = parse_hotfixes(out) if out.strip() else None
+    data = {"product": windows_product(v), "product_name": v.get("ProductName"), "edition": v.get("EditionID"),
+            "installation_type": v.get("InstallationType"), "display_version": v.get("DisplayVersion") or v.get("ReleaseId"),
+            "build": f"{build}.{v['UBR']}" if isinstance(v.get("UBR"), int) else build, "arch": str(arch),
+            "hotfixes": kbs[:500] if kbs is not None else None, "hotfix_source": source if kbs is not None else None,
+            "checked_at": datetime.now(timezone.utc).isoformat()}
+    _winupd.update(t=now, data=data)
+    return data
+
+
 # ── file integrity ───────────────────────────────────────────────────────────
 
 FIM_ON = (os.getenv("INFRAPULSE_FIM") or "1") != "0"
@@ -473,7 +554,7 @@ def fim_collect() -> dict:
 def snapshot() -> dict:
     out = {"collected_at": datetime.now(timezone.utc).isoformat()}
     for key, fn in (("system", system), ("cpu", cpu), ("disks", disks), ("os", os_info), ("security", security),
-                    ("packages", packages)):
+                    ("packages", packages), ("windows_updates", windows_updates)):
         try:
             out[key] = fn()
         except Exception as e:          # never let one part break the rest
@@ -497,6 +578,17 @@ def _work():
         snap = None
     with _lock:
         _state["ready"], _state["running"] = snap, False
+
+
+def requeue(payload: dict) -> None:
+    """The report that carried a snapshot / file-integrity data wasn't accepted
+    (timeout, server error, re-register): send it again with the next report
+    instead of waiting for the next INTERVAL (6 h)."""
+    with _lock:
+        if payload.get("inventory_info") is not None and _state["ready"] is None:
+            _state["ready"] = payload["inventory_info"]
+        if payload.get("fim_info") is not None:
+            _fim["digest"], _fim["checked"] = "", 0.0
 
 
 def collect() -> dict:

@@ -101,6 +101,11 @@ _smtp_runtime = {
 # itself, so the kill-switch still holds even if some future caller forgets
 # to check alerts_master_enabled() before invoking it.
 _master_enabled_cache = True
+# True when an admin moved the checks into the new platform (Alerts → Delivery →
+# "Run checks in this app"). This checker then stands down — no status updates,
+# pings, DB Monitor checks, emails or purges — but keeps its heartbeat so the
+# container stays healthy and can take over again when the switch is turned off.
+_platform_owns_checks = False
 
 
 async def _refresh_smtp_and_master_switch(conn):
@@ -151,8 +156,9 @@ async def _refresh_smtp_and_master_switch(conn):
         "from_addr": from_addr,
     })
 
-    global _master_enabled_cache
+    global _master_enabled_cache, _platform_owns_checks
     _master_enabled_cache = master_enabled
+    _platform_owns_checks = settings.get("platform_runs_checks", "0") == "1"
     return master_enabled
 
 # Per-alert-type look (accent color + icon) for the HTML card
@@ -417,6 +423,9 @@ async def _dvr_loop(executor):
     loop = asyncio.get_running_loop()
     while True:
         interval = 30
+        if _platform_owns_checks:
+            await asyncio.sleep(interval)
+            continue
         try:
             ids = await loop.run_in_executor(executor, device_ids_to_check)
             await _run_checks(executor, check_device, ids, DVR_CONCURRENCY, "DVR")
@@ -431,6 +440,9 @@ async def _dbmon_loop(executor):
     from blueprints.dbmonitor import check_watch, monitored_watch_ids
     loop = asyncio.get_running_loop()
     while True:
+        if _platform_owns_checks:
+            await asyncio.sleep(DBMON_CHECK_INTERVAL_SECS)
+            continue
         try:
             ids = await loop.run_in_executor(executor, monitored_watch_ids)
             await _run_checks(executor, check_watch, ids, DBMON_CONCURRENCY, "DB Monitor")
@@ -461,6 +473,7 @@ async def main():
     last_purge = float("-inf")  # first purge right after start
     purge_task = None
     last_master = None  # log master-switch changes once, not every cycle
+    last_owner = None
 
     from concurrent.futures import ThreadPoolExecutor
     monitor_pool = ThreadPoolExecutor(max_workers=DVR_CONCURRENCY + DBMON_CONCURRENCY + 2,
@@ -486,9 +499,16 @@ async def main():
                     log.info("🔔 Alerts master switch is back ON")
                 last_master = master_enabled
 
-                config    = await _get_alert_config(conn)
-                overrides = await _get_machine_overrides(conn)
-                machines = await conn.fetch("SELECT * FROM machine_registry")
+                if _platform_owns_checks != last_owner:
+                    log.info("➡️ Checks now run in the new platform — standing by" if _platform_owns_checks
+                             else "✅ Checks run here (legacy checker)")
+                    last_owner = _platform_owns_checks
+                if _platform_owns_checks:
+                    machines = []  # the platform's monitor runner does it all
+                else:
+                    config    = await _get_alert_config(conn)
+                    overrides = await _get_machine_overrides(conn)
+                    machines = await conn.fetch("SELECT * FROM machine_registry")
                 now      = datetime.now(timezone.utc)
 
                 for machine in machines:
@@ -547,7 +567,8 @@ async def main():
             # Data retention purge (sync psycopg2 code shared with the webapp,
             # run in a worker thread so alert checks keep their cadence).
             # It runs as a background task, never two at once.
-            if (PURGE_INTERVAL_HOURS > 0 and (purge_task is None or purge_task.done())
+            if (PURGE_INTERVAL_HOURS > 0 and not _platform_owns_checks
+                    and (purge_task is None or purge_task.done())
                     and loop.time() - last_purge >= PURGE_INTERVAL_HOURS * 3600):
                 last_purge = loop.time()
                 purge_task = asyncio.create_task(_run_purge())

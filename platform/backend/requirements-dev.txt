@@ -1,0 +1,4 @@
+# Tests and CI only; the production image installs requirements.txt alone.
+-r requirements.txt
+pytest>=8.0
+moto[ec2,rds,s3,cloudwatch]>=5.0,<6

@@ -38,6 +38,11 @@ type AuthState = {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+/** Profile photo URL (cache-busted by avatar_ver), or null for the initials avatar. */
+export function avatarUrl(u: Pick<User, "id" | "avatar_ver">): string | null {
+  return u.avatar_ver ? `/api/users/${u.id}/avatar?v=${u.avatar_ver}` : null;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);

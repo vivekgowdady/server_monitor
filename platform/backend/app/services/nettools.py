@@ -1,9 +1,9 @@
 """
 Network extras, run from the platform server:
 
-  SNMP v2c   a small built-in client (GET / GETBULK walk, BER encoding), enough to read
-             system info, the interface tables and CPU load from routers, switches,
-             firewalls, UPSes and printers. Read-only: it never sends SET.
+  SNMP       a small built-in client (GET / GETBULK walk, BER encoding), v2c or v3 (USM, see
+             snmpv3.py), enough to read system info, the interface tables, CPU load and LLDP
+             neighbours from routers, switches, firewalls, UPSes and printers. Read-only: it never sends SET.
   traceroute the system traceroute / tracert, parsed into hops
   discovery  ping sweep of a private range (at most a /24), common TCP ports,
              reverse DNS and, with a community string, the SNMP system name
@@ -113,10 +113,39 @@ def _value(tag: int, raw: bytes):
     return raw.hex()
 
 
-def build_request(community: str, pdu_tag: int, req_id: int, oids: list[str], a: int = 0, b: int = 0) -> bytes:
+def build_pdu(pdu_tag: int, req_id: int, oids: list[str], a: int = 0, b: int = 0) -> bytes:
     binds = b"".join(tlv(SEQ, enc_oid(o) + tlv(NULL, b"")) for o in oids)
-    pdu = tlv(pdu_tag, enc_int(req_id) + enc_int(a) + enc_int(b) + tlv(SEQ, binds))
-    return tlv(SEQ, enc_int(1) + tlv(OCTETS, community.encode()) + pdu)
+    return tlv(pdu_tag, enc_int(req_id) + enc_int(a) + enc_int(b) + tlv(SEQ, binds))
+
+
+def build_request(community: str, pdu_tag: int, req_id: int, oids: list[str], a: int = 0, b: int = 0) -> bytes:
+    return tlv(SEQ, enc_int(1) + tlv(OCTETS, community.encode()) + build_pdu(pdu_tag, req_id, oids, a, b))
+
+
+def pdu_fields(pdu: bytes) -> tuple[int, int, list[tuple[str, int, object]]]:
+    """(request-id, error-status, [(oid, tag, value)]) of a PDU's contents."""
+    _, rid, p = read_tlv(pdu, 0)
+    _, es, p = read_tlv(pdu, p)
+    _, _ei, p = read_tlv(pdu, p)
+    _, binds, _ = read_tlv(pdu, p)
+    out, q = [], 0
+    while q < len(binds):
+        _, vb, q = read_tlv(binds, q)
+        _, oid_raw, r = read_tlv(vb, 0)
+        vtag, vraw, _ = read_tlv(vb, r)
+        out.append((dec_oid(oid_raw), vtag, _value(vtag, vraw)))
+    return int.from_bytes(rid, "big", signed=True), int.from_bytes(es, "big"), out
+
+
+def parse_pdu(tag: int, pdu: bytes, req_id: int) -> list[tuple[str, int, object]]:
+    if tag != RESPONSE:
+        raise SnmpError("Unexpected SNMP reply type")
+    rid, status, out = pdu_fields(pdu)
+    if rid != req_id:
+        raise SnmpError("Reply to another request")
+    if status:
+        raise SnmpError({1: "Reply too big", 2: "No such name", 5: "Device error"}.get(status, f"SNMP error {status}"))
+    return out
 
 
 def parse_response(data: bytes, req_id: int) -> list[tuple[str, int, object]]:
@@ -127,32 +156,20 @@ def parse_response(data: bytes, req_id: int) -> list[tuple[str, int, object]]:
     _, _ver, p = read_tlv(msg, 0)
     _, _community, p = read_tlv(msg, p)
     tag, pdu, _ = read_tlv(msg, p)
-    if tag != RESPONSE:
-        raise SnmpError("Unexpected SNMP reply type")
-    _, rid, p = read_tlv(pdu, 0)
-    if int.from_bytes(rid, "big", signed=True) != req_id:
-        raise SnmpError("Reply to another request")
-    _, es, p = read_tlv(pdu, p)
-    _, _ei, p = read_tlv(pdu, p)
-    status = int.from_bytes(es, "big")
-    if status:
-        raise SnmpError({1: "Reply too big", 2: "No such name", 5: "Device error"}.get(status, f"SNMP error {status}"))
-    _, binds, _ = read_tlv(pdu, p)
-    out, q = [], 0
-    while q < len(binds):
-        _, vb, q = read_tlv(binds, q)
-        _, oid_raw, r = read_tlv(vb, 0)
-        vtag, vraw, _ = read_tlv(vb, r)
-        out.append((dec_oid(oid_raw), vtag, _value(vtag, vraw)))
-    return out
+    return parse_pdu(tag, pdu, req_id)
 
 
 class Snmp:
-    """One device. `transport(packet) -> reply bytes` can be swapped out in tests."""
+    """One device. `transport(packet) -> reply bytes` can be swapped out in tests.
+    With `v3` (an snmpv3.V3User) it speaks SNMP v3 (USM) instead of v2c and `community` is unused."""
 
-    def __init__(self, host: str, community: str, port: int = 161, timeout: float = 2.0, retries: int = 1, transport=None):
+    def __init__(self, host: str, community: str, port: int = 161, timeout: float = 2.0, retries: int = 1, transport=None, v3=None):
         self.host, self.community, self.port, self.timeout, self.retries = host, community, port, timeout, retries
         self.transport = transport or self._udp
+        self.usm = None
+        if v3 is not None:
+            from app.services.snmpv3 import UsmSession
+            self.usm = UsmSession(v3)
 
     def _udp(self, packet: bytes) -> bytes:
         infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_DGRAM)
@@ -170,9 +187,12 @@ class Snmp:
         for _ in range(self.retries + 1):
             rid = random.randint(1, 2**31 - 1)
             try:
+                if self.usm is not None:
+                    return self.usm.request(self.transport, pdu_tag, rid, oids, a, b)
                 return parse_response(self.transport(build_request(self.community, pdu_tag, rid, oids, a, b)), rid)
             except socket.timeout:
-                last = SnmpError("No SNMP reply (wrong community, ACL, or SNMP off)")
+                last = SnmpError("No SNMP reply (wrong user, ACL, or SNMP off)" if self.usm is not None
+                                 else "No SNMP reply (wrong community, ACL, or SNMP off)")
             except socket.gaierror:
                 raise SnmpError("Host name not found")
             except OSError as e:
@@ -246,6 +266,64 @@ def poll(client: Snmp) -> dict:
     return {"sys_name": str(info.get("name") or ""), "sys_descr": str(info.get("descr") or "")[:500],
             "location": str(info.get("location") or ""), "uptime_secs": up // 100 if isinstance(up, int) else None,
             "cpu_pct": round(sum(loads) / len(loads), 1) if loads else None, "interfaces": ifaces}
+
+
+LLDP_REM = "1.0.8802.1.1.2.1.4.1.1"          # lldpRemTable: .4 chassis subtype .5 chassis id .7 port id .8 port descr .9 sys name
+LLDP_MAN = "1.0.8802.1.1.2.1.4.2.1.3"        # lldpRemManAddrIfSubtype: the address is in the index
+LLDP_LOC_PORT = "1.0.8802.1.1.2.1.3.7.1"     # lldpLocPortTable: .3 port id .4 port descr
+MAX_NEIGHBOURS = 512
+
+
+def _rem(table: dict) -> dict[tuple[int, int], object]:
+    """{(localPortNum, remIndex): value} from an lldpRemTable column walk (index timeMark.localPort.remIndex)."""
+    out = {}
+    for k, v in table.items():
+        p = k.split(".")
+        if len(p) == 3 and all(x.isdigit() for x in p):
+            out[(int(p[1]), int(p[2]))] = v
+    return out
+
+
+def _chassis(subtype, value) -> str:
+    """networkAddress chassis IDs (subtype 5: IANA family 1 + 4 bytes) as a dotted IPv4; MACs stay a:b:c…"""
+    if subtype == 5 and isinstance(value, str):
+        b = value.split(":")
+        if len(b) == 5 and b[0] == "01" and all(len(x) == 2 for x in b):
+            try:
+                return ".".join(str(int(x, 16)) for x in b[1:])
+            except ValueError:
+                pass
+    return "" if value is None else str(value)
+
+
+def lldp(client: Snmp) -> list[dict]:
+    """LLDP neighbours: [{local_port, chassis_id, port_id, port_desc, sys_name, mgmt_ip}].
+    An empty list when the device has no neighbours or no LLDP-MIB."""
+    cols = {c: _rem(client.walk(f"{LLDP_REM}.{c}", MAX_NEIGHBOURS)) for c in (4, 5, 7, 8, 9)}
+    if not any(cols.values()):
+        return []
+    loc = {}
+    for c in (3, 4):                                        # port descr wins over port id
+        for k, v in client.walk(f"{LLDP_LOC_PORT}.{c}", 2048).items():
+            if k.isdigit() and v not in (None, ""):
+                loc[int(k)] = str(v)
+    mgmt: dict[tuple[int, int], str] = {}
+    try:
+        for k in client.walk(LLDP_MAN, 2048):
+            p = k.split(".")                                 # timeMark.localPort.remIndex.addrSubtype.addrLen.addr…
+            if len(p) == 9 and p[3] == "1" and p[4] == "4" and all(x.isdigit() and int(x) < 256 for x in p[5:]):
+                mgmt.setdefault((int(p[1]), int(p[2])), ".".join(p[5:]))
+    except SnmpError:
+        pass
+    out = []
+    for key in sorted(set().union(*(set(c) for c in cols.values())))[:MAX_NEIGHBOURS]:
+        lp = key[0]
+        chassis = _chassis(cols[4].get(key), cols[5].get(key))
+        out.append({"local_port_num": lp, "local_port": loc.get(lp, str(lp))[:120], "chassis_id": chassis[:120],
+                    "port_id": str(cols[7].get(key) or "")[:120], "port_desc": str(cols[8].get(key) or "")[:200],
+                    "sys_name": str(cols[9].get(key) or "")[:255],
+                    "mgmt_ip": mgmt.get(key) or (chassis if cols[4].get(key) == 5 and chassis.count(".") == 3 else "")})
+    return out
 
 
 def rates(cur: dict, prev: dict | None, secs: float) -> None:

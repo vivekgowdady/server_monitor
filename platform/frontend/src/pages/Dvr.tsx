@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 
 type Hospital = { id: number; name: string; loc_count: number; total: number; online: number; offline: number };
 type DvrSettings = { ping_interval_sec: number; alerts_enabled: boolean; alert_emails: string[] };
@@ -78,7 +79,7 @@ export default function Dvr() {
   const [name, setName] = useState("");
 
   const load = useCallback(() => api<Overview>("/dvr").then((x) => { setD(x); setError(""); }).catch((e) => setError(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 15000);
 
   async function addHospital(e: FormEvent) {
     e.preventDefault();

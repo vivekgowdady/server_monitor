@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { CopyBox, KeyField, MiniMarkdown } from "../components/Keys";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
 type Agent = { table_name: string; system_name: string; location: string; os_type: string | null; hostname: string | null;
@@ -32,8 +33,7 @@ export default function Agents() {
       setForm((f) => ({ ...f, interval: x.default_interval }));
     });
     fetch("/api/agent/privacy").then((r) => r.text()).then(setPrivacy).catch(() => setPrivacy(""));
-    const t = setInterval(load, 30000);
-    return () => clearInterval(t);
+    return every(load, 30000);
   }, [load]);
 
   async function saveSettings(e: FormEvent) {

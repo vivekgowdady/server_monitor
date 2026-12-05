@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 import EChart, { token } from "../components/EChart";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 import { useAuth } from "../lib/auth";
+import { subscribe } from "../lib/live";
 import { fmtAgo } from "../lib/format";
 import { SEVERITIES, type Incident } from "../lib/incidents";
 import { SevBadge, StatusBadge } from "./Incidents";
@@ -56,8 +58,9 @@ export default function OverviewPage() {
       .then(([h, l]) => { if (alive) { setD(h); setActive(l.items); setError(""); } })
       .catch((e) => { if (alive) setError(e.message); });
     load();
-    const t = setInterval(load, 15000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = every(load, 15000);
+    const off = subscribe("incidents", load);
+    return () => { alive = false; stop(); off(); };
   }, []);
 
   const s = d?.servers;

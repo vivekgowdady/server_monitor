@@ -11,7 +11,7 @@ export type ManagedServer = { table_name: string; system_name: string; location:
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <div className="modal-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={{ width: 560, maxWidth: "calc(100vw - 32px)" }}>
+      <div className="modal" style={{ width: 560, maxWidth: "calc(100 * var(--vw) - 32px)" }}>
         <div className="modal-title">{title}</div>{children}
       </div>
     </div>

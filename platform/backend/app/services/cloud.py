@@ -1,5 +1,8 @@
 """
-AWS collector for Infrastructure → Cloud resources. Read-only API calls:
+Cloud collector for Infrastructure → Cloud resources. AWS lives here; Azure and
+Google Cloud are in cloud_azure.py / cloud_gcp.py and share sync() / apply().
+
+AWS read-only API calls:
 
   sts:GetCallerIdentity          check the keys, learn the account id
   ec2:DescribeInstances          state, type, IPs, AZ, Name tag
@@ -7,6 +10,8 @@ AWS collector for Infrastructure → Cloud resources. Read-only API calls:
   rds:DescribeDBInstances        status, engine, class, storage, Multi-AZ
   s3:ListAllMyBuckets, s3:GetBucketLocation
   cloudwatch:GetMetricData       EC2 / RDS CPU, RDS free storage, S3 size / objects
+  ce:GetCostAndUsage             month-to-date and last-month spend (only when costs are on;
+                                 at most every 6 hours because AWS bills each request)
 
 Health: ok | impaired (failed status check, broken RDS state) | stopped | unknown.
 A sync only removes resources from the (service, region) scopes it read
@@ -20,7 +25,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models.cloud import CloudAccount, CloudResource
+from app.core.db import lock_connection
+from app.models.cloud import KINDS, PROVIDER_KINDS, CloudAccount, CloudResource
 from app.services import notify
 
 log = logging.getLogger("cloud")
@@ -37,11 +43,15 @@ SERVICE_ACTIONS = {
     "rds": ["rds:DescribeDBInstances"],
     "s3": ["s3:ListAllMyBuckets", "s3:GetBucketLocation"],
 }
+COST_ACTIONS = ["ce:GetCostAndUsage"]
+COST_REFRESH_SECS = 6 * 3600
+HTTP_TRANSPORT = None          # tests put an httpx.MockTransport here (Azure / Google Cloud REST calls)
 IAM_POLICY = {
     "Version": "2012-10-17",
     "Statement": [{"Sid": "InfraPulseReadOnly", "Effect": "Allow", "Resource": "*", "Action": [
         "sts:GetCallerIdentity", "ec2:DescribeInstances", "ec2:DescribeInstanceStatus", "ec2:DescribeRegions",
-        "rds:DescribeDBInstances", "s3:ListAllMyBuckets", "s3:GetBucketLocation", "cloudwatch:GetMetricData"]}],
+        "rds:DescribeDBInstances", "s3:ListAllMyBuckets", "s3:GetBucketLocation", "cloudwatch:GetMetricData",
+        "ce:GetCostAndUsage"]}],
 }
 
 
@@ -51,6 +61,12 @@ class CloudError(Exception):
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def http():
+    """HTTP client for the Azure / Google Cloud REST APIs."""
+    import httpx  # noqa: PLC0415
+    return httpx.Client(timeout=httpx.Timeout(20, connect=8), transport=HTTP_TRANSPORT, follow_redirects=False)
 
 
 def _boto():
@@ -266,6 +282,114 @@ def collect(cfg: dict, regions: list[str], services: tuple[str, ...] = ("ec2", "
     return {"account_id": account_id, "resources": resources, "scopes": scopes, "errors": errors}
 
 
+# ═══════════════════════ costs ═══════════════════════
+
+def month_starts(today) -> tuple:
+    """(first day of this month, first day of last month)."""
+    this = today.replace(day=1)
+    last = (this - timedelta(days=1)).replace(day=1)
+    return this, last
+
+
+def cost_summary(rows: list[tuple[str, str, float, str]], today) -> dict:
+    """rows of (month "YYYY-MM", service, amount, currency) → the stored cost shape."""
+    this, last = month_starts(today)
+    tk, lk = this.strftime("%Y-%m"), last.strftime("%Y-%m")
+    per: dict[str, list[float]] = {}
+    currency = ""
+    for month, service, amount, cur in rows:
+        if month not in (tk, lk):
+            continue
+        currency = currency or (cur or "")
+        v = per.setdefault(service or "Other", [0.0, 0.0])
+        v[0 if month == tk else 1] += float(amount or 0)
+    services = [{"name": n, "mtd": round(v[0], 2), "last_month": round(v[1], 2)} for n, v in per.items()
+                if abs(v[0]) >= 0.005 or abs(v[1]) >= 0.005]
+    services.sort(key=lambda x: (-x["mtd"], -x["last_month"], x["name"]))
+    return {"currency": currency or "USD", "mtd": round(sum(v[0] for v in per.values()), 2),
+            "last_month": round(sum(v[1] for v in per.values()), 2), "services": services,
+            "month": tk, "previous_month": lk, "through": today.isoformat()}
+
+
+def aws_costs(cfg: dict, today, sess=None) -> dict:
+    """Cost Explorer: unblended cost per service, this month so far and last month, in one request."""
+    ce = client(sess or session(cfg), "ce", "us-east-1")
+    this, last = month_starts(today)
+    rows, token = [], None
+    while True:
+        kw = {"TimePeriod": {"Start": last.isoformat(), "End": (today + timedelta(days=1)).isoformat()},
+              "Granularity": "MONTHLY", "Metrics": ["UnblendedCost"], "GroupBy": [{"Type": "DIMENSION", "Key": "SERVICE"}]}
+        if token:
+            kw["NextPageToken"] = token
+        r = ce.get_cost_and_usage(**kw)
+        for period in r.get("ResultsByTime", []):
+            month = period.get("TimePeriod", {}).get("Start", "")[:7]
+            for g in period.get("Groups", []):
+                m = g.get("Metrics", {}).get("UnblendedCost", {})
+                rows.append((month, (g.get("Keys") or ["Other"])[0], float(m.get("Amount") or 0), m.get("Unit", "USD")))
+            if not period.get("Groups"):
+                m = period.get("Total", {}).get("UnblendedCost")
+                if m:
+                    rows.append((month, "Total", float(m.get("Amount") or 0), m.get("Unit", "USD")))
+        token = r.get("NextPageToken")
+        if not token:
+            break
+    return cost_summary(rows, today)
+
+
+def collector_for(provider: str):
+    if provider == "azure":
+        from app.services import cloud_azure  # noqa: PLC0415
+        return cloud_azure.collect
+    if provider == "gcp":
+        from app.services import cloud_gcp  # noqa: PLC0415
+        return cloud_gcp.collect
+    return collect
+
+
+def coster_for(provider: str):
+    """Cost reader for a provider, or None (Google Cloud needs a BigQuery billing export)."""
+    if provider == "azure":
+        from app.services import cloud_azure  # noqa: PLC0415
+        return cloud_azure.costs
+    if provider == "aws":
+        return aws_costs
+    return None
+
+
+def check_credentials(provider: str, cfg: dict) -> str:
+    """Account / subscription / project id, or CloudError when the credentials don't work."""
+    if provider == "azure":
+        from app.services import cloud_azure  # noqa: PLC0415
+        return cloud_azure.identity(cfg)
+    if provider == "gcp":
+        from app.services import cloud_gcp  # noqa: PLC0415
+        return cloud_gcp.identity(cfg)
+    return identity(session(cfg))
+
+
+def costs_due(acc: CloudAccount, now: datetime) -> bool:
+    if not acc.costs_enabled or (acc.provider or "aws") not in ("aws", "azure"):
+        return False
+    last = acc.costs_at
+    if last is not None and last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return last is None or (now - last).total_seconds() >= COST_REFRESH_SECS
+
+
+def refresh_costs(acc: CloudAccount, cfg: dict, now: datetime, coster=None) -> None:
+    fn = coster or coster_for(acc.provider or "aws")
+    if fn is None:
+        return
+    acc.costs_at = now                          # also on failure: never retry faster than every 6 hours
+    try:
+        acc.costs = fn(cfg, now.date())
+        acc.costs_error = ""
+    except Exception as e:
+        log.info("cloud costs %s: %s", acc.name, _err(e))
+        acc.costs_error = _err(e)[:1000] if not isinstance(e, CloudError) else str(e)[:1000]
+
+
 def apply(db: Session, acc: CloudAccount, result: dict, now: datetime) -> None:
     """Upsert what was found; drop what's gone from the scopes that were read."""
     existing = {(r.kind, r.region, r.resource_id): r
@@ -287,24 +411,27 @@ def apply(db: Session, acc: CloudAccount, result: dict, now: datetime) -> None:
         if key in seen:
             continue
         kind, region, _ = key
-        if (kind, region) in scopes or (kind == "s3" and ("s3", "*") in scopes):
+        if (kind, region) in scopes or (kind, "*") in scopes:
             db.delete(r)
 
 
-def sync(db: Session, acc: CloudAccount, collector=collect) -> CloudAccount:
-    """Read one account now and store the result (also used by "Sync now")."""
+def sync(db: Session, acc: CloudAccount, collector=None, coster=None) -> CloudAccount:
+    """Read one account now and store the result (also used by "Sync now"). Costs are
+    read too when they're on and the stored figures are older than 6 hours."""
     t0 = time.perf_counter()
     now = utcnow()
     try:
         cfg = notify.decrypt_config(acc.config_enc)
         regions = [r.strip() for r in acc.regions.split(",") if r.strip()]
         services = account_services(acc)
-        result = collector(cfg, regions, services)
+        result = (collector or collector_for(acc.provider or "aws"))(cfg, regions, services)
         apply(db, acc, result, now)
         # A service switched off: forget what was listed for it.
         db.execute(delete(CloudResource).where(CloudResource.account_id == acc.id, CloudResource.kind.notin_(services)))
         acc.aws_account_id = result["account_id"]
         acc.last_error = "; ".join(result["errors"])[:2000]
+        if costs_due(acc, now):
+            refresh_costs(acc, cfg, now, coster)
     except (CloudError, notify.ChannelConfigError) as e:
         acc.last_error = str(e)[:2000]
     except Exception as e:                      # network etc.: keep the old inventory
@@ -316,8 +443,9 @@ def sync(db: Session, acc: CloudAccount, collector=collect) -> CloudAccount:
 
 
 def account_services(acc: CloudAccount) -> tuple[str, ...]:
-    chosen = {s.strip() for s in (acc.services or "ec2,rds,s3").split(",")}
-    return tuple(k for k in ("ec2", "rds", "s3") if k in chosen)
+    kinds = PROVIDER_KINDS.get(acc.provider or "aws", KINDS)
+    chosen = {s.strip() for s in (acc.services or ",".join(kinds)).split(",")}
+    return tuple(k for k in kinds if k in chosen)
 
 
 def due(db: Session, now: datetime) -> list[CloudAccount]:
@@ -361,7 +489,7 @@ class CloudRunner(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 if lock_conn is None:
-                    lock_conn = self.engine.raw_connection()
+                    lock_conn = lock_connection(self.engine)
                     cur = lock_conn.cursor()
                     cur.execute("SELECT pg_try_advisory_lock(%s)", (RUNNER_LOCK_ID,))
                     got = cur.fetchone()[0]

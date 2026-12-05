@@ -1,14 +1,11 @@
 import { useCallback, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
-import { useAuth, type User } from "../lib/auth";
+import { avatarUrl, useAuth, type User } from "../lib/auth";
+import PushPanel from "../components/PushPanel";
 import { RecoveryCodes, SessionsPanel } from "../components/SessionsPanel";
 
 type Flash = { kind: "success" | "danger"; msg: string } | null;
 type Setup = { secret: string; otpauth_uri: string; qr_svg: string };
-
-export function avatarUrl(u: Pick<User, "id" | "avatar_ver">): string | null {
-  return u.avatar_ver ? `/api/users/${u.id}/avatar?v=${u.avatar_ver}` : null;
-}
 
 export default function Profile() {
   const { user, setUser } = useAuth();
@@ -127,12 +124,14 @@ export default function Profile() {
           </form>
 
           <form className="panel" onSubmit={savePhone}>
-            <div className="panel-head"><div><div className="panel-title">Phone</div><div className="panel-sub">For on-call SMS / WhatsApp alerts only</div></div></div>
+            <div className="panel-head"><div><div className="panel-title">Phone</div><div className="panel-sub">For on-call SMS / WhatsApp alerts and replying ACK to them</div></div></div>
             <div className="form-group"><label htmlFor="p-phone">Mobile number</label>
               <input id="p-phone" className="mono" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+919876543210" autoComplete="tel" style={{ maxWidth: 260 }} />
               <div className="field-hint">With the country code. Leave blank to remove it.</div></div>
             <div className="panel-actions"><button type="submit" className="btn btn-ghost" disabled={phone === (user.phone ?? "")}>Save phone</button></div>
           </form>
+
+          <PushPanel />
 
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Two-factor authentication</div>

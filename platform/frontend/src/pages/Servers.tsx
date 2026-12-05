@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import { DeleteServerModal, EditServerModal, Suggest } from "../components/ServerManage";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo } from "../lib/format";
 
 export type ServerRow = {
@@ -77,11 +78,7 @@ export default function Servers() {
   const load = useCallback(() => api<ListOut>("/servers")
     .then((d) => { setData(d); setError(""); })
     .catch((e) => setError(e.message)), []);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
-  }, [load]);
+  usePoll(load, 15000);
   useEffect(() => store("servers.groupBy", groupBy), [groupBy]);
 
   const servers = data?.servers ?? [];

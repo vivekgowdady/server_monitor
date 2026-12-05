@@ -3,6 +3,7 @@ import { BarChart, GaugeChart, LineChart, PieChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
+import { fixZoomedPointer } from "../lib/zoomPointer";
 
 echarts.use([BarChart, GaugeChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, SVGRenderer]);
 
@@ -45,7 +46,8 @@ export default function EChart({ build, height = 200, deps }: {
     chart.current = echarts.init(ref.current, undefined, { renderer: "svg" });
     const ro = new ResizeObserver(() => chart.current?.resize());
     ro.observe(ref.current);
-    return () => { ro.disconnect(); chart.current?.dispose(); };
+    const unfix = fixZoomedPointer(ref.current);
+    return () => { unfix(); ro.disconnect(); chart.current?.dispose(); };
   }, []);
   useEffect(() => {
     chart.current?.setOption({ animation: false, textStyle: { fontFamily: "Inter, system-ui, sans-serif" }, ...build() }, true);

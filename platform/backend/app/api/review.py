@@ -31,7 +31,9 @@ def status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
 
 @router.post("/run")
 async def run(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    d = ai_review.collect(raw_cursor(db))
+    # The snapshot reads every server (and its 14-day disk forecast): run it off
+    # the event loop so other requests and live streams aren't frozen meanwhile.
+    d = await run_in_threadpool(lambda: ai_review.collect(raw_cursor(db)))
     try:
         text = await run_in_threadpool(ai_review.review, ai_review.prompt(d))
     except ai_review.ReviewError as e:

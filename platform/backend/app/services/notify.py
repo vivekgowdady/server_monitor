@@ -1,7 +1,8 @@
 """
 Notification delivery for incidents: email, Telegram, Slack, Microsoft Teams,
 generic webhooks (HMAC-signed), SMS (Twilio or any HTTP gateway), WhatsApp
-(Twilio or Meta's Cloud API) and on-call schedules (app/services/oncall.py
+(Twilio or Meta's Cloud API), phone calls (Twilio voice, read out by a
+text-to-speech voice), browser push (app/services/push.py) and on-call schedules (app/services/oncall.py
 resolves the person on call and sends through email / SMS / WhatsApp).
 Channel settings are stored encrypted (SETTINGS_ENCRYPTION_KEY) because they
 contain bot tokens, webhook URLs and API keys.
@@ -29,7 +30,7 @@ from app.services import app_settings as settings_store
 
 log = logging.getLogger(__name__)
 
-CHANNEL_TYPES = ("email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "oncall")
+CHANNEL_TYPES = ("email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "voice", "push", "oncall")
 # Required config keys per type; values in SECRET_KEYS are never sent back to the browser.
 REQUIRED = {
     "email": ("recipients",),
@@ -146,11 +147,44 @@ def _validate_oncall(cfg: dict) -> dict:
     return clean
 
 
+def _validate_voice(cfg: dict) -> dict:
+    clean: dict = {"provider": "twilio", "recipients": phones(cfg.get("recipients"))}
+    if not clean["recipients"]:
+        raise ChannelConfigError("Add at least one phone number to call.")
+    clean.update(_need(cfg, "account_sid", "auth_token", "from_number"))
+    if not re.fullmatch(r"AC[0-9a-fA-F]{32}", clean["account_sid"]):
+        raise ChannelConfigError("The Twilio account SID starts with AC followed by 32 characters.")
+    phones([clean["from_number"]])
+    try:
+        clean["repeat"] = max(1, min(3, int(cfg.get("repeat") or 2)))
+    except (TypeError, ValueError):
+        clean["repeat"] = 2
+    return clean
+
+
+def _validate_push(cfg: dict) -> dict:
+    who = cfg.get("user_ids")
+    if who in (None, "", "all"):
+        return {"user_ids": "all"}
+    items = who if isinstance(who, list) else str(who).split(",")
+    try:
+        ids = sorted({int(str(i).strip()) for i in items if str(i).strip()})
+    except ValueError:
+        raise ChannelConfigError("Pick the people whose devices get these notices.")
+    if not ids:
+        raise ChannelConfigError("Pick at least one person, or everyone.")
+    return {"user_ids": ids}
+
+
 def validate_config(ctype: str, cfg: dict) -> dict:
     if ctype not in CHANNEL_TYPES:
         raise ChannelConfigError("Unknown channel type.")
     if ctype in ("sms", "whatsapp"):
         return _validate_phone_channel(ctype, cfg)
+    if ctype == "voice":
+        return _validate_voice(cfg)
+    if ctype == "push":
+        return _validate_push(cfg)
     if ctype == "oncall":
         return _validate_oncall(cfg)
     clean = {}
@@ -330,6 +364,37 @@ def _send_whatsapp(cfg: dict, m: Message) -> None:
     _each(cfg.get("recipients") or [], one)
 
 
+def spoken(m: Message) -> str:
+    """What a phone call says: short, no symbols or links."""
+    kind = {"opened": "New incident", "resolved": "Resolved", "reminder": "Still open",
+            "escalation": "Escalated", "test": "Test call"}.get(m.kind, "Incident")
+    ref = f" number {m.incident_id}" if m.incident_id else ""
+    title = re.sub(r"[^\w\s.,:/()-]", " ", m.title)
+    return f"InfraPulse. {kind}{ref}. Severity {m.severity}. {title}."
+
+
+def twiml_say(text: str, repeat: int = 2) -> str:
+    """TwiML that reads the message `repeat` times."""
+    once = html.escape(text)
+    say = f'<Say voice="alice">{once}</Say>'
+    return '<?xml version="1.0" encoding="UTF-8"?><Response>' + '<Pause length="1"/>'.join([say] * repeat) + "</Response>"
+
+
+def _send_voice(cfg: dict, m: Message) -> None:
+    twiml = twiml_say(spoken(m), int(cfg.get("repeat") or 2))
+
+    def one(to: str) -> None:
+        r = httpx.post(f"{TWILIO_API}/Accounts/{cfg['account_sid']}/Calls.json", timeout=TIMEOUT,
+                       auth=(cfg["account_sid"], cfg["auth_token"]),
+                       data={"From": cfg["from_number"], "To": to, "Twiml": twiml})
+        if r.status_code >= 300:
+            try:
+                raise RuntimeError(f"Twilio {r.status_code}: {r.json().get('message', '')[:200]}")
+            except ValueError:
+                raise RuntimeError(f"Twilio HTTP {r.status_code}")
+    _each(cfg.get("recipients") or [], one)
+
+
 def _send_email(cfg: dict, m: Message, smtp: dict) -> None:
     if not smtp.get("host") or not smtp.get("username") or not smtp.get("password"):
         raise RuntimeError("SMTP isn't configured. Set it in Settings → Email / SMTP.")
@@ -400,6 +465,10 @@ def deliver(ctype: str, cfg: dict, m: Message, smtp: dict | None = None, retries
                 _send_sms(cfg, m)
             elif ctype == "whatsapp":
                 _send_whatsapp(cfg, m)
+            elif ctype == "voice":
+                _send_voice(cfg, m)
+            elif ctype == "push":
+                return "Push channels are sent through oncall.deliver_via (they need the database)."
             elif ctype == "oncall":
                 return "On-call channels are sent through oncall.deliver_via (they need the schedule)."
             else:

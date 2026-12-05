@@ -4,6 +4,7 @@ SQL terminal (admin only): read-only queries over the metric tables.
   GET  /api/terminal/tables            machines and their metric tables
   GET  /api/terminal/schema/{table}    columns + row count / oldest / newest
   POST /api/terminal/query             {"sql": "..."} → columns, rows (max 500)
+  POST /api/terminal/ask               {"question": "...", "table": optional} → the AI's SQL + its result
 
 Safety lives in app/services/sql_terminal.py (read-only role, read-only
 transaction, timeout, single SELECT).
@@ -19,7 +20,7 @@ from app.api.servers import raw_cursor
 from app.core.db import get_db
 from app.models.user import User
 from app.services import metrics as m
-from app.services import sql_terminal
+from app.services import ai_review, nl_query, sql_terminal
 
 router = APIRouter(prefix="/terminal", tags=["terminal"])
 
@@ -56,5 +57,34 @@ def schema(table: str, db: Session = Depends(get_db), _: User = Depends(require_
 async def query(body: QueryIn, _: User = Depends(require_admin)):
     try:
         return await run_in_threadpool(sql_terminal.run, body.sql)
+    except sql_terminal.TerminalError as e:
+        raise HTTPException(e.status, str(e))
+
+
+class AskIn(BaseModel):
+    question: str = Field(max_length=nl_query.MAX_QUESTION)
+    table: str | None = Field(default=None, max_length=120)
+
+
+def _columns(cur, table: str) -> list[tuple[str, str]]:
+    cur.execute("""SELECT column_name, data_type FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = %s ORDER BY ordinal_position""", (table,))
+    return [(r["column_name"], r["data_type"]) for r in cur.fetchall()]
+
+
+@router.post("/ask")
+async def ask(body: AskIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Plain-language question → one SELECT written by Gemini → run like a typed query."""
+    if not ai_review.configured():
+        raise HTTPException(503, "Plain-language questions use Gemini: add GEMINI_API_KEY to the server's .env.")
+    machines = tables(db, _)
+    cur = raw_cursor(db)
+    cols: dict[str, list[tuple[str, str]]] = {}
+    sample = body.table if body.table and any(x["table_name"] == body.table for x in machines) else         (machines[0]["table_name"] if machines else None)
+    if sample:
+        cols[sample + " (other machine_* tables have similar columns)"] = _columns(cur, sample)
+    cols["log_entries"] = _columns(cur, "log_entries")
+    try:
+        return await run_in_threadpool(nl_query.ask, body.question, machines, cols)
     except sql_terminal.TerminalError as e:
         raise HTTPException(e.status, str(e))

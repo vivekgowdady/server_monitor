@@ -1,0 +1,2267 @@
+{
+"DocumentTitle": {
+"Value": "November 2026 Security Updates"
+},
+"DocumentTracking": {
+"Identification": {
+"ID": {
+"Value": "2026-Nov"
+},
+"Alias": {
+"Value": "2026-Nov"
+}
+},
+"CurrentReleaseDate": "2026-12-04T01:07:03",
+"InitialReleaseDate": "2026-11-10T08:00:00"
+},
+"ProductTree": {
+"FullProductName": [
+{
+"ProductID": "10378",
+"Value": "Windows Server 2012"
+},
+{
+"ProductID": "10379",
+"Value": "Windows Server 2012 (Server Core installation)"
+},
+{
+"ProductID": "10483",
+"Value": "Windows Server 2012 R2"
+},
+{
+"ProductID": "10543",
+"Value": "Windows Server 2012 R2 (Server Core installation)"
+},
+{
+"ProductID": "10816",
+"Value": "Windows Server 2016"
+},
+{
+"ProductID": "10852",
+"Value": "Windows 10 Version 1607 for 32-bit Systems"
+},
+{
+"ProductID": "10853",
+"Value": "Windows 10 Version 1607 for x64-based Systems"
+},
+{
+"ProductID": "10855",
+"Value": "Windows Server 2016 (Server Core installation)"
+},
+{
+"ProductID": "11568",
+"Value": "Windows 10 Version 1809 for 32-bit Systems"
+},
+{
+"ProductID": "11569",
+"Value": "Windows 10 Version 1809 for x64-based Systems"
+},
+{
+"ProductID": "11571",
+"Value": "Windows Server 2019"
+},
+{
+"ProductID": "11572",
+"Value": "Windows Server 2019 (Server Core installation)"
+},
+{
+"ProductID": "11923",
+"Value": "Windows Server 2022"
+},
+{
+"ProductID": "11924",
+"Value": "Windows Server 2022 (Server Core installation)"
+},
+{
+"ProductID": "11929",
+"Value": "Windows 10 Version 21H2 for 32-bit Systems"
+},
+{
+"ProductID": "11930",
+"Value": "Windows 10 Version 21H2 for ARM64-based Systems"
+},
+{
+"ProductID": "11931",
+"Value": "Windows 10 Version 21H2 for x64-based Systems"
+},
+{
+"ProductID": "12097",
+"Value": "Windows 10 Version 22H2 for x64-based Systems"
+},
+{
+"ProductID": "12098",
+"Value": "Windows 10 Version 22H2 for ARM64-based Systems"
+},
+{
+"ProductID": "12099",
+"Value": "Windows 10 Version 22H2 for 32-bit Systems"
+},
+{
+"ProductID": "12242",
+"Value": "Windows 11 Version 23H2 for ARM64-based Systems"
+},
+{
+"ProductID": "12243",
+"Value": "Windows 11 Version 23H2 for x64-based Systems"
+},
+{
+"ProductID": "12389",
+"Value": "Windows 11 Version 24H2 for ARM64-based Systems"
+},
+{
+"ProductID": "12390",
+"Value": "Windows 11 Version 24H2 for x64-based Systems"
+},
+{
+"ProductID": "12436",
+"Value": "Windows Server 2025"
+},
+{
+"ProductID": "12437",
+"Value": "Windows Server 2025 (Server Core installation)"
+},
+{
+"ProductID": "20437",
+"Value": "Windows 11 Version 25H2 for ARM64-based Systems"
+},
+{
+"ProductID": "20438",
+"Value": "Windows 11 Version 25H2 for x64-based Systems"
+},
+{
+"ProductID": "20853",
+"Value": "Windows 11 version 26H1 for x64-based Systems"
+},
+{
+"ProductID": "20854",
+"Value": "Windows 11 Version 26H1 for ARM64-based Systems"
+},
+{
+"ProductID": "21945",
+"Value": "Windows 11 Version 26H2 for ARM64-based Systems"
+},
+{
+"ProductID": "21946",
+"Value": "Windows 11 Version 26H2 for x64-based Systems"
+},
+{
+"ProductID": "22261",
+"Value": "Windows Sandbox"
+},
+{
+"ProductID": "23010-22078",
+"Value": "azl4 jxrlib 1.1-37.azl4 on Azure Linux 4.0"
+}
+]
+},
+"Vulnerability": [
+{
+"Title": {
+"Value": "Windows NTFS Elevation of Privilege Vulnerability"
+},
+"CVE": "CVE-2026-100223",
+"ProductStatuses": [
+{
+"ProductID": [
+"10852",
+"10853",
+"10816",
+"10855",
+"11568",
+"11569",
+"11571",
+"11572",
+"11929",
+"11930",
+"11931",
+"12099",
+"12098",
+"12097",
+"11923",
+"11924",
+"12242",
+"12243",
+"12389",
+"12390",
+"20437",
+"20438",
+"21945",
+"21946",
+"12436",
+"12437",
+"20854",
+"20853"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10852"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10853"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10816"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10855"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11568"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11569"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11571"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11572"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11929"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11930"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11931"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12099"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12098"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12097"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11923"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11924"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12242"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12243"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12389"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12390"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20438"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"21945"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"21946"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12436"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20854"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20853"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10852"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10853"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10816"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10855"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11568"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11569"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11571"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11572"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11929"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11930"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11931"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12099"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12098"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12097"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11923"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11924"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12242"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12243"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12389"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12390"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20437"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20438"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"21945"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"21946"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12436"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12437"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20854"
+]
+},
+{
+"BaseScore": 7.8,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20853"
+]
+}
+],
+"Remediations": [
+{
+"Description": {
+"Value": "5131291"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131291",
+"Supercedence": "5126868",
+"ProductID": [
+"10852",
+"10853",
+"10816",
+"10855"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.14393.9688"
+},
+{
+"Description": {
+"Value": "5131085"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131085",
+"Supercedence": "5126651",
+"ProductID": [
+"11568",
+"11569",
+"11571",
+"11572"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.17763.9487"
+},
+{
+"Description": {
+"Value": "5131096"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131096",
+"Supercedence": "5126657",
+"ProductID": [
+"11929",
+"11930",
+"11931"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.19044.7846"
+},
+{
+"Description": {
+"Value": "5131096"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131096",
+"Supercedence": "5126657",
+"ProductID": [
+"12099",
+"12098",
+"12097"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.19045.7846"
+},
+{
+"Description": {
+"Value": "5131090"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131090",
+"Supercedence": "5126655",
+"ProductID": [
+"11923",
+"11924"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.20348.5870"
+},
+{
+"Description": {
+"Value": "5131087"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131087",
+"Supercedence": "5126653",
+"ProductID": [
+"12242",
+"12243"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.22631.7711"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"12389",
+"12390"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"12389",
+"12390"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.9911"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"20437",
+"20438"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26200.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"20437",
+"20438"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26200.9911"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"21945",
+"21946"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26300.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"21945",
+"21946"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26300.9911"
+},
+{
+"Description": {
+"Value": "5131080"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131080",
+"Supercedence": "5126646",
+"ProductID": [
+"12436",
+"12437"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.33822"
+},
+{
+"Description": {
+"Value": "5131077"
+},
+"URL": "",
+"Supercedence": "5126646",
+"ProductID": [
+"12436",
+"12437"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.33730"
+},
+{
+"Description": {
+"Value": "5132059"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132059",
+"Supercedence": "5127646",
+"ProductID": [
+"20854",
+"20853"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.28000.3501"
+}
+]
+},
+{
+"Title": {
+"Value": "Windows Sandbox Elevation of Privilege Vulnerability"
+},
+"CVE": "CVE-2026-119906",
+"ProductStatuses": [
+{
+"ProductID": [
+"22261"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"22261"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [],
+"Remediations": [
+{
+"Description": {
+"Value": "Release Notes"
+},
+"URL": "https://apps.microsoft.com/detail/9NSMXC3NB0HN",
+"ProductID": [
+"22261"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "0.8.111.0"
+}
+]
+},
+{
+"Title": {
+"Value": "Windows DNS Server Remote Code Execution Vulnerability"
+},
+"CVE": "CVE-2026-81384",
+"ProductStatuses": [
+{
+"ProductID": [
+"11923",
+"11924",
+"12437",
+"12436"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11923"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11924"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12436"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [
+{
+"BaseScore": 8.1,
+"Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11923"
+]
+},
+{
+"BaseScore": 8.1,
+"Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11924"
+]
+},
+{
+"BaseScore": 8.1,
+"Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12437"
+]
+},
+{
+"BaseScore": 8.1,
+"Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12436"
+]
+}
+],
+"Remediations": [
+{
+"Description": {
+"Value": "5131090"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131090",
+"Supercedence": "5126655",
+"ProductID": [
+"11923",
+"11924"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.20348.5870"
+},
+{
+"Description": {
+"Value": "5131080"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131080",
+"Supercedence": "5126646",
+"ProductID": [
+"12437",
+"12436"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.33822"
+},
+{
+"Description": {
+"Value": "5131077"
+},
+"URL": "",
+"Supercedence": "5126646",
+"ProductID": [
+"12437",
+"12436"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.33730"
+}
+]
+},
+{
+"Title": {
+"Value": "Windows Kerberos Elevation of Privilege Vulnerability"
+},
+"CVE": "CVE-2026-85844",
+"ProductStatuses": [
+{
+"ProductID": [
+"11568",
+"11569",
+"11571",
+"11572",
+"11923",
+"11924",
+"11929",
+"11930",
+"11931",
+"12097",
+"12098",
+"12099",
+"12437",
+"20437",
+"20438",
+"12242",
+"12243",
+"12389",
+"12390",
+"12436",
+"20853",
+"20854",
+"10852",
+"10853",
+"10816",
+"10855",
+"10378",
+"10379",
+"10483",
+"10543",
+"21945",
+"21946"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11568"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11569"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11571"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11572"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11923"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11924"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11929"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11930"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11931"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12097"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12098"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12099"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20438"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12242"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12243"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12389"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12390"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12436"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20853"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"20854"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10852"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10853"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10816"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10855"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10378"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10379"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10483"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10543"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"21945"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"21946"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11568"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11569"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11571"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11572"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11923"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11924"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11929"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11930"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11931"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12097"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12098"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12099"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12437"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20437"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20438"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12242"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12243"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12389"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12390"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12436"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20853"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"20854"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10852"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10853"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10816"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10855"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10378"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10379"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10483"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10543"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"21945"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"21946"
+]
+}
+],
+"Remediations": [
+{
+"Description": {
+"Value": "5131085"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131085",
+"Supercedence": "5126651",
+"ProductID": [
+"11568",
+"11569",
+"11571",
+"11572"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.17763.9487"
+},
+{
+"Description": {
+"Value": "5131090"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131090",
+"Supercedence": "5126655",
+"ProductID": [
+"11923",
+"11924"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.20348.5870"
+},
+{
+"Description": {
+"Value": "5131096"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131096",
+"Supercedence": "5126657",
+"ProductID": [
+"11929",
+"11930",
+"11931"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.19044.7846"
+},
+{
+"Description": {
+"Value": "5131096"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131096",
+"Supercedence": "5126657",
+"ProductID": [
+"12097",
+"12098",
+"12099"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.19045.7846"
+},
+{
+"Description": {
+"Value": "5131080"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131080",
+"Supercedence": "5126646",
+"ProductID": [
+"12437",
+"12436"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.33822"
+},
+{
+"Description": {
+"Value": "5131077"
+},
+"URL": "",
+"Supercedence": "5126646",
+"ProductID": [
+"12437",
+"12436"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.33730"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"20437",
+"20438"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26200.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"20437",
+"20438"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26200.9911"
+},
+{
+"Description": {
+"Value": "5131087"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131087",
+"Supercedence": "5126653",
+"ProductID": [
+"12242",
+"12243"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.22631.7711"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"12389",
+"12390"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"12389",
+"12390"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.9911"
+},
+{
+"Description": {
+"Value": "5132059"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132059",
+"Supercedence": "5127646",
+"ProductID": [
+"20853",
+"20854"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.28000.3501"
+},
+{
+"Description": {
+"Value": "5131291"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5131291",
+"Supercedence": "5126868",
+"ProductID": [
+"10852",
+"10853",
+"10816",
+"10855"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.14393.9688"
+},
+{
+"Description": {
+"Value": "5126835"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5126835",
+"Supercedence": "5123065",
+"ProductID": [
+"10378",
+"10379"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "6.2.9200.26434"
+},
+{
+"Description": {
+"Value": "5126836"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5126836",
+"Supercedence": "5123066",
+"ProductID": [
+"10483",
+"10543"
+],
+"Type": 2,
+"SubType": "Monthly Rollup",
+"FixedBuild": "6.3.9600.23470"
+},
+{
+"Description": {
+"Value": "5132061"
+},
+"URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061",
+"Supercedence": "5127648",
+"ProductID": [
+"21945",
+"21946"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26300.9974"
+},
+{
+"Description": {
+"Value": "5132043"
+},
+"URL": "",
+"Supercedence": "5127648",
+"ProductID": [
+"21945",
+"21946"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26300.9911"
+}
+]
+},
+{
+"Title": {
+"Value": "Windows DHCP Server Remote Code Execution Vulnerability"
+},
+"CVE": "CVE-2026-88243",
+"ProductStatuses": [
+{
+"ProductID": [
+"10816",
+"10855",
+"11571",
+"11572",
+"11923",
+"11924",
+"12436",
+"12437"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10816"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"10855"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11571"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11572"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11923"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"11924"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12436"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+},
+{
+"Description": {
+"Value": "Important"
+},
+"ProductID": [
+"12437"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10816"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"10855"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11571"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11572"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11923"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"11924"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12436"
+]
+},
+{
+"BaseScore": 9.8,
+"Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+"ProductID": [
+"12437"
+]
+}
+],
+"Remediations": [
+{
+"Description": {
+"Value": "5131291"
+},
+"URL": "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5131291",
+"Supercedence": "5126868",
+"ProductID": [
+"10816",
+"10855"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.14393.9688"
+},
+{
+"Description": {
+"Value": "5131085"
+},
+"URL": "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5131085",
+"Supercedence": "5126651",
+"ProductID": [
+"11571",
+"11572"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.17763.9487"
+},
+{
+"Description": {
+"Value": "5131090"
+},
+"URL": "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5131090",
+"Supercedence": "5126655",
+"ProductID": [
+"11923",
+"11924"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.20348.5870"
+},
+{
+"Description": {
+"Value": "5131080"
+},
+"URL": "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5131080",
+"Supercedence": "5126646",
+"ProductID": [
+"12436",
+"12437"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "10.0.26100.33822"
+},
+{
+"Description": {
+"Value": "5131077"
+},
+"URL": "",
+"Supercedence": "5126646",
+"ProductID": [
+"12436",
+"12437"
+],
+"Type": 2,
+"SubType": "Security Hotpatch Update",
+"FixedBuild": "10.0.26100.33730"
+}
+]
+},
+{
+"Title": {
+"Value": "Microsoft jxrlib through 1.1 Global Buffer Over-read via DecodeSignificantRun"
+},
+"CVE": "CVE-2024-58407",
+"ProductStatuses": [
+{
+"ProductID": [
+"23010-22078"
+],
+"Type": 3
+}
+],
+"Threats": [
+{
+"Description": {
+"Value": "Moderate"
+},
+"ProductID": [
+"23010-22078"
+],
+"Type": 3,
+"Date": "0001-01-01T00:00:00",
+"DateSpecified": false
+}
+],
+"CVSSScoreSets": [
+{
+"BaseScore": 6.1,
+"Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:H",
+"ProductID": [
+"23010-22078"
+]
+}
+],
+"Remediations": [
+{
+"Description": {
+"Value": "Release Notes"
+},
+"URL": "",
+"ProductID": [
+"23010-22078"
+],
+"Type": 2,
+"SubType": "Security Update",
+"FixedBuild": "0:1.4.7-7.azl4"
+}
+]
+}
+]
+}

@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api import (
     agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
-    dbhealth, network_tools, oncall, report_schedules, search, security_center, settings, terminal, users,
+    assets, dbhealth, events, hooks, network_tools, oncall, push, report_schedules, slo, search, security_center, settings, terminal, traces, users, virtualization,
 )
 from app.core.config import get_settings
 
@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
             engine_log.addHandler(h)
         engine_thread = EngineThread(get_engine(), session_factory)
         engine_thread.start()
-    check_runner = cloud_runner = sec_runner = db_runner = report_runner = snmp_runner = None
+    check_runner = cloud_runner = sec_runner = db_runner = report_runner = snmp_runner = monitor_runner = virt_runner = netflow_collector = trace_runner = None
     if os.getenv("PLATFORM_CHECKS", os.getenv("PLATFORM_ENGINE", "1")) == "1":
         from app.core.db import get_engine, session_factory
         from app.services.checks import CheckRunner
@@ -94,6 +94,34 @@ async def lifespan(app: FastAPI):
             snmp_log.addHandler(h)
         snmp_runner = SnmpRunner(get_engine(), session_factory)
         snmp_runner.start()
+        # NetFlow v5/v9 listener (UDP, off unless PLATFORM_NETFLOW=1).
+        from app.services import netflow
+        if netflow.enabled():
+            netflow_collector = netflow.NetflowCollector(session_factory)
+            netflow_collector.start()
+        from app.services.virtualization import VirtRunner
+        virt_log = logging.getLogger("virtualization")
+        virt_log.setLevel(logging.INFO)
+        if not virt_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [virt] %(message)s"))
+            virt_log.addHandler(h)
+        virt_runner = VirtRunner(get_engine(), session_factory)
+        virt_runner.start()
+        from app.services.traces import TraceRunner
+        trace_runner = TraceRunner(get_engine(), session_factory)   # purges old spans
+        trace_runner.start()
+        # Server status, DVR pings, DB Monitor, retention: idle until an admin
+        # moves them here from the legacy checker (Alerts → Delivery).
+        from app.services.monitor import MonitorRunner
+        mon_log = logging.getLogger("monitor")
+        mon_log.setLevel(logging.INFO)
+        if not mon_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [monitor] %(message)s"))
+            mon_log.addHandler(h)
+        monitor_runner = MonitorRunner(get_engine(), session_factory)
+        monitor_runner.start()
     yield
     if engine_thread:
         engine_thread.stop_event.set()
@@ -109,6 +137,14 @@ async def lifespan(app: FastAPI):
         report_runner.stop_event.set()
     if snmp_runner:
         snmp_runner.stop_event.set()
+    if monitor_runner:
+        monitor_runner.stop_event.set()
+    if virt_runner:
+        virt_runner.stop_event.set()
+    if netflow_collector:
+        netflow_collector.stop()
+    if trace_runner:
+        trace_runner.stop_event.set()
 
 
 def create_app() -> FastAPI:
@@ -123,10 +159,12 @@ def create_app() -> FastAPI:
         # header on every state-changing call. Browsers can't send it
         # cross-site without a CORS preflight, which this API never allows.
         # /api/agent/* is called by installers with a token, never a cookie;
-        # /api/ping/<token> by backup jobs (the token is the credential).
+        # /api/ping/<token> by backup jobs (the token is the credential);
+        # /api/hooks/* by Twilio etc. (each request is signature-checked);
+        # /api/otlp/* by OpenTelemetry exporters (ingest token in a header).
         path = request.url.path
         if request.method not in _SAFE_METHODS and path.startswith("/api/") \
-                and not path.startswith(("/api/agent/", "/api/ping/")) \
+                and not path.startswith(("/api/agent/", "/api/ping/", "/api/hooks/", "/api/otlp/")) \
                 and request.headers.get("x-requested-with") != "XMLHttpRequest":
             return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
         return await call_next(request)
@@ -195,6 +233,13 @@ def create_app() -> FastAPI:
     app.include_router(network_tools.router, prefix="/api")
     app.include_router(search.router, prefix="/api")
     app.include_router(dbhealth.router, prefix="/api")
+    app.include_router(events.router, prefix="/api")
+    app.include_router(push.router, prefix="/api")
+    app.include_router(hooks.router, prefix="/api")
+    app.include_router(slo.router, prefix="/api")
+    app.include_router(assets.router, prefix="/api")
+    app.include_router(virtualization.router, prefix="/api")
+    app.include_router(traces.router, prefix="/api")
     return app
 
 

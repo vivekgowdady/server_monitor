@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { useAuth } from "../lib/auth";
+import { useLive } from "../lib/live";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 import { fmtMinutes, SOURCE_LABEL, SUPPRESSED_LABEL, subjectLink, type Incident } from "../lib/incidents";
 import { SevBadge, StatusBadge } from "./Incidents";
@@ -10,9 +12,10 @@ type Detail = {
   incident: Incident;
   events: { at: string; kind: string; message: string; user: string | null }[];
   deliveries: { at: string; channel: string; kind: string; success: boolean; error: string | null }[];
+  related?: { id: number; title: string; severity: Incident["severity"]; status: Incident["status"]; source: string; opened_at: string }[];
 };
 const KIND_LABEL: Record<string, string> = {
-  opened: "Opened", acknowledged: "Acknowledged", assigned: "Assignment", note: "Note", resolved: "Resolved",
+  related: "Grouped", opened: "Opened", acknowledged: "Acknowledged", assigned: "Assignment", note: "Note", resolved: "Resolved",
   notified: "Notified", notify_failed: "Notification failed", escalated: "Escalated", unsuppressed: "Notifications resumed",
 };
 
@@ -29,7 +32,8 @@ export default function IncidentDetail() {
 
   const load = useCallback(() => api<Detail>(`/incidents/${id}`).then((x) => { setD(x); setError(""); })
     .catch((e) => setFatal({ status: e instanceof ApiError ? e.status : 0, msg: e.message })), [id]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 15000);
+  useLive("incidents", load);
   useEffect(() => { api<{ id: number; username: string }[]>("/incidents/assignees").then(setPeople).catch(() => undefined); }, []);
 
   async function act(path: string, body?: unknown) {
@@ -87,6 +91,20 @@ export default function IncidentDetail() {
               </div>
             )}
           </div>
+
+          {!!d.related?.length && (
+            <div className="panel">
+              <div className="panel-head"><div><div className="panel-title">Related incidents</div>
+                <div className="panel-sub">Same server, site or hospital, opened within 10 minutes. Often one cause.</div></div></div>
+              <div className="info-list">
+                {d.related.map((r) => (
+                  <Link key={r.id} to={`/incidents/${r.id}`} className="info-item" style={{ textDecoration: "none", color: "inherit" }}>
+                    <SevBadge s={r.severity} />
+                    <div><b>#{r.id} {r.title}</b><span><StatusBadge s={r.status} /> · {SOURCE_LABEL[r.source] ?? r.source} · {fmtAgo(r.opened_at)}</span></div>
+                  </Link>))}
+              </div>
+            </div>
+          )}
 
           <div className="panel">
             <div className="panel-head"><div className="panel-title">Timeline</div></div>

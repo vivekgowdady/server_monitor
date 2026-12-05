@@ -34,6 +34,11 @@ class BackupJob(Base):
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_duration_secs: Mapped[float | None] = mapped_column(Float)
     last_size_bytes: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer, "sqlite"))
+    # Restore tests: a backup only counts if it can be restored. 0 = not tracked.
+    restore_every_days: Mapped[int] = mapped_column(Integer, default=0)
+    last_restore_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_restore_ok: Mapped[bool | None] = mapped_column(Boolean)
+    last_restore_message: Mapped[str] = mapped_column(Text, default="")
 
 
 class BackupRun(Base):
@@ -48,3 +53,4 @@ class BackupRun(Base):
     duration_secs: Mapped[float | None] = mapped_column(Float)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer, "sqlite"))
     source_ip: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(10), default="backup")      # backup | restore

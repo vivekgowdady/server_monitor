@@ -84,10 +84,11 @@ export default function SecurityPolicies() {
           </div>
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Vulnerability matching (CVEs)</div>
-              <div className="panel-sub">Checks the OS packages agents report against OSV.dev, the open vulnerability database.</div></div>
+              <div className="panel-sub">Checks the OS packages agents report against OSV.dev, the open vulnerability database, and Windows servers against Microsoft's security updates.</div></div>
               <span className={`badge ${p.vuln_scan_enabled ? "badge-online" : "badge-info"}`}>{p.vuln_scan_enabled ? "On" : "Off"}</span></div>
             <p className="field-hint" style={{ marginTop: 0 }}>Only package names and versions are sent to osv.dev (Google's open-source service), from this server.
-              Never host names, IPs or anything else. Each server is checked when its packages change and once a day.</p>
+              Never host names, IPs or anything else. Each server is checked when its packages change and once a day.
+              For Windows, Microsoft's public update list is downloaded daily; nothing is sent to Microsoft (untested on real Windows servers so far).</p>
             <button type="button" className={`btn ${p.vuln_scan_enabled ? "btn-ghost" : "btn-primary"}`} disabled={busy}
                     onClick={() => save({ ...p, vuln_scan_enabled: !p.vuln_scan_enabled }, p.vuln_scan_enabled ? "CVE matching turned off." : "CVE matching on. Results appear within a few minutes.")}>
               {p.vuln_scan_enabled ? "Turn off" : "Turn on CVE matching"}</button>

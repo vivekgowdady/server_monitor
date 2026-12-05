@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
+import { useLive } from "../lib/live";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 import { fmtMinutes, SEVERITIES, SOURCE_LABEL, SUPPRESSED_LABEL, type Incident, type Summary } from "../lib/incidents";
 
@@ -35,7 +37,8 @@ export default function Incidents() {
       .then(([d, s]) => { setData(d); setSum(s); setError(""); })
       .catch((e) => setError(e.message));
   }, [status, severity, source, q, offset]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 15000);
+  useLive("incidents", load);
   useEffect(() => setOffset(0), [status, severity, source, q]);
 
   const active = (sum?.open ?? 0) + (sum?.acknowledged ?? 0);
@@ -92,6 +95,7 @@ export default function Incidents() {
                     <td>
                       <div className="inc-title">{i.title}</div>
                       <div className="inc-sub">#{i.id} · {SOURCE_LABEL[i.source]} · {i.rule_label}
+                        {i.group_id != null && i.group_id !== i.id && <> · related to #{i.group_id}</>}
                         {i.suppressed && <span className="muted-note" title={SUPPRESSED_LABEL[i.suppressed]}>🔕 {SUPPRESSED_LABEL[i.suppressed]}</span>}</div>
                     </td>
                     <td><StatusBadge s={i.status} />{i.status === "resolved" && i.auto_resolved && <div className="inc-sub">auto</div>}</td>

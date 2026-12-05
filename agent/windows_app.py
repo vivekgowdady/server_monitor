@@ -262,6 +262,8 @@ class Sender(threading.Thread):
                 except Exception as e:
                     log.debug("logs: %s", e)
             except Exception as e:  # network down, server restarting, bad key… keep trying
+                if data is not None and core.inventory:
+                    core.inventory.requeue(data)          # resend the snapshot with the next report
                 msg = self._plain(e, core.API_URL)
                 if msg != self.state["last_error"]:
                     log.warning("Problem: %s", msg)

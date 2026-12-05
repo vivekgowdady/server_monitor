@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 import { useAppearance } from "../lib/appearance";
-import { useAuth } from "../lib/auth";
+import { avatarUrl, useAuth } from "../lib/auth";
+import { subscribe } from "../lib/live";
 import type { Summary } from "../lib/incidents";
-import { avatarUrl } from "../pages/Profile";
 import { findNavItem, moreFor, tabsFor, type NavItem } from "../lib/nav";
 import { useTheme } from "../lib/theme";
 import GlobalSearch from "./GlobalSearch";
@@ -44,8 +45,9 @@ function useUrgentIncidents(): number {
     const load = () => api<Summary>("/incidents/summary")
       .then((s) => { if (alive) setN(s.by_severity.critical + s.by_severity.high); }).catch(() => undefined);
     load();
-    const t = setInterval(load, 30000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = every(load, 30000);
+    const off = subscribe("incidents", load);
+    return () => { alive = false; stop(); off(); };
   }, []);
   return n;
 }
@@ -242,7 +244,7 @@ export default function Layout() {
       <Sidebar open={drawer} onClose={() => setDrawer(false)} urgent={urgent} />
       <main id="main">
         <div id="content">
-          <Outlet />
+          <Suspense fallback={<div className="text-muted">Loading…</div>}><Outlet /></Suspense>
         </div>
       </main>
     </>

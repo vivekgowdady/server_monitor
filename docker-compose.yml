@@ -108,3 +108,68 @@ services:
       start_period: 60s
     logging: *default-logging
     restart: unless-stopped
+
+  # ── New platform (React + FastAPI). Runs alongside the legacy app until it
+  #    takes over; open http://<host>:${PLATFORM_HTTP_PORT:-8080}. ──
+  platform-api:
+    build:
+      context: .
+      dockerfile: platform/backend/Dockerfile
+    container_name: infrapulse_platform_api
+    network_mode: "host"
+    environment:
+      POSTGRES_HOST:     ${POSTGRES_HOST}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_PORT:     ${POSTGRES_PORT:-5432}
+      # Signs platform sessions; falls back to FLASK_SECRET when empty.
+      PLATFORM_SECRET:   ${PLATFORM_SECRET:-}
+      FLASK_SECRET:      ${FLASK_SECRET}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}
+      # Public address used in links (emails, installers, backup ping URLs).
+      PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
+      PLATFORM_BACKEND_PORT: ${PLATFORM_BACKEND_PORT:-8100}
+      # NetFlow listener (host network: UDP port opens on the host).
+      PLATFORM_NETFLOW:  ${PLATFORM_NETFLOW:-0}
+      PLATFORM_NETFLOW_PORT: ${PLATFORM_NETFLOW_PORT:-2055}
+      PLATFORM_NETFLOW_ALLOW: ${PLATFORM_NETFLOW_ALLOW:-}
+      OFFLINE_AFTER_SECS: ${OFFLINE_AFTER_SECS:-60}
+      GEMINI_MODEL:      ${GEMINI_MODEL:-gemini-2.0-flash}
+      GEMINI_API_KEY:    ${GEMINI_API_KEY}
+      TZ:                Asia/Kolkata
+    volumes:
+      # Windows agent installer (built separately; see agent/README.md).
+      - ./platform/backend/downloads:/srv/platform/backend/downloads:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.getenv('PLATFORM_BACKEND_PORT', '8100'), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *default-logging
+    restart: unless-stopped
+
+  platform-web:
+    build:
+      context: .
+      dockerfile: platform/frontend/Dockerfile
+    container_name: infrapulse_platform_web
+    network_mode: "host"
+    environment:
+      PLATFORM_HTTP_PORT:    ${PLATFORM_HTTP_PORT:-8080}
+      PLATFORM_BACKEND_PORT: ${PLATFORM_BACKEND_PORT:-8100}
+    volumes:
+      # Docs screenshots stay per deployment (never in git or the image).
+      - ./platform/frontend/public/docs:/usr/share/nginx/html/docs:ro
+    depends_on:
+      platform-api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${PLATFORM_HTTP_PORT:-8080}/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging: *default-logging
+    restart: unless-stopped

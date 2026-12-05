@@ -12,7 +12,7 @@ legacy tables it reads.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -25,12 +25,13 @@ STATUSES = ("open", "acknowledged", "resolved")
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = (Index("ix_incidents_key_status", "key", "status"),
-                      Index("ix_incidents_opened_at", "opened_at"))
+                      Index("ix_incidents_opened_at", "opened_at"),
+                      Index("ix_incidents_unresolved", "opened_at", postgresql_where=text("status <> 'resolved'")))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(300))           # e.g. server:machine_x:cpu
     rule: Mapped[str] = mapped_column(String(50))
-    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud | backup | security | database | network
+    source: Mapped[str] = mapped_column(String(20))         # server | dvr | dbmon | check | cloud | backup | security | database | network | slo | asset
     severity: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(15), default="open")
     title: Mapped[str] = mapped_column(String(300))
@@ -54,6 +55,8 @@ class Incident(Base):
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     peak_value: Mapped[float | None] = mapped_column(Float)
+    # Related incidents (same server / site / hospital, opened close together) share the first one's id.
+    group_id: Mapped[int | None] = mapped_column(Integer, index=True)
 
 
 class IncidentEvent(Base):
@@ -106,7 +109,7 @@ class NotificationChannel(Base):
 
 class NotificationLog(Base):
     __tablename__ = "notification_log"
-    __table_args__ = (Index("ix_notification_log_at", "at"),)
+    __table_args__ = (Index("ix_notification_log_at", "at"), Index("ix_notification_log_incident", "incident_id", "at"))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -162,5 +165,27 @@ DEFAULT_RULES = [
     ("snmp_down", "Network device not answering SNMP", "high", None, 5),
     ("net_if_down", "Watched network interface down", "high", None, 2),
     ("net_if_util", "Network interface saturated", "medium", 90.0, 10),
+    ("slo_budget", "SLO error budget used up", "high", 0.0, 0),
+    ("backup_restore_overdue", "Backup restore test overdue or failed", "medium", None, 0),
+    ("warranty_expiring", "Hardware warranty expiring", "low", 30.0, 0),
+    ("metric_anomaly", "Unusual CPU / memory for this server", "medium", 6.0, 15),
+    ("virt_source_down", "Hypervisor / Kubernetes API unreachable", "high", None, 10),
+    ("virt_host_down", "Hypervisor host offline", "high", None, 2),
+    ("k8s_node_not_ready", "Kubernetes node NotReady", "high", None, 5),
+    ("k8s_deploy_degraded", "Deployment below desired replicas", "medium", None, 10),
 ]
 RULE_LABELS = {r[0]: r[1] for r in DEFAULT_RULES}
+
+
+class PushSubscription(Base):
+    """A browser / installed app that turned on notifications (Web Push)."""
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

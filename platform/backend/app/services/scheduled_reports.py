@@ -24,6 +24,7 @@ from email.utils import formatdate, make_msgid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.db import lock_connection
 from app.models.incident import Incident
 from app.models.oncall import ReportSchedule
 from app.services import notify, oncall
@@ -297,7 +298,7 @@ class ReportRunner(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 if lock_conn is None:
-                    lock_conn = self.engine.raw_connection()
+                    lock_conn = lock_connection(self.engine)
                     cur = lock_conn.cursor()
                     cur.execute("SELECT pg_try_advisory_lock(%s)", (RUNNER_LOCK_ID,))
                     got = cur.fetchone()[0]

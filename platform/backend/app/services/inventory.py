@@ -104,7 +104,11 @@ def findings(inv: dict | None, vulns: dict | None = None, fim: dict | None = Non
         add("high" if urgent or su["count"] >= 10 else "medium", f"{su['count']} security update(s) not installed",
             f"{names}{'…' if su['count'] > 6 else ''}. Install them during a maintenance window.")
     v = vulns or {}
-    if v.get("critical") or v.get("high"):
+    if (v.get("critical") or v.get("high")) and isinstance(inv.get("windows_updates"), dict):
+        add("high" if v.get("critical") else "medium",
+            f"{v.get('critical', 0)} critical / {v.get('high', 0)} high known vulnerabilities in Windows",
+            "Matched against Microsoft's security updates. Open the server below for the CVEs and the updates that fix them.")
+    elif v.get("critical") or v.get("high"):
         add("high" if v.get("critical") else "medium",
             f"{v.get('critical', 0)} critical / {v.get('high', 0)} high known vulnerabilities in installed packages",
             "Matched against OSV.dev. Open the server below for the CVEs and the fixed versions.")

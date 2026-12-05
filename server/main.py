@@ -146,19 +146,20 @@ async def _load_keys() -> None:
     briefly so a rotation takes effect within _KEY_CACHE_SECS."""
     import time
     now = time.monotonic()
-    if _key_cache["value"] is not None and now - _key_cache["at"] < _KEY_CACHE_SECS:
+    if _key_cache["at"] and now - _key_cache["at"] < _KEY_CACHE_SECS:
         return
-    rows = {}
+    rows = None
     try:
         async with pool.acquire() as conn:
             rows = {r["key"]: r["value"] for r in await conn.fetch(
                 "SELECT key, value FROM app_settings WHERE key IN ('agent_api_key', 'agent_access_key')")}
     except Exception as e:  # pool not open / app_settings not created yet
         log.debug("agent key lookup failed: %s", e)
-    if rows.get("agent_api_key"):
-        _key_cache.update(value=rows["agent_api_key"], access=rows.get("agent_access_key"), at=now)
-    else:
+    if rows is None:            # lookup failed: no cache, try again on the next request
         _key_cache.update(value=None, access=None, at=0.0)
+    else:                       # found, or no key set yet: both cached (no query per push)
+        _key_cache.update(value=rows.get("agent_api_key") or None,
+                          access=rows.get("agent_access_key") if rows.get("agent_api_key") else None, at=now)
 
 
 async def _current_api_key() -> str:
@@ -394,7 +395,13 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
     async with pool.acquire() as conn:
         # Deleted in InfraPulse (Servers → Delete) while this worker still had it cached:
         # answer 404 so the agent registers again, instead of failing on a missing table.
-        if not await conn.fetchval("SELECT 1 FROM machine_registry WHERE table_name = $1", table_name):
+        # (The UPDATE doubles as the existence check: one round trip, not two.)
+        if not await conn.fetchval("""
+            UPDATE machine_registry
+            SET last_seen=NOW(), public_ip=$2, hostname=$3
+            WHERE table_name=$1
+            RETURNING 1
+        """, table_name, data.get("public_ip"), data.get("hostname")):
             registered_tables.discard(table_name)
             _columns_ok.discard(table_name)
             raise HTTPException(404, f"Unknown machine table: {table_name!r}")
@@ -404,11 +411,6 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
                 await _ensure_columns(conn, table_name)
             finally:
                 await conn.execute("RESET lock_timeout")
-        await conn.execute("""
-            UPDATE machine_registry
-            SET last_seen=NOW(), public_ip=$2, hostname=$3
-            WHERE table_name=$1
-        """, table_name, data.get("public_ip"), data.get("hostname"))
 
         await conn.execute(f"""
             INSERT INTO {table_name} (

@@ -34,6 +34,7 @@ export default function Terminal() {
   const [tabs, setTabs] = useState<Tab[]>([{ id: 1, name: "Query 1", sql: "", result: null, error: "" }]);
   const [tabId, setTabId] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [question, setQuestion] = useState("");
   const nextId = useRef(2);
   const tab = tabs.find((t) => t.id === tabId) ?? tabs[0];
   const setTab = (p: Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.id === tab.id ? { ...t, ...p } : t)));
@@ -61,6 +62,15 @@ export default function Terminal() {
     finally { setBusy(false); }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, busy]);
+  async function ask() {
+    if (!question.trim() || busy) return;
+    setBusy(true);
+    try {
+      const res = await api<Result>("/terminal/ask", { method: "POST", body: { question, table: active || null } });
+      setTab({ sql: res.sql, result: res, error: "" });
+    } catch (e) { setTab({ error: e instanceof Error ? e.message : "Could not answer", result: null }); }
+    finally { setBusy(false); }
+  }
   function addTab() {
     const id = nextId.current++;
     setTabs((ts) => [...ts, { id, name: `Query ${id}`, sql: "", result: null, error: "" }]);
@@ -119,6 +129,12 @@ export default function Terminal() {
               </div>))}
             <button type="button" className="tab-add" onClick={addTab} title="New tab">＋</button>
           </div>
+          <form className="quick-queries" onSubmit={(e) => { e.preventDefault(); ask(); }} style={{ gap: 8 }}>
+            <span className="quick-queries-lbl">Ask:</span>
+            <input type="text" maxLength={500} value={question} onChange={(e) => setQuestion(e.target.value)} style={{ flex: 1, minWidth: 180 }}
+                   placeholder="Which servers had CPU above 90 % in the last 24 hours?" aria-label="Ask a question in plain language" />
+            <button type="submit" className="qq" disabled={busy || !question.trim()} title="Gemini writes the query; it runs read-only like any other">{busy ? "Thinking…" : "Ask AI"}</button>
+          </form>
           <div className="quick-queries">
             <span className="quick-queries-lbl">Quick:</span>
             {QUICK.map(([k, l, cls, q]) => (

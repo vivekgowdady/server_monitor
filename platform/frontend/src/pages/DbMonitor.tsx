@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
 type Check = {
@@ -47,7 +48,7 @@ function LocationPanel({ w, manage, deadMin }: { w: Watch; manage: boolean; dead
   const [err, setErr] = useState("");
 
   const load = useCallback(() => api<Status>(`/dbmon/watches/${w.id}/status`).then(setS).catch((e) => setErr(e.message)), [w.id]);
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 10000);
 
   async function patch(kind: "locations" | "areas", id: number, body: Partial<Item>) {
     try { await api(`/dbmon/watches/${w.id}/${kind}/${id}`, { method: "PATCH", body }); load(); }
@@ -315,7 +316,7 @@ export default function DbMonitor() {
   const [tests, setTests] = useState<Record<number, string>>({});
 
   const load = useCallback(() => api<Overview>("/dbmon").then((x) => { setD(x); setError(""); }).catch((e) => setError(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 10000);
 
   const watches = d?.watches ?? [];
   const manage = !!d?.can_manage;

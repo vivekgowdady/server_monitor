@@ -2,7 +2,8 @@
 Network topology and fleet analytics.
 
   GET /api/topology              sites with their servers, DVRs, network devices, VPN tunnels and cloud regions,
-                                 a graph of how they connect (subnets, public IPs, databases) and every server's network facts
+                                 a graph of how they connect (subnets, public IPs, databases, LLDP links between
+                                 devices) and every server's network facts
   GET /api/analytics?days=7|30   per-server averages / peaks / uptime, fleet daily trend, incident statistics
 """
 import ipaddress
@@ -23,9 +24,11 @@ from app.models.check import EndpointCheck
 from app.models.cloud import CloudAccount, CloudResource
 from app.models.dbhealth import DbTarget
 from app.models.incident import RULE_LABELS, Incident
+from app.models.network import SnmpDevice
 from app.models.user import User
 from app.services import inventory as inv_svc
 from app.services import metrics as m
+from app.services import snmpmon
 
 router = APIRouter(tags=["insights"])
 
@@ -185,6 +188,7 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
                                              "link": f"/dvr/{d['hid']}"})
             nid = node(f"dvr:{d['id']}", type="dvr", name=d["name"], status=st, detail=f"{d['loc']} · {d['ip']}", link=f"/dvr/{d['hid']}")
             edge(in_subnet(str(d["ip"] or "")) or site_node(d["hosp"]), nid, "device")
+    dev_keys: dict[str, str] = {}                 # device target / name → node id, for LLDP links
     for c in db.scalars(select(EndpointCheck).where(EndpointCheck.category.in_(("device", "vpn")))):
         s = site(c.group_name)
         st = _CHECK_STATE.get(c.status, "unknown")
@@ -196,6 +200,8 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
             nid = node(f"dev:{c.id}", type=c.device_type or "device", name=c.name, status=st,
                        detail=f"{c.target} · {c.last_message}".strip(" ·"), link="/network/devices")
             host = (c.target or "").split(":")[0]
+            dev_keys.setdefault(host.lower(), nid)
+            dev_keys.setdefault(c.name.lower(), nid)
             sub = in_subnet(host)
             edge(sub or site_node(c.group_name), nid, "device")
             for srv in servers:
@@ -230,6 +236,32 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
             edge(owner, nid, "database")
             if owner in srv_by_id:
                 srv_by_id[owner]["databases"].append(t.name)
+
+    # LLDP: device-to-device links from SNMP devices' neighbour tables (an SNMP device not on the map yet joins it)
+    snmp_devs = list(db.scalars(select(SnmpDevice).where(SnmpDevice.enabled.is_(True))))
+    links = snmpmon.lldp_links(snmp_devs, {**by_ip, **dev_keys}) if any(d.lldp_neighbors for d in snmp_devs) else []
+    snmp_by_id = {f"snmp:{d.id}": d for d in snmp_devs}
+
+    def lldp_end(key: str) -> str:
+        d = snmp_by_id.get(key)
+        if d is None:
+            return key
+        own = dev_keys.get(d.host.lower()) or by_ip.get(d.host.lower())
+        if own:
+            return own
+        if key not in nodes:
+            st = {"ok": "up", "down": "down"}.get(d.status, "unknown")
+            node(key, type=d.device_type or "device", name=d.name, status=st, detail=f"{d.host} · SNMP", link="/network/snmp")
+            sub = in_subnet(d.host)
+            if sub is None:
+                site(d.group_name)["nodes"].append({"type": d.device_type or "device", "name": d.name, "status": st,
+                                                    "detail": f"{d.host} · SNMP", "link": "/network/snmp"})
+            edge(sub or site_node(d.group_name), key, "device")
+        return key
+    for lk in links:
+        a, b = lldp_end(lk["a"]), lldp_end(lk["b"])
+        if a != b:
+            edge(a, b, "lldp", label=f"LLDP · {lk['a_port']} ↔ {lk['b_port']}".rstrip(" ↔"))
 
     out = []
     for s in sites.values():

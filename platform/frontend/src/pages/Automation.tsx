@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
 type ActionType = { id: "pm2_restart" | "service_restart" | "docker_restart"; label: string; target_key: string };
@@ -182,7 +183,7 @@ export default function Automation() {
   const [view, setView] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const load = useCallback(() => api<Out>("/automation").then(setD).catch((e) => setFlash({ kind: "danger", msg: e.message })), []);
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 10000);
 
   async function act(a: Act, what: "approve" | "reject" | "cancel") {
     let note = "";

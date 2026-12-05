@@ -29,7 +29,7 @@ from app.models.incident import (
 from app.models.oncall import OnCallSchedule
 from app.models.user import User
 from app.services import app_settings as settings_store
-from app.services import notify, oncall
+from app.services import monitor, notify, oncall
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -302,6 +302,7 @@ def delete_maintenance(wid: int, db: Session = Depends(get_db), _: User = Depend
 class DeliveryIn(BaseModel):
     alerts_master_enabled: bool
     legacy_email_alerts: bool
+    platform_runs_checks: bool = False
     renotify_minutes: int = Field(ge=0, le=1440)
     escalate_minutes: int = Field(ge=0, le=1440)
 
@@ -312,6 +313,8 @@ def get_delivery(db: Session = Depends(get_db), _: User = Depends(require_admin)
     return {
         "alerts_master_enabled": settings_store.get(db, "alerts_master_enabled", "1") == "1",
         "legacy_email_alerts": settings_store.get(db, "legacy_email_alerts", "1") == "1",
+        "platform_runs_checks": settings_store.get(db, monitor.SWITCH_KEY, "0") == "1",
+        "checks_last_run": settings_store.get(db, monitor.HEARTBEAT_KEY, "") or None,
         "renotify_minutes": int(settings_store.get(db, "incident_renotify_minutes", "60") or 0),
         "escalate_minutes": int(settings_store.get(db, "incident_escalate_minutes", "0") or 0),
         "encryption_configured": settings_store.encryption_configured(),
@@ -324,6 +327,7 @@ def get_delivery(db: Session = Depends(get_db), _: User = Depends(require_admin)
 def save_delivery(body: DeliveryIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     settings_store.put(db, "alerts_master_enabled", "1" if body.alerts_master_enabled else "0")
     settings_store.put(db, "legacy_email_alerts", "1" if body.legacy_email_alerts else "0")
+    settings_store.put(db, monitor.SWITCH_KEY, "1" if body.platform_runs_checks else "0")
     settings_store.put(db, "incident_renotify_minutes", str(body.renotify_minutes))
     settings_store.put(db, "incident_escalate_minutes", str(body.escalate_minutes))
     log.warning("Alert delivery settings changed by %s: %s", admin.username, body.model_dump())

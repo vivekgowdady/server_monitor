@@ -41,6 +41,21 @@ jobs:
             echo "🗄️ Running DB migrations..."
             sleep 5
             docker exec reformmed_webapp python3 -c "from db import init_db; init_db()"
+            # The new platform runs its own (alembic) migrations when its container
+            # starts and only then serves /api/health, so the check below also
+            # catches a failed migration.
+
+            echo "🩺 Checking the new platform..."
+            PLATFORM_HTTP_PORT=$(grep -E '^PLATFORM_HTTP_PORT=' .env | cut -d= -f2 | tr -d '[:space:]')
+            for i in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:${PLATFORM_HTTP_PORT:-8080}/api/health" >/dev/null; then
+                echo "Platform is up"; break
+              fi
+              if [ "$i" = 30 ]; then
+                echo "❌ Platform did not answer /api/health"; docker compose logs --tail 80 platform-api; exit 1
+              fi
+              sleep 2
+            done
 
             echo "✅ Deployed $(git log -1 --format='%h — %s')"
             docker compose ps

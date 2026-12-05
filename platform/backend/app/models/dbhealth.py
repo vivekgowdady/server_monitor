@@ -1,5 +1,5 @@
 """
-Database health: PostgreSQL, MySQL, MariaDB, MongoDB and Redis servers checked with a read-only account.
+Database health: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server and Oracle servers checked with a read-only account.
 
   db_targets  one database server to check: address, credentials (Fernet-encrypted),
               how often, and its latest full snapshot (connections, long-running and
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-ENGINES = ("postgresql", "mysql", "mariadb", "mongodb", "redis")
+ENGINES = ("postgresql", "mysql", "mariadb", "mongodb", "redis", "mssql", "oracle")
 
 
 class DbTarget(Base):
@@ -35,7 +35,7 @@ class DbTarget(Base):
     alerts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     collect_queries: Mapped[bool] = mapped_column(Boolean, default=False) # show (normalised) query text
     group_name: Mapped[str] = mapped_column(String(120), default="")
-    options: Mapped[dict] = mapped_column(JSON, default=dict)             # mongodb auth_source, redis db index
+    options: Mapped[dict] = mapped_column(JSON, default=dict)             # mongodb auth_source, redis db index (oracle: dbname = service name)
     server_table: Mapped[str | None] = mapped_column(String(120))         # the server it runs on: host CPU / RAM graphs
     status: Mapped[str] = mapped_column(String(10), default="unknown")    # ok | down | unknown
     last_error: Mapped[str] = mapped_column(Text, default="")
@@ -47,7 +47,7 @@ class DbTarget(Base):
 
 class DbSample(Base):
     __tablename__ = "db_samples"
-    __table_args__ = (Index("ix_db_samples_target_ts", "target_id", "ts"),)
+    __table_args__ = (Index("ix_db_samples_target_ts", "target_id", "ts"), Index("ix_db_samples_ts", "ts"))
 
     id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
     target_id: Mapped[int] = mapped_column(ForeignKey("db_targets.id", ondelete="CASCADE"))

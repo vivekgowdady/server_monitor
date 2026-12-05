@@ -51,7 +51,7 @@ function RulesTab({ flash }: { flash: Notify }) {
 // ── Channels ──
 type Channel = { id: number; name: string; type: string; enabled: boolean; purpose: string; min_severity: string; notify_resolved: boolean; config: Record<string, string | string[] | number | boolean | null>; config_error: string | null };
 const TYPE_LABEL: Record<string, string> = { email: "Email", telegram: "Telegram", slack: "Slack", teams: "Microsoft Teams", webhook: "Webhook",
-  sms: "SMS", whatsapp: "WhatsApp", oncall: "On-call person" };
+  sms: "SMS", whatsapp: "WhatsApp", voice: "Phone call", push: "Browser push", oncall: "On-call person" };
 const PHONES: [string, string, string] = ["recipients", "Phone numbers", "+919876543210, +14155550100  (with country code)"];
 const TWILIO: [string, string, string][] = [["account_sid", "Twilio account SID", "AC…"], ["auth_token", "Twilio auth token", "from the Twilio console"]];
 /** Fields that depend on the provider (SMS / WhatsApp); other types use FIELDS. */
@@ -63,6 +63,7 @@ function fieldsFor(type: string, provider: string): [string, string, string][] {
     ? [["phone_number_id", "Phone number ID", "from Meta → WhatsApp → API setup"], ["access_token", "Access token", "permanent system-user token"],
        ["template_name", "Template name (optional)", "incident_alert"], ["template_lang", "Template language", "en"], PHONES]
     : [...TWILIO, ["from_number", "WhatsApp sender", "+14155238886"], PHONES];
+  if (type === "voice") return [...TWILIO, ["from_number", "Caller number", "+14155550100 (a Twilio voice number)"], PHONES];
   return FIELDS[type] ?? [];
 }
 const OPTIONAL = new Set(["secret", "token", "template_name", "template_lang"]);
@@ -79,8 +80,10 @@ const HELP: Record<string, string> = {
   webhook: "Receives JSON {event, incident{…}}. With a secret, the body is signed: X-InfraPulse-Signature: sha256=<HMAC>.",
   slack: "Slack → Apps → Incoming Webhooks → Add to a channel.",
   teams: "Teams channel → Connectors / Workflows → Incoming Webhook.",
-  sms: "Twilio, or any HTTP SMS gateway (receives JSON {to, text}). Messages are kept short: severity, title and link.",
+  sms: "Twilio, or any HTTP SMS gateway (receives JSON {to, text}). Messages are kept short: severity, title and link. With Twilio, people can reply ACK <number> or RESOLVE <number>: set the number's incoming-message webhook to the reply address shown under the channel.",
   whatsapp: "Twilio WhatsApp or the Meta WhatsApp Cloud API. To message people who haven't written to you in 24 hours, Meta needs an approved template with one body variable {{1}}.",
+  voice: "Calls each number through Twilio and reads the incident out (severity, number and title), twice. Best kept for critical incidents or escalations.",
+  push: "Notifications on phones and computers where people turned them on (Profile → Notifications on this device). Works best with the app installed on the phone's home screen.",
   oncall: "Reaches whoever is on call on a schedule (Alerts → On-call) at the moment of the incident: by email, and by SMS / WhatsApp to the phone on their profile, using another channel's provider account (that channel can stay off).",
 };
 type Sched = { id: number; name: string };
@@ -93,6 +96,8 @@ function ChannelModal({ ch, all, onClose, onSaved }: { ch: Channel | null; all: 
   }));
   const [err, setErr] = useState("");
   const [scheds, setScheds] = useState<Sched[]>([]);
+  const [people, setPeople] = useState<{ id: number; username: string }[]>([]);
+  useEffect(() => { if (f.type === "push") api<{ id: number; username: string }[]>("/incidents/assignees").then(setPeople).catch(() => setPeople([])); }, [f.type]);
   useEffect(() => { if (f.type === "oncall") api<{ schedules: Sched[] }>("/oncall").then((d) => setScheds(d.schedules)).catch(() => setScheds([])); }, [f.type]);
   const cfg = (k: string, v: string) => setF((x) => ({ ...x, config: { ...x.config, [k]: v } }));
   const provider = f.config.provider || (f.type === "sms" || f.type === "whatsapp" ? "twilio" : "");
@@ -137,6 +142,18 @@ function ChannelModal({ ch, all, onClose, onSaved }: { ch: Channel | null; all: 
           </div>
           <label className="toggle-wrap" style={{ margin: "0 0 14px", color: "var(--text)", fontSize: 13 }}><span className="toggle"><input type="checkbox" checked={f.config.email !== "false"} onChange={(e) => cfg("email", String(e.target.checked))} /><span className="toggle-slider" /></span>Also email them</label>
         </>}
+        {f.type === "push" && (() => {
+          const everyone = !f.config.user_ids || f.config.user_ids === "all";
+          const chosen = new Set(everyone ? [] : f.config.user_ids.split(",").map((x) => x.trim()).filter(Boolean));
+          const toggle = (id: number, on: boolean) => { const n = new Set(chosen); if (on) n.add(String(id)); else n.delete(String(id)); cfg("user_ids", [...n].join(", ")); };
+          return (
+            <div className="form-group"><label>Who gets them</label>
+              <label className="toggle-wrap" style={{ margin: "0 0 8px", color: "var(--text)", fontSize: 13 }}><span className="toggle"><input type="checkbox" checked={everyone} onChange={(e) => cfg("user_ids", e.target.checked ? "all" : "")} /><span className="toggle-slider" /></span>Everyone who turned notifications on</label>
+              {!everyone && <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px" }}>
+                {people.map((u) => <label key={u.id} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                  <input type="checkbox" checked={chosen.has(String(u.id))} onChange={(e) => toggle(u.id, e.target.checked)} />{u.username}</label>)}</div>}
+            </div>);
+        })()}
         {fieldsFor(f.type, provider).map(([k, label, ph]) => (
           <div key={k} className="form-group"><label htmlFor={`c-${k}`}>{label}</label>
             <input id={`c-${k}`} value={f.config[k] ?? ""} placeholder={ph} autoComplete="off" className={["chat_id", "account_sid", "phone_number_id", "recipients"].includes(k) && f.type !== "email" ? "mono" : undefined}
@@ -200,7 +217,9 @@ export function ChannelsTab({ flash }: { flash: Notify }) {
             <div className="ch-name">{c.name} {!c.enabled && <span className="badge badge-warning">off</span>} {c.purpose === "escalation" && <span className="badge badge-admin">escalation</span>}</div>
             <div className="ch-sub">{TYPE_LABEL[c.type]} · {c.min_severity === "critical" ? "critical only" : `${c.min_severity}+`}{c.notify_resolved ? " · resolved notices" : ""}
               {c.config.chat_id ? ` · chat ${c.config.chat_id}` : ""}{Array.isArray(c.config.recipients) ? ` · ${c.config.recipients.join(", ")}` : ""}
-              {c.config.provider ? ` · ${c.config.provider}` : ""}{c.type === "oncall" ? ` · ${c.config.who === "secondary" ? "secondary" : "primary"} on call` : ""}</div>
+              {c.config.provider ? ` · ${c.config.provider}` : ""}{c.type === "oncall" ? ` · ${c.config.who === "secondary" ? "secondary" : "primary"} on call` : ""}
+              {c.type === "push" ? ` · ${c.config.user_ids === "all" ? "everyone" : `${Array.isArray(c.config.user_ids) ? c.config.user_ids.length : 0} people`}` : ""}</div>
+            {c.config.provider === "twilio" && <div className="ch-sub">Replies (ACK / RESOLVE): <code>{window.location.origin}/api/hooks/twilio/{c.id}</code></div>}
             {c.config_error && <div className="ch-sub" style={{ color: "var(--red)" }}>{c.config_error}</div>}
           </div>
           {results[c.id] && <span className="ch-result" style={{ color: results[c.id].startsWith("✓") ? "var(--green)" : results[c.id].startsWith("✕") ? "var(--red)" : undefined }}>{results[c.id]}</span>}
@@ -291,7 +310,7 @@ export function MaintenanceTab({ flash }: { flash: Notify }) {
 }
 
 // ── Delivery ──
-type Delivery = { alerts_master_enabled: boolean; legacy_email_alerts: boolean; renotify_minutes: number; escalate_minutes: number; encryption_configured: boolean; smtp_configured: boolean; channels: number };
+type Delivery = { alerts_master_enabled: boolean; legacy_email_alerts: boolean; platform_runs_checks: boolean; checks_last_run: string | null; renotify_minutes: number; escalate_minutes: number; encryption_configured: boolean; smtp_configured: boolean; channels: number };
 
 function DeliveryTab({ flash }: { flash: Notify }) {
   const [d, setD] = useState<Delivery | null>(null);
@@ -303,7 +322,7 @@ function DeliveryTab({ flash }: { flash: Notify }) {
     catch (ex) { flash({ kind: "danger", msg: ex instanceof Error ? ex.message : "Could not save" }); }
   }
   if (!d) return <div className="text-muted">Loading…</div>;
-  const Toggle = ({ k, label, hint }: { k: "alerts_master_enabled" | "legacy_email_alerts"; label: string; hint: string }) => (
+  const Toggle = ({ k, label, hint }: { k: "alerts_master_enabled" | "legacy_email_alerts" | "platform_runs_checks"; label: string; hint: string }) => (
     <div className="form-group">
       <label className="toggle-wrap" style={{ margin: 0, color: "var(--text)", fontSize: 14, fontWeight: 600 }}>
         <span className="toggle"><input type="checkbox" checked={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.checked })} /><span className="toggle-slider" /></span>{label}</label>
@@ -316,6 +335,7 @@ function DeliveryTab({ flash }: { flash: Notify }) {
         <div className="panel-head"><div className="panel-title">Delivery</div></div>
         <Toggle k="alerts_master_enabled" label="All alerts (master switch)" hint="Off = nothing is sent anywhere, by either app. Incidents are still recorded." />
         <Toggle k="legacy_email_alerts" label="Old built-in email alerts" hint="The current app's own alert emails. Turn this off once your channels here are set up, so people don't get every alert twice." />
+        <Toggle k="platform_runs_checks" label="Run checks in this app" hint="Server online / offline, DVR pings, DB Monitor and data clean-up move here from the old checker, which then stops checking and stops its emails. Set up channels first: notices then come only from incidents." />
         <div className="grid-2">
           <div className="form-group"><label htmlFor="d-re">Reminder every (minutes)</label>
             <input id="d-re" type="number" min={0} max={1440} value={d.renotify_minutes} onChange={(e) => setD({ ...d, renotify_minutes: Number(e.target.value) })} />
@@ -333,6 +353,8 @@ function DeliveryTab({ flash }: { flash: Notify }) {
             <div><b>Encryption key</b><span>{d.encryption_configured ? "Channel secrets can be stored." : "Set SETTINGS_ENCRYPTION_KEY in .env before adding channels."}</span></div></div>
           <div className="info-item"><span className="dotx" style={{ background: d.channels ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.channels}</span>
             <div><b>Active channels</b><span>{d.channels ? "Incident notices will be delivered." : "Add a channel, otherwise incidents are only shown in the app."}</span></div></div>
+          <div className="info-item"><span className="dotx" style={{ background: !d.platform_runs_checks ? "var(--g-ocean)" : d.checks_last_run ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.platform_runs_checks ? (d.checks_last_run ? "✓" : "!") : "–"}</span>
+            <div><b>Checks</b><span>{!d.platform_runs_checks ? "Run by the old checker." : d.checks_last_run ? <>Run here. Last cycle {fmtAgo(d.checks_last_run)}.</> : "Switched on; waiting for the first cycle."}</span></div></div>
           <div className="info-item"><span className="dotx" style={{ background: d.smtp_configured ? "var(--g-mint)" : "var(--g-sunset)" }}>{d.smtp_configured ? "✓" : "!"}</span>
             <div><b>SMTP</b><span>{d.smtp_configured ? "Email channels can send." : <>Needed only for email channels: <Link to="/settings#email">Settings → Email</Link>.</>}</span></div></div>
         </div>

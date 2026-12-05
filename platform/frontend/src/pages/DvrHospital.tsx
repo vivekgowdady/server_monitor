@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
 type Device = { id: number; name: string; ip: string; port: number; status: string; last_seen: string | null; went_offline: string | null; fail_count: number };
@@ -76,7 +77,7 @@ export default function DvrHospital() {
     .catch((e) => (d ? setError(e.message) : setFatal({ status: e instanceof ApiError ? e.status : 0, msg: e.message }))),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [hid]);
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 10000);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

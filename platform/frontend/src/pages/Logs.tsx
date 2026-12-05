@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import Chart, { type Series } from "../components/Chart";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo } from "../lib/format";
 
 export type LogEntry = { id: number; ts: string; server_table: string; server: string; location: string | null;
@@ -78,7 +79,7 @@ export default function Logs() {
       .then(([s, l]) => { setSum(s); setRows(l.entries); setMore(l.has_more); })
       .catch((e) => setErr(e.message));
   }, [qs]);
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 30000);
   useEffect(() => { const t = setTimeout(() => setQuery(q), 400); return () => clearTimeout(t); }, [q]);
 
   async function loadMore() {

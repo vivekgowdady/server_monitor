@@ -49,7 +49,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Infrastructure",
     items: [
-      { label: "Database health", path: "/databases/health", milestone: "live", page: "dbmon", icon: "activity", hint: "PostgreSQL, MySQL, MariaDB, MongoDB, Redis: graphs, slow queries, locks, replication" },
+      { label: "Database health", path: "/databases/health", milestone: "live", page: "dbmon", icon: "activity", hint: "PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server, Oracle: graphs, slow queries, locks, replication" },
       { label: "CCTV / DVR", path: "/dvr", milestone: "live", page: "dvr", icon: "video", hint: "NVR connectivity per hospital" },
       { label: "Virtual machines", path: "/vms", milestone: "live", page: "inventory", icon: "monitor", hint: "VMs found by agents, and EC2" },
       { label: "Cloud resources", path: "/cloud", milestone: "live", page: "cloud", icon: "cloud", hint: "AWS EC2, RDS, S3" },
@@ -73,6 +73,7 @@ export const NAV: NavGroup[] = [
       { label: "Docker", path: "/apps/docker", milestone: "live", page: "apps", icon: "container", hint: "Containers on every server" },
       { label: "Services", path: "/apps/systemd", milestone: "live", page: "apps", icon: "sliders", hint: "systemd units and Windows services" },
       { label: "Processes", path: "/apps/processes", milestone: "live", page: "apps", icon: "list", hint: "Busiest processes everywhere" },
+      { label: "Traces", path: "/apps/traces", milestone: "live", page: "apps", icon: "activity", hint: "Request timings and errors from your applications (OpenTelemetry)" },
     ],
   },
   {
@@ -87,6 +88,7 @@ export const NAV: NavGroup[] = [
       { label: "Backups", path: "/backups", milestone: "live", page: "backups", icon: "archive", hint: "Missed or failed backup jobs" },
       { label: "Scheduled reports", path: "/reports/scheduled", milestone: "live", icon: "calendar", visible: admin, hint: "Daily / weekly / monthly summaries by email" },
       { label: "Analytics", path: "/analytics", milestone: "live", page: "analytics", icon: "chart", hint: "Trends, uptime, incident stats" },
+      { label: "SLOs", path: "/slo", milestone: "live", page: "analytics", icon: "target", hint: "Availability targets and error budgets" },
     ],
   },
   {

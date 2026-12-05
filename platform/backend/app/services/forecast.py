@@ -16,6 +16,7 @@ Results:
   confidence high / medium / low from the fit's R²
 """
 import time
+import zlib
 from datetime import datetime, timezone
 
 from psycopg2 import sql
@@ -122,6 +123,29 @@ def forecast(points: list[tuple], now: float | None = None) -> dict:
         out["days_to_full"] = round(days, 1)
         out["full_at"] = datetime.fromtimestamp(now + days * 86400, timezone.utc).isoformat()
     return out
+
+
+CACHE_SECS = 600     # forecasts use 15-minute buckets over 14 days: 10 minutes old is fine
+_cache: dict[str, tuple[float, list[dict]]] = {}
+
+
+def spread(table_name: str, span: int = 120) -> int:
+    """A fixed 0..span-second offset per table, so per-server refreshes that
+    share an interval don't all expire in the same cycle."""
+    return zlib.crc32(table_name.encode()) % span
+
+
+def cached_server_forecast(cur, table_name: str, max_age: float = CACHE_SECS) -> list[dict]:
+    """server_forecast() reused for about max_age seconds per server, shared by
+    the incident engine and the Capacity page (each forecast reads 14 days of
+    rows). Errors aren't cached: they propagate to the caller."""
+    now = time.time()
+    hit = _cache.get(table_name)
+    if hit is not None and now - hit[0] < max_age + spread(table_name):
+        return hit[1]
+    parts = server_forecast(cur, table_name, now=now)
+    _cache[table_name] = (now, parts)
+    return parts
 
 
 def server_forecast(cur, table_name: str, days: int = FORECAST_DAYS, now: float | None = None,

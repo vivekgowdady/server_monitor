@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 import { type LogEntry, LogRow } from "../pages/Logs";
 
 export function RecentLogsCard({ table }: { table: string }) {
@@ -12,8 +13,8 @@ export function RecentLogsCard({ table }: { table: string }) {
     const load = () => api<{ entries: LogEntry[] }>(`/logs?server=${table}&level=${level}&hours=24&limit=15`)
       .then((r) => live && setRows(r.entries)).catch(() => live && setRows([]));
     load();
-    const t = setInterval(load, 30000);
-    return () => { live = false; clearInterval(t); };
+    const stop = every(load, 30000);
+    return () => { live = false; stop(); };
   }, [table, level]);
   if (rows === null) return null;
   return (

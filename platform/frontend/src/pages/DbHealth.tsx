@@ -1,13 +1,14 @@
-/** DB Monitor → Database health: PostgreSQL, MySQL, MariaDB, MongoDB and Redis internals and graphs, read with a read-only account. */
+/** DB Monitor → Database health: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server and Oracle internals and graphs, read with a read-only account. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { type Series } from "../components/Chart";
 import CloudMetrics, { COLORS, GraphCard, fmtBytes, fmtNum, type Unit } from "../components/CloudMetrics";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { every, usePoll } from "../lib/poll";
 import { nameFromUrl, parseDbUrl } from "../lib/dburl";
 import { fmtAgo, fmtDuration } from "../lib/format";
 
-type Engine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis";
+type Engine = "postgresql" | "mysql" | "mariadb" | "mongodb" | "redis" | "mssql" | "oracle";
 type Target = { id: number; name: string; engine: Engine; group_name: string; status: "ok" | "down" | "unknown" | "paused";
   enabled: boolean; alerts_enabled: boolean; interval_secs: number; last_check_at: string | null; last_ok_at: string | null; last_error: string;
   version: string | null; connections: number | null; max_connections: number | null; conn_pct: number | null; rate: number | null;
@@ -21,7 +22,8 @@ type Proc = { pid: number; user: string | null; db?: string | null; client?: str
 type Stmt = { calls: number; mean_ms: number; total_ms: number; rows: number; query: string | null };
 type Snapshot = { uptime_secs?: number; connections?: { total: number; max: number; active: number | null; idle: number | null; idle_in_tx: number | null };
   long_running?: Proc[]; blocked?: Proc[]; slow_statements?: Stmt[] | null; slow_statements_note?: string;
-  databases?: { name: string; size_bytes: number | null; keys?: number }[];
+  databases?: { name: string; size_bytes: number | null; keys?: number; used_pct?: number | null; log_used_pct?: number | null }[];
+  wait_classes?: { name: string; waits: number; secs: number }[]; tablespaces_note?: string; gauges?: Record<string, number | null>;
   replication?: { role: string; set?: string; lag_secs: number | null; replicas?: { client: string; name: string; state: string; lag_secs: number | null }[];
     io_running?: string; sql_running?: string; error?: string }; xid_age?: number | null; deadlocks_new?: number | null;
   persistence?: { rdb_status?: string; rdb_changes?: number; aof_enabled?: boolean; aof_status?: string | null } };
@@ -34,37 +36,51 @@ type Form = { id?: number; name: string; engine: Engine; host: string; port: num
   server_table: string; auth_source: string; srv: boolean; redis_db: number };
 type Hist = { points: { t: number; avg: number | null }[] };
 
-export const ENGINES: Record<Engine, { label: string; port: number }> = {
+export const ENGINES: Record<Engine, { label: string; port: number; untested?: boolean }> = {
   postgresql: { label: "PostgreSQL", port: 5432 }, mysql: { label: "MySQL", port: 3306 }, mariadb: { label: "MariaDB", port: 3306 },
-  mongodb: { label: "MongoDB", port: 27017 }, redis: { label: "Redis", port: 6379 } };
-const SQL = (e: Engine) => e === "postgresql" || e === "mysql" || e === "mariadb";
+  mongodb: { label: "MongoDB", port: 27017 }, redis: { label: "Redis", port: 6379 },
+  mssql: { label: "SQL Server", port: 1433, untested: true }, oracle: { label: "Oracle", port: 1521, untested: true } };
+const SQL = (e: Engine) => e === "postgresql" || e === "mysql" || e === "mariadb" || e === "mssql" || e === "oracle";
+/** Built from the vendor docs and unit-tested only, until someone checks it against a real server. */
+function Untested({ engine }: { engine: Engine }) {
+  return ENGINES[engine]?.untested ? <span className="badge badge-warning" style={{ fontSize: 11 }}>Untested — not yet verified on a real database</span> : null;
+}
+// Oracle wait classes (v$system_wait_class), graphed as seconds waited per second = average sessions waiting
+const WAITS: [string, string][] = [["w_user_io", "User I/O"], ["w_system_io", "System I/O"], ["w_concurrency", "Concurrency"], ["w_commit", "Commit"],
+  ["w_application", "Application"], ["w_configuration", "Configuration"], ["w_network", "Network"], ["w_cluster", "Cluster"], ["w_scheduler", "Scheduler"],
+  ["w_administrative", "Administrative"], ["w_queueing", "Queueing"], ["w_other", "Other"]];
 
 /** Graphs on a database's detail: each shows only when the engine reports those numbers. */
 type G = { key: string; title: string | ((e: Engine, d: Detail) => string); unit: Unit; sub?: (e: Engine) => string | undefined; max?: number;
   series: [string, string | ((e: Engine) => string), boolean?][] };
 const GRAPHS: G[] = [
   { key: "conn", title: "Connections", unit: "count", series: [["connections", "Connected"], ["active", "Active"], ["max_connections", "Limit", true]] },
-  { key: "ops", title: (_e, d) => `Throughput (${d.rate_label ?? "operations/s"})`, unit: "ops/s", series: [["ops", (e) => (e === "redis" ? "Commands" : SQL(e) ? "Queries" : "Operations")]] },
-  { key: "rw", title: (e) => (e === "redis" ? "Key reads / writes" : e === "mongodb" ? "Read / write operations" : "Rows read / written"), unit: "ops/s",
+  { key: "ops", title: (_e, d) => `Throughput (${d.rate_label ?? "operations/s"})`, unit: "ops/s", series: [["ops", (e) => (e === "redis" ? "Commands" : e === "mssql" ? "Batches" : e === "oracle" ? "Executions" : SQL(e) ? "Queries" : "Operations")],
+    ["tx", "Transactions"]] },
+  { key: "rw", title: (e) => (e === "redis" ? "Key reads / writes" : e === "mongodb" ? "Read / write operations" : e === "oracle" ? "Logical reads / block changes" : "Rows read / written"), unit: "ops/s",
     series: [["reads", "Reads"], ["writes", "Writes"]] },
   { key: "cpu", title: "CPU (database process)", unit: "%", sub: () => "% of one core", series: [["cpu", "CPU"]] },
   { key: "lat", title: "Query latency", unit: "ms", sub: (e) => (e === "redis" ? "average per command" : e === "mongodb" ? undefined : "average per statement"),
     series: [["avg_ms", "Average"], ["read_ms", "Reads"], ["write_ms", "Writes"]] },
-  { key: "cache", title: "Cache hit ratio", unit: "%", max: 100, sub: (e) => (e === "postgresql" ? "shared buffers" : e === "redis" ? "key lookups found" : e === "mongodb" ? "WiredTiger cache" : "InnoDB buffer pool"),
+  { key: "cache", title: "Cache hit ratio", unit: "%", max: 100, sub: (e) => (e === "postgresql" ? "shared buffers" : e === "redis" ? "key lookups found" : e === "mongodb" ? "WiredTiger cache" : e === "mssql" ? "buffer pool" : e === "oracle" ? "buffer cache" : "InnoDB buffer pool"),
     series: [["cache_hit", "Hit ratio"]] },
-  { key: "mem", title: "Memory", unit: "bytes", series: [["mem_bytes", (e) => (e === "mongodb" ? "Resident" : e === "redis" ? "Used" : "Buffer pool data")], ["mem_max", "Limit", true],
+  { key: "mem", title: "Memory", unit: "bytes", series: [["mem_bytes", (e) => (e === "mongodb" ? "Resident" : e === "redis" ? "Used" : e === "mssql" ? "Server memory" : e === "oracle" ? "SGA + PGA" : "Buffer pool data")],
+    ["mem_max", (e) => (e === "mssql" ? "Target" : "Limit"), true],
     ["cache_bytes", "WiredTiger cache"], ["cache_max", "Cache size", true]] },
-  { key: "disk", title: "Disk reads / writes", unit: "ops/s", sub: (e) => (e === "postgresql" ? "blocks read from disk" : undefined), series: [["disk_reads", "Reads"], ["disk_writes", "Writes"]] },
+  { key: "disk", title: "Disk reads / writes", unit: "ops/s", sub: (e) => (e === "postgresql" ? "blocks read from disk" : e === "mssql" ? "8 KB pages" : e === "oracle" ? "blocks" : undefined), series: [["disk_reads", "Reads"], ["disk_writes", "Writes"]] },
   { key: "net", title: "Network", unit: "bytes/s", series: [["net_in", "In"], ["net_out", "Out"]] },
   { key: "locks", title: "Locks and waits", unit: "count", series: [["blocked", "Blocked sessions"], ["long_running", "Long-running"], ["lock_waits", "Row lock waits /s"],
     ["deadlocks", "Deadlocks /s"], ["queue", "Queued operations"], ["blocked_clients", "Blocked clients"]] },
+  { key: "ple", title: "Page life expectancy", unit: "s", sub: () => "how long a page stays in the buffer pool", series: [["ple", "PLE"]] },
+  { key: "waits", title: "Wait time by class", unit: "count", sub: () => "average sessions waiting", series: WAITS },
   { key: "lag", title: "Replication lag", unit: "s", series: [["replication_lag", "Lag"]] },
   { key: "size", title: (e) => (e === "redis" ? "Memory used by data" : "Data size"), unit: "bytes", series: [["size_bytes", "Size"]] },
   { key: "keys", title: "Keys", unit: "count", series: [["keys", "Keys"]] },
   { key: "churn", title: "Evicted / expired keys", unit: "ops/s", series: [["evicted", "Evicted"], ["expired", "Expired"]] },
-  { key: "wal", title: "WAL and temp files", unit: "bytes/s", series: [["wal", "WAL written"], ["temp", "Temp files"]] },
+  { key: "wal", title: (e) => (e === "mssql" ? "Transaction log" : e === "oracle" ? "Redo" : "WAL and temp files"), unit: "bytes/s",
+    series: [["wal", (e) => (e === "mssql" ? "Log flushed" : e === "oracle" ? "Redo written" : "WAL written")], ["temp", "Temp files"]] },
   { key: "err", title: "Rollbacks and errors", unit: "ops/s", series: [["rollbacks", "Rollbacks"], ["failed_conns", "Failed connections"], ["slow", "Slow queries"],
-    ["tmp_disk", "On-disk temp tables"]] },
+    ["tmp_disk", "On-disk temp tables"], ["errors", "Errors"]] },
 ];
 const LEGACY: Record<string, keyof Sample> = { connections: "connections", max_connections: "max_connections", active: "active", blocked: "blocked",
   long_running: "long_running", cache_hit: "cache_hit", replication_lag: "replication_lag", size_bytes: "size_bytes", ops: "tps" };
@@ -88,6 +104,8 @@ const HINT: Record<Engine, ReactNode> = {
   mariadb: <>Create the account with <code>CREATE USER monitor IDENTIFIED BY '…'; GRANT PROCESS, REPLICATION CLIENT, SLAVE MONITOR ON *.* TO monitor; GRANT SELECT ON performance_schema.* TO monitor;</code></>,
   mongodb: <>Create the account with <code>{'db.getSiblingDB("admin").createUser({ user: "monitor", pwd: "…", roles: [{ role: "clusterMonitor", db: "admin" }] })'}</code> For Atlas, use the cluster host name and tick “DNS seed list”.</>,
   redis: <>Use an ACL user that can only read stats: <code>ACL SETUSER monitor on {">…"} -@all +ping +info +slowlog|get +config|get +client|setname</code> (or leave the user blank and give the password of a server without ACLs).</>,
+  mssql: <>Create a login with only <code>VIEW SERVER STATE</code>: <code>CREATE LOGIN monitor WITH PASSWORD = '…'; GRANT VIEW SERVER STATE TO monitor;</code> Optional: <code>GRANT VIEW ANY DEFINITION TO monitor;</code> for file sizes. Use the instance's TCP port (named instances too). TLS needs pyOpenSSL on the InfraPulse server.</>,
+  oracle: <>Create a user with read access to the dictionary views: <code>CREATE USER monitor IDENTIFIED BY "…"; GRANT CREATE SESSION, SELECT_CATALOG_ROLE TO monitor;</code> (or <code>SELECT ANY DICTIONARY</code>). Use the service name (e.g. the PDB's). For TLS, pick “Require TLS” and the TCPS port.</>,
 };
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -161,23 +179,25 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
             {urlErr ? <div className="field-hint" style={{ color: "var(--red)" }}>{urlErr}</div>
               : url.trim() ? (
                 <div className="db-url-parsed">
-                  <span><b>{ENGINES[f.engine].label}</b></span>
+                  <span><b>{ENGINES[f.engine].label}</b> <Untested engine={f.engine} /></span>
                   <span>{f.srv ? `${f.host} (DNS seed list)` : `${f.host}:${f.port}`}</span>
-                  {f.engine === "redis" ? <span>database {f.redis_db}</span> : f.engine === "mongodb" ? <span>auth database {f.auth_source}</span> : f.dbname && <span>database {f.dbname}</span>}
+                  {f.engine === "redis" ? <span>database {f.redis_db}</span> : f.engine === "mongodb" ? <span>auth database {f.auth_source}</span> : f.engine === "oracle" ? <span>service {f.dbname}</span> : f.dbname && <span>database {f.dbname}</span>}
                   <span>{f.username ? `user ${f.username}` : "no user"}</span>
                   <span>{f.password ? "password set" : f.id ? "password: saved one kept" : "no password"}</span>
                   <span>{({ disable: "no TLS", prefer: "TLS if available", require: "TLS required", "verify-full": "TLS + certificate check" } as Record<string, string>)[f.ssl]}</span>
                   <button type="button" className="link-btn" onClick={() => setMode("fields")}>Review fields</button>
                 </div>)
               : <div className="field-hint">Paste the URL your app uses, ideally with a read-only monitoring user: <code>postgresql://</code>, <code>mysql://</code>, <code>mariadb://</code>,
-                  {" "}<code>mongodb://</code>, <code>mongodb+srv://</code>, <code>redis://</code> or <code>rediss://</code>. It's split into the fields below; the password is stored encrypted, never as the URL.</div>}
+                  {" "}<code>mongodb://</code>, <code>mongodb+srv://</code>, <code>redis://</code>, <code>rediss://</code>, <code>mssql://</code> or <code>oracle://</code> (path = service name). It's split into the fields below; the password is stored encrypted, never as the URL.</div>}
             {urlNotes.map((n) => <div key={n} className="field-hint" style={{ color: "var(--yellow)" }}>{n}</div>)}
           </div>)}
         <div className="grid-2">
           <div className="form-group"><label htmlFor="d-name">Name</label><input id="d-name" required value={f.name} onChange={(e) => { setAutoName(false); set("name", e.target.value); }} placeholder="orders-primary" /></div>
           {mode === "fields" ? <div className="form-group"><label htmlFor="d-eng">Type</label>
-            <select id="d-eng" value={f.engine} onChange={(e) => { const en = e.target.value as Engine; setF((x) => ({ ...x, engine: en, port: ENGINES[en].port })); }}>
-              {(Object.keys(ENGINES) as Engine[]).map((k) => <option key={k} value={k}>{ENGINES[k].label}</option>)}</select></div>
+            <select id="d-eng" value={f.engine} onChange={(e) => { const en = e.target.value as Engine;
+              setF((x) => ({ ...x, engine: en, port: ENGINES[en].port, ssl: en === "oracle" && x.ssl === "prefer" ? "disable" : x.ssl })); }}>
+              {(Object.keys(ENGINES) as Engine[]).map((k) => <option key={k} value={k}>{ENGINES[k].label}{ENGINES[k].untested ? " (untested)" : ""}</option>)}</select>
+            {ENGINES[f.engine].untested && <div style={{ marginTop: 6 }}><Untested engine={f.engine} /></div>}</div>
             : <div className="form-group"><label htmlFor="d-grp0">Group (optional)</label><input id="d-grp0" value={f.group_name} onChange={(e) => set("group_name", e.target.value)} placeholder="City Hospital" /></div>}
         </div>
         {mode === "fields" && <>
@@ -191,7 +211,8 @@ function TargetForm({ initial, onClose, onSaved }: { initial: Form; onClose: () 
             onChange={(e) => set("password", e.target.value)} placeholder={f.id ? "•••••••• (saved, leave blank to keep)" : ""} required={!f.id && SQL(f.engine)} /></div>
         </div>
         <div className="grid-2">
-          {SQL(f.engine) && <div className="form-group"><label htmlFor="d-db">Database {f.engine !== "postgresql" && "(optional)"}</label><input id="d-db" value={f.dbname} onChange={(e) => set("dbname", e.target.value)} placeholder={f.engine === "postgresql" ? "postgres" : ""} /></div>}
+          {SQL(f.engine) && <div className="form-group"><label htmlFor="d-db">{f.engine === "oracle" ? "Service name" : <>Database {f.engine !== "postgresql" && "(optional)"}</>}</label><input id="d-db" value={f.dbname}
+            onChange={(e) => set("dbname", e.target.value)} required={f.engine === "oracle"} placeholder={f.engine === "postgresql" ? "postgres" : f.engine === "mssql" ? "master" : f.engine === "oracle" ? "ORCLPDB1" : ""} /></div>}
           {f.engine === "mongodb" && <div className="form-group"><label htmlFor="d-auth">Authentication database</label><input id="d-auth" value={f.auth_source} onChange={(e) => set("auth_source", e.target.value)} placeholder="admin" /></div>}
           {f.engine === "redis" && <div className="form-group"><label htmlFor="d-rdb">Database number</label><input id="d-rdb" type="number" min={0} max={255} value={f.redis_db} onChange={(e) => set("redis_db", Number(e.target.value))} /></div>}
           <div className="form-group"><label htmlFor="d-ssl">Encryption</label>
@@ -247,8 +268,8 @@ function HostGraphs({ table, hours }: { table: string; hours: number }) {
     const load = () => Promise.all([api<Hist>(`/servers/${table}/metric-history?metric=cpu&hours=${hours}`), api<Hist>(`/servers/${table}/metric-history?metric=ram&hours=${hours}`)])
       .then(([cpu, ram]) => { if (alive) setH({ cpu, ram }); }).catch(() => undefined);
     load();
-    const t = setInterval(load, 60000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = every(load, 60000);
+    return () => { alive = false; stop(); };
   }, [table, hours]);
   if (!h) return null;
   const pts = (x: Hist) => x.points.map((p) => [p.t * 1000, p.avg] as [number, number | null]);
@@ -273,8 +294,7 @@ function DetailPanel({ id, hours }: { id: number; hours: number }) {
   useEffect(() => {
     const load = () => api<Detail>(`/db-health/${id}?hours=${hours}`).then(setD).catch(() => undefined);
     load();
-    const t = setInterval(load, 30000);
-    return () => clearInterval(t);
+    return every(load, 30000);
   }, [id, hours]);
   const graphs = useMemo(() => {
     if (!d || d.samples.length < 2) return [];
@@ -304,7 +324,9 @@ function DetailPanel({ id, hours }: { id: number; hours: number }) {
         <div className="info-item"><div><b>{rep?.role ?? "—"}{rep?.set ? ` · ${rep.set}` : ""}</b><span>{rep?.role === "replica" ? `lag ${secs(rep.lag_secs)}${rep.io_running ? ` · IO ${rep.io_running}${rep.sql_running ? ` · SQL ${rep.sql_running}` : ""}` : ""}`
           : rep?.role === "standalone" ? "no replica set" : `${rep?.replicas?.length ?? 0} replica(s) attached`}</span></div></div>
         {d.cpu != null && <div className="info-item"><div><b>{d.cpu.toFixed(1)}%</b><span>database CPU (of one core)</span></div></div>}
-        {d.mem_bytes != null && <div className="info-item"><div><b>{bytes(d.mem_bytes)}</b><span>{d.engine === "redis" ? "memory used" : d.engine === "mongodb" ? "resident memory" : "buffer pool data"}</span></div></div>}
+        {d.mem_bytes != null && <div className="info-item"><div><b>{bytes(d.mem_bytes)}</b><span>{d.engine === "redis" ? "memory used" : d.engine === "mongodb" ? "resident memory"
+          : d.engine === "mssql" ? "SQL Server memory" : d.engine === "oracle" ? "SGA + PGA" : "buffer pool data"}</span></div></div>}
+        {sn.gauges?.ple != null && <div className="info-item"><div><b style={{ color: sn.gauges.ple < 300 ? "var(--yellow)" : undefined }}>{secs(sn.gauges.ple)}</b><span>page life expectancy</span></div></div>}
         {d.avg_ms != null && <div className="info-item"><div><b>{d.avg_ms.toFixed(2)} ms</b><span>average {d.engine === "redis" ? "command" : "statement"} time</span></div></div>}
         {sn.xid_age != null && <div className="info-item"><div><b style={{ color: sn.xid_age > 1.5e9 ? "var(--red)" : undefined }}>{(sn.xid_age / 1e6).toFixed(0)} M</b>
           <span>transaction-ID age (wraparound at 2,000 M)</span></div></div>}
@@ -339,8 +361,12 @@ function DetailPanel({ id, hours }: { id: number; hours: number }) {
               {d.engine !== "redis" && <><td style={{ whiteSpace: "nowrap" }}>{secs(s.total_ms / 1000)}</td><td className="hide-mobile">{s.rows.toLocaleString()}</td></>}
               <td className="mono" style={{ fontSize: 11, wordBreak: "break-word" }}>{s.query ?? <span className="text-muted">hidden (turn on query text)</span>}</td></tr>))}</tbody></table></div>
           : <div className="text-muted" style={{ fontSize: 12 }}>{sn.slow_statements_note ?? "—"}</div>}</div>
-      {(sn.databases?.length ?? 0) > 0 && <div style={{ fontSize: 12 }}><b>{d.engine === "redis" ? "Keyspace:" : "Sizes:"}</b> {sn.databases!.map((x) => (
-        <span key={x.name} className="meta-chip" style={{ margin: 2 }}>{x.name} {x.keys != null ? `${fmtNum(x.keys)} keys` : bytes(x.size_bytes)}</span>))}</div>}
+      {(sn.databases?.length ?? 0) > 0 && <div style={{ fontSize: 12 }}><b>{d.engine === "redis" ? "Keyspace:" : d.engine === "oracle" ? "Tablespaces:" : "Sizes:"}</b> {sn.databases!.map((x) => (
+        <span key={x.name} className="meta-chip" style={{ margin: 2, color: (x.used_pct ?? 0) >= 90 || (x.log_used_pct ?? 0) >= 90 ? "var(--red)" : undefined }}>{x.name} {x.keys != null ? `${fmtNum(x.keys)} keys` : bytes(x.size_bytes)}
+          {x.used_pct != null && ` · ${x.used_pct}% used`}{x.log_used_pct != null && ` · log ${x.log_used_pct}% used`}</span>))}</div>}
+      {sn.tablespaces_note && <div className="text-muted" style={{ fontSize: 12 }}>{sn.tablespaces_note}</div>}
+      {(sn.wait_classes?.length ?? 0) > 0 && <div style={{ fontSize: 12 }}><b>Waits since startup:</b> {sn.wait_classes!.map((w) => (
+        <span key={w.name} className="meta-chip" style={{ margin: 2 }}>{w.name} {secs(w.secs)}</span>))}</div>}
     </div>
   );
 }
@@ -354,7 +380,7 @@ export default function DbHealth() {
   const [form, setForm] = useState<Form | null>(null);
   const [hours, setHours] = useState(6);
   const load = useCallback(() => api<{ targets: Target[]; can_manage: boolean }>("/db-health").then(setD).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 15000);
 
   const ts = d?.targets ?? [];
   // The monitored database: the one picked, else the first reachable one (so there are graphs to see), else the first.
@@ -374,7 +400,7 @@ export default function DbHealth() {
   return (
     <>
       <div className="page-header">
-        <div><h1>Database health</h1><p>PostgreSQL, MySQL, MariaDB, MongoDB and Redis: connections, CPU, reads and writes, latency, cache, locks, replication and sizes, with graphs. Read-only account.</p></div>
+        <div><h1>Database health</h1><p>PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server and Oracle: connections, CPU, reads and writes, latency, cache, locks, replication and sizes, with graphs. Read-only account.</p></div>
         {d?.can_manage && <button className="btn btn-primary" onClick={() => setForm(EMPTY)}>+ Database</button>}
       </div>
       {notice && <div className="flash-messages"><div className="flash success">{notice}</div></div>}
@@ -396,7 +422,7 @@ export default function DbHealth() {
         <div className="panel db-monitor" ref={monitorRef}>
           <div className="panel-head">
             <div><div className="panel-title">Monitoring · {cur.name}</div>
-              <div className="panel-sub">{ENGINES[cur.engine]?.label ?? cur.engine} {cur.version ?? ""}{cur.host ? ` · ${cur.host}${cur.port ? `:${cur.port}` : ""}` : ""} · checked {fmtAgo(cur.last_check_at)}</div></div>
+              <div className="panel-sub">{ENGINES[cur.engine]?.label ?? cur.engine} {cur.version ?? ""}{cur.host ? ` · ${cur.host}${cur.port ? `:${cur.port}` : ""}` : ""} · checked {fmtAgo(cur.last_check_at)} <Untested engine={cur.engine} /></div></div>
             {ranges}
           </div>
           {ts.length > 1 && (
@@ -422,7 +448,8 @@ export default function DbHealth() {
               <th className="hide-mobile">Replication</th><th>Blocked / long</th><th className="hide-mobile">Size</th><th className="hide-mobile">Checked</th>{d.can_manage && <th />}</tr></thead>
             <tbody>{ts.map((t) => (
               <tr key={t.id} className={cur?.id === t.id ? "db-row-on" : undefined} style={{ cursor: "pointer" }} onClick={() => pick(t.id, true)}>
-                <td><b>{t.name}</b><div className="text-muted" style={{ fontSize: 11 }}>{ENGINES[t.engine]?.label ?? t.engine} {t.version ?? ""}{t.group_name && ` · ${t.group_name}`}</div></td>
+                <td><b>{t.name}</b><div className="text-muted" style={{ fontSize: 11 }}>{ENGINES[t.engine]?.label ?? t.engine} {t.version ?? ""}{t.group_name && ` · ${t.group_name}`}</div>
+                  {ENGINES[t.engine]?.untested && <div style={{ marginTop: 2 }}><Untested engine={t.engine} /></div>}</td>
                 <td><span className={`badge ${BADGE[t.status]}`}>{t.status === "ok" ? "up" : t.status}</span></td>
                 <td>{t.connections != null ? <>{t.connections} / {t.max_connections}<div style={{ fontSize: 11, color: (t.conn_pct ?? 0) >= 85 ? "var(--red)" : "var(--text-muted)" }}>{t.conn_pct}%</div></> : "—"}</td>
                 <td className="hide-mobile">{t.rate != null ? fmtNum(t.rate) : "—"} <span className="text-muted" style={{ fontSize: 11 }}>{t.rate_label ?? ""}</span>

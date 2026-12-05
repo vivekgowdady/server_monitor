@@ -1,0 +1,10 @@
+# Used instead of the root .dockerignore when building platform/backend/Dockerfile.
+# The root one drops agent/, which this image needs (it serves the agent files).
+**
+!agent/**
+!platform/backend/**
+platform/backend/downloads/**
+**/__pycache__
+**/*.pyc
+agent/build/**
+agent/dist/**

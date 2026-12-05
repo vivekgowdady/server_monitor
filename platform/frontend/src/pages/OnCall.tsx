@@ -1,8 +1,9 @@
 /** Operations → On-call: who is on call now, the rotation, cover (overrides) and phone numbers. Admins edit; incident users see. */
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtDateTime } from "../lib/format";
 
 type Shift = { user_id: number; starts_at: string; ends_at: string };
@@ -160,7 +161,7 @@ export default function OnCall() {
   const [cover, setCover] = useState<Schedule | null>(null);
   const [phone, setPhone] = useState<Person | null>(null);
   const load = useCallback(() => api<Out>("/oncall").then(setD).catch((e) => setFlash({ kind: "danger", msg: e.message })), []);
-  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 60000);
   const saved = (msg: string) => { setEdit(null); setCover(null); setPhone(null); setFlash({ kind: "success", msg }); load(); };
   const who = (id: number | null) => (id == null ? "—" : d?.people.find((p) => p.id === id)?.username ?? `#${id}`);
 

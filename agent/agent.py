@@ -509,9 +509,14 @@ def _log_pm2_issues(home, issues):
     _pm2_logged_issues[home] = texts
 
 
+# One HTTP session for every call to the server: keep-alive reuses the TCP (and
+# TLS) connection instead of a new handshake on each report. Main thread only.
+_http = requests.Session()
+
 # Public IP is cached — refreshed every N seconds instead of on every single send
 _public_ip_cache = {"ip": "unknown", "ts": 0}
 PUBLIC_IP_REFRESH_SECS = 600
+PUBLIC_IP_RETRY_SECS = 60     # after a failed lookup (no internet / DNS): don't retry every report
 
 # Process objects persist across loop iterations so psutil.cpu_percent() has a
 # real baseline to diff against (a fresh Process object always reports 0.0 on
@@ -521,12 +526,14 @@ _proc_cache = {}
 def get_public_ip():
     """Cached — refreshed at most once every PUBLIC_IP_REFRESH_SECS, not on every send."""
     now = time.time()
-    if now - _public_ip_cache["ts"] > PUBLIC_IP_REFRESH_SECS or _public_ip_cache["ip"] == "unknown":
+    if now - _public_ip_cache["ts"] > PUBLIC_IP_REFRESH_SECS:
         try:
             _public_ip_cache["ip"] = requests.get("https://api.ipify.org", timeout=3).text
             _public_ip_cache["ts"] = now
         except Exception:
-            pass  # keep last known value on failure
+            # Keep the last known value; on hosts without internet the lookup can
+            # block for seconds (DNS isn't covered by timeout), so wait before retrying.
+            _public_ip_cache["ts"] = now - PUBLIC_IP_REFRESH_SECS + PUBLIC_IP_RETRY_SECS
     return _public_ip_cache["ip"]
 
 def get_pm2_processes():
@@ -656,16 +663,25 @@ def _os_name():
     return f"{platform.system()} {platform.release()}"
 
 
+_failed_units_cache = {"at": float("-inf"), "value": None}
+FAILED_UNITS_EVERY = 60       # seconds; a systemctl fork+exec on every report is wasted work
+
+
 def _failed_units():
     """Failed systemd units (Linux with systemd); None where that doesn't apply."""
     if IS_WINDOWS or not os.path.isdir("/run/systemd/system"):
         return None
+    now = time.monotonic()
+    if now - _failed_units_cache["at"] < FAILED_UNITS_EVERY:
+        return _failed_units_cache["value"]
     try:
         out = subprocess.run(["systemctl", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager"],
                              capture_output=True, text=True, timeout=5).stdout
+        value = [line.split()[0] for line in out.splitlines() if line.strip()][:50]
     except (OSError, subprocess.SubprocessError):
-        return None
-    return [line.split()[0] for line in out.splitlines() if line.strip()][:50]
+        value = None
+    _failed_units_cache.update(at=now, value=value)
+    return value
 
 
 def _cidrs(addrs):
@@ -776,18 +792,19 @@ def collect_metrics():
 
     dio = psutil.disk_io_counters()
     nio = psutil.net_io_counters()
+    vm, sm, freq = psutil.virtual_memory(), psutil.swap_memory(), psutil.cpu_freq()   # one reading each
 
     return {
         "cpu_percent": psutil.cpu_percent(interval=0.1),
         "cpu_per_core": psutil.cpu_percent(interval=0.1, percpu=True),
-        "cpu_freq_mhz": psutil.cpu_freq().current if psutil.cpu_freq() else 0,
+        "cpu_freq_mhz": freq.current if freq else 0,
         "cpu_temp": cpu_temp,
-        "ram_total_gb": round(psutil.virtual_memory().total / 1024**3, 2),
-        "ram_used_gb": round(psutil.virtual_memory().used / 1024**3, 2),
-        "ram_percent": psutil.virtual_memory().percent,
-        "swap_total_gb": round(psutil.swap_memory().total / 1024**3, 2),
-        "swap_used_gb": round(psutil.swap_memory().used / 1024**3, 2),
-        "swap_percent": psutil.swap_memory().percent,
+        "ram_total_gb": round(vm.total / 1024**3, 2),
+        "ram_used_gb": round(vm.used / 1024**3, 2),
+        "ram_percent": vm.percent,
+        "swap_total_gb": round(sm.total / 1024**3, 2),
+        "swap_used_gb": round(sm.used / 1024**3, 2),
+        "swap_percent": sm.percent,
         "gpu_info": get_gpu_info(),
         "system_info": get_system_info(),
         **(appmon.collect(APPS_INTERVAL) if appmon else {}),
@@ -826,7 +843,7 @@ def send_logs(table_name, headers=None, api_url=None):
     if not batch:
         return 0
     try:
-        r = requests.post(f"{api_url or API_URL}/logs", json={"table_name": table_name, "entries": batch},
+        r = _http.post(f"{api_url or API_URL}/logs", json={"table_name": table_name, "entries": batch},
                           headers=headers or auth_headers(), timeout=10)
     except requests.RequestException as e:
         log.warning(f"Log send error: {e}")             # kept and retried next time
@@ -847,7 +864,7 @@ def send_logs(table_name, headers=None, api_url=None):
 def register():
     for attempt in range(1, 61):
         try:
-            resp = requests.post(
+            resp = _http.post(
                 f"{API_URL}/register",
                 json={
                     "system_name": SYSTEM_NAME,
@@ -895,16 +912,19 @@ def main():
     count = 0
 
     while True:
+        data = None
         try:
             data = collect_metrics()
             data["table_name"] = table_name
 
-            resp = requests.post(
+            resp = _http.post(
                 f"{API_URL}/metrics",
                 json=data,
                 headers=auth_headers(),
                 timeout=5
             )
+            if resp.status_code != 200 and inventory:
+                inventory.requeue(data)                 # resend the snapshot with the next report
 
             if resp.status_code == 404:
                 # The server no longer knows this machine (deleted in InfraPulse): register again.
@@ -925,6 +945,8 @@ def main():
                 log.error(f"Send failed: {resp.status_code}")
         except Exception as e:
             log.error(f"Send error: {e}")
+            if data is not None and inventory:
+                inventory.requeue(data)
         try:
             if actions:
                 actions.poll(API_URL, table_name, auth_headers())

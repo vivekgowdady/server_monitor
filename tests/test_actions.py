@@ -121,7 +121,7 @@ def test_poll_reports_results(monkeypatch):
         if url.endswith("/actions/poll"):
             return Resp(200, {"actions": [item("docker_restart", {"container": "x;y"}, id_=7)]})
         return Resp(200, {})
-    monkeypatch.setattr(actions.requests, "post", fake_post)
+    monkeypatch.setattr(actions._http, "post", fake_post)   # keep-alive session
     actions._last.update(t=0.0, unsupported=False)
     assert actions.poll("http://s", "machine_a", {}) == 1
     assert posts[0][1]["allowed"] == ["docker_restart", "pm2_restart", "service_restart"]

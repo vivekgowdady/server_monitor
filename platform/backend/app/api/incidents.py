@@ -64,9 +64,12 @@ def visible(db: Session, user: User):
     if user.can_view_servers:
         tables = [r[0] for r in db.execute(text("SELECT table_name FROM user_server_access WHERE user_id = :u"), {"u": user.id})]
         if tables:
-            parts.append(and_(Incident.source.in_(("server", "security")), Incident.server_table.in_(tables)))
+            parts.append(and_(Incident.source.in_(("server", "security", "asset")), Incident.server_table.in_(tables)))
+        # SLOs: a server's only with access to that server; endpoint / backup SLOs like their pages.
+        parts.append(and_(Incident.source == "slo",
+                          or_(Incident.server_table.is_(None), Incident.server_table.in_(tables or [""]))))
         # Endpoint checks and cloud resources: their pages are open to everyone with server access.
-        parts.append(Incident.source.in_(("check", "cloud", "backup", "network")))
+        parts.append(Incident.source.in_(("check", "cloud", "backup", "network", "virtualization")))
     if user.can_view_dvr:
         hids = [r[0] for r in db.execute(text("SELECT hospital_id FROM user_hospital_access WHERE user_id = :u"), {"u": user.id})]
         if hids:
@@ -99,7 +102,7 @@ def _out(i: Incident, names: dict[int, str]) -> dict:
         "resolved_at": _iso(i.resolved_at), "resolved_by": names.get(i.resolved_by),
         "auto_resolved": i.status == "resolved" and i.resolved_by is None,
         "resolution": i.resolution, "suppressed": i.suppressed, "notified_at": _iso(i.notified_at),
-        "escalated_at": _iso(i.escalated_at), "peak_value": i.peak_value,
+        "escalated_at": _iso(i.escalated_at), "peak_value": i.peak_value, "group_id": i.group_id,
     }
 
 
@@ -123,7 +126,7 @@ def list_incidents(
         query = query.where(Incident.status == status)
     if severity in SEVERITIES:
         query = query.where(Incident.severity == severity)
-    if source in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database", "network"):
+    if source in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database", "network", "virtualization", "slo", "asset"):
         query = query.where(Incident.source == source)
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
@@ -139,9 +142,13 @@ def list_incidents(
 
 @router.get("/summary")
 def summary(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    active = db.scalars(_scoped(db, user, select(Incident).where(Incident.status != "resolved"))).all()
+    # Polled by every open tab: read only the columns counted below, not whole rows
+    # (detail text) or ORM objects.
+    active = db.execute(_scoped(db, user, select(Incident.status, Incident.severity, Incident.source, Incident.assigned_to)
+                                .where(Incident.status != "resolved"))).all()
     since = _now() - timedelta(days=30)
-    recent = db.scalars(_scoped(db, user, select(Incident).where(Incident.opened_at >= since))).all()
+    recent = db.execute(_scoped(db, user, select(Incident.opened_at, Incident.acknowledged_at, Incident.resolved_at)
+                                .where(Incident.opened_at >= since))).all()
 
     def minutes(pairs):
         vals = [(b if b.tzinfo else b.replace(tzinfo=timezone.utc)) - (a if a.tzinfo else a.replace(tzinfo=timezone.utc))
@@ -153,7 +160,7 @@ def summary(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "open": sum(1 for i in active if i.status == "open"),
         "acknowledged": sum(1 for i in active if i.status == "acknowledged"),
         "by_severity": {s: sum(1 for i in active if i.severity == s) for s in SEVERITIES},
-        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database", "network")},
+        "by_source": {s: sum(1 for i in active if i.source == s) for s in ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database", "network", "virtualization", "slo", "asset")},
         "unassigned": sum(1 for i in active if i.assigned_to is None),
         "resolved_24h": sum(1 for i in recent if i.resolved_at and
                             (i.resolved_at if i.resolved_at.tzinfo else i.resolved_at.replace(tzinfo=timezone.utc)) >= day_ago),
@@ -175,8 +182,14 @@ def get_incident(incident_id: int, db: Session = Depends(get_db), user: User = D
     events = db.scalars(select(IncidentEvent).where(IncidentEvent.incident_id == inc.id).order_by(IncidentEvent.at, IncidentEvent.id)).all()
     deliveries = db.scalars(select(NotificationLog).where(NotificationLog.incident_id == inc.id).order_by(NotificationLog.at)).all()
     names = _names(db, [inc.acknowledged_by, inc.assigned_to, inc.resolved_by, *[e.user_id for e in events]])
+    related = []
+    if inc.group_id is not None:        # only the ones this user may see
+        related = db.scalars(_scoped(db, user, select(Incident).where(
+            Incident.group_id == inc.group_id, Incident.id != inc.id).order_by(Incident.opened_at).limit(50))).all()
     return {
         "incident": _out(inc, names),
+        "related": [{"id": r.id, "title": r.title, "severity": r.severity, "status": r.status, "source": r.source,
+                     "opened_at": _iso(r.opened_at)} for r in related],
         "events": [{"at": _iso(e.at), "kind": e.kind, "message": e.message, "user": names.get(e.user_id)} for e in events],
         "deliveries": [{"at": _iso(d.at), "channel": d.channel_name, "kind": d.kind, "success": d.success,
                         "error": d.error if user.is_admin else (None if d.success else "Delivery failed")} for d in deliveries],

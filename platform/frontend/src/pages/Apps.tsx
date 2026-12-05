@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDuration } from "../lib/format";
 
 type Pm2 = { name: string; id: number | string | null; user: string | null; status: string; cpu: number | null; memory_mb: number | null;
@@ -81,7 +82,7 @@ export default function Apps({ kind }: { kind: AppKind }) {
   const [server, setServer] = useState("");
   const [q, setQ] = useState("");
   const load = useCallback(() => api<{ servers: Srv[] }>("/servers/apps").then((r) => { setD(r.servers); setErr(""); }).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 30000);
   useEffect(() => { setFilter("all"); setQ(""); }, [kind]);
 
   const servers = d ?? [];

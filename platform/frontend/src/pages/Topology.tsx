@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import TopologyMap, { TYPE_NAME, type TEdge, type TNode } from "../components/TopologyMap";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 
 type Status = "up" | "down" | "warning" | "unknown";
 type Node = { type: string; name: string; status: Status; detail: string; link: string };
@@ -160,7 +161,7 @@ export default function Topology() {
   const [sel, setSel] = useState<string | null>(null);
   useEffect(() => {
     const load = () => api<Topo>("/topology").then((r) => { setTopo(r); setErr(""); }).catch((e) => setErr(e.message));
-    load(); const t = setInterval(load, 30000); return () => clearInterval(t);
+    load(); return every(load, 30000);
   }, []);
   const all = topo?.sites ?? [];
   const shown = all.filter((s) => kind === "all" || (kind === "problems" ? s.health === "down" || s.health === "warning" : s.kind === kind));

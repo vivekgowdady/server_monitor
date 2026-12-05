@@ -153,7 +153,7 @@ def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(serv
     for r in rows:
         cur.execute("SAVEPOINT fc")
         try:
-            parts = fc.server_forecast(cur, r["table_name"])
+            parts = fc.cached_server_forecast(cur, r["table_name"])     # shared with the incident engine
             cur.execute("RELEASE SAVEPOINT fc")
         except Exception:                    # missing / broken machine table
             cur.execute("ROLLBACK TO SAVEPOINT fc")

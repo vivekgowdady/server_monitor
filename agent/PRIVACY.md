@@ -18,7 +18,9 @@ health of this computer. This notice explains what it does and does not do.
   and antivirus status, SSH login settings, pending updates and reboots, and
   the number of failed SSH logins. On Linux also the names and versions of
   installed operating-system packages and which security updates are
-  pending, so known vulnerabilities can be found.
+  pending, so known vulnerabilities can be found. On Windows also the
+  Windows product, version and build number and the KB numbers of installed
+  updates, for the same reason.
 - **File integrity** (every 5 minutes, sent only when something changed):
   a fingerprint (SHA-256), size, date, permissions and owner of a fixed list
   of security-critical files, such as user accounts, sudoers, SSH settings and

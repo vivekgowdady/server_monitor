@@ -1,5 +1,5 @@
 """
-Database health (DB Monitor → Database health): PostgreSQL, MySQL, MariaDB, MongoDB and Redis.
+Database health (DB Monitor → Database health): PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server and Oracle.
 
   GET    /api/db-health                    every target with its latest summary
   GET    /api/db-health/{id}?hours=6       full latest snapshot + trend samples (with per-engine graph metrics),
@@ -92,7 +92,7 @@ def _rds_for(db: Session, host: str) -> dict | None:
 
 class TargetIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    engine: Literal["postgresql", "mysql", "mariadb", "mongodb", "redis"]
+    engine: Literal["postgresql", "mysql", "mariadb", "mongodb", "redis", "mssql", "oracle"]
     host: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z0-9.\-:\[\]_]+$")
     port: int = Field(ge=1, le=65535)
     dbname: str = Field(default="", max_length=120)
@@ -121,8 +121,10 @@ class TargetIn(BaseModel):
 
     @model_validator(mode="after")
     def _need_user(self):
-        if self.engine in ("postgresql", "mysql", "mariadb") and not self.username:
+        if self.engine in ("postgresql", "mysql", "mariadb", "mssql", "oracle") and not self.username:
             raise ValueError("Enter the read-only user.")
+        if self.engine == "oracle" and not self.dbname:
+            raise ValueError("Enter the Oracle service name.")
         return self
 
     def options(self) -> dict:

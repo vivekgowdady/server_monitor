@@ -15,6 +15,7 @@ import { ServerManage } from "../components/ServerManage";
 import EChart, { paint, token } from "../components/EChart";
 import Icon from "../components/Icon";
 import { api, ApiError } from "../lib/api";
+import { every } from "../lib/poll";
 import { fmtAgo, fmtDuration, fmtKbs, fmtMb } from "../lib/format";
 
 // ── types ──
@@ -70,8 +71,8 @@ function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): [T | nul
     let alive = true;
     const run = () => fn().then((x) => { if (alive) { setD(x); setErr(""); } }).catch((e) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     run();
-    const t = ms > 0 ? setInterval(run, ms) : undefined;
-    return () => { alive = false; if (t) clearInterval(t); };
+    const stop = ms > 0 ? every(run, ms) : undefined;
+    return () => { alive = false; stop?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return [d, err];

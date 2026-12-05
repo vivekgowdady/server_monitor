@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Chart, { type Series } from "./Chart";
 import { api } from "../lib/api";
+import { every } from "../lib/poll";
 
 export type Forecast = {
   mountpoint: string; fstype: string | null;
@@ -58,8 +59,8 @@ export function DiskForecastCard({ table }: { table: string }) {
       .then((r) => { if (live) { setParts(r.partitions); setErr(""); } })
       .catch((e) => live && setErr(e.message));
     load();
-    const t = setInterval(load, 300000);
-    return () => { live = false; clearInterval(t); };
+    const stop = every(load, 300000);
+    return () => { live = false; stop(); };
   }, [table]);
 
   const cur = parts?.find((p) => p.mountpoint === sel) ?? parts?.[0];

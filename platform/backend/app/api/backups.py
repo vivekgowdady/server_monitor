@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.api.servers import servers_user
-from app.core.access import require_page
+from app.core.access import require_actor, require_page
 from app.core.db import get_db
 from app.models.backup import BackupJob, BackupRun
 from app.models.user import User
@@ -60,6 +60,30 @@ def state(j: BackupJob, now: datetime | None = None) -> str:
     return "ok" if j.last_ok_at else "new"
 
 
+def restore_out(j: BackupJob, now: datetime) -> dict:
+    """Restore-test state: off | never | ok | failed | overdue."""
+    every = j.restore_every_days or 0
+    last = _aware(j.last_restore_at)
+    if not every:
+        st = "off"
+    elif j.last_restore_ok is False:
+        st = "failed"
+    elif now > (last or _aware(j.created_at) or now) + timedelta(days=every):
+        st = "overdue"
+    else:
+        st = "ok" if last else "never"
+    return {"restore_every_days": every, "restore_state": st, "last_restore_at": _iso(j.last_restore_at),
+            "last_restore_ok": j.last_restore_ok, "last_restore_message": j.last_restore_message,
+            "next_restore_due_at": ((last or _aware(j.created_at) or now) + timedelta(days=every)).isoformat() if every else None}
+
+
+def record_restore(db: Session, j: BackupJob, ok: bool, message: str, source_ip: str, duration: float | None = None) -> None:
+    now = _now()
+    j.last_restore_at, j.last_restore_ok, j.last_restore_message = now, ok, message[:2000]
+    db.add(BackupRun(job_id=j.id, ts=now, status="ok" if ok else "fail", message=message[:2000], kind="restore",
+                     duration_secs=duration, source_ip=source_ip[:64]))
+
+
 def _out(j: BackupJob, request: Request | None = None, admin: bool = False) -> dict:
     now = _now()
     last_ok = _aware(j.last_ok_at)
@@ -68,10 +92,11 @@ def _out(j: BackupJob, request: Request | None = None, admin: bool = False) -> d
            "grace_minutes": j.grace_minutes, "enabled": j.enabled, "alerts_enabled": j.alerts_enabled, "state": state(j, now),
            "last_ping_at": _iso(j.last_ping_at), "last_ok_at": _iso(j.last_ok_at), "last_status": j.last_status,
            "last_message": j.last_message, "last_duration_secs": j.last_duration_secs, "last_size_bytes": j.last_size_bytes,
-           "next_due_at": due.isoformat()}
+           "next_due_at": due.isoformat(), **restore_out(j, now)}
     if admin:
         base = os.getenv("PLATFORM_PUBLIC_URL", "").rstrip("/") or (str(request.base_url).rstrip("/") if request else "")
         out["ping_url"] = f"{base}/api/ping/{j.token}"
+        out["restore_ping_url"] = f"{base}/api/ping/{j.token}/restore"
     return out
 
 
@@ -83,6 +108,7 @@ class JobIn(BaseModel):
     grace_minutes: int = Field(default=60, ge=0, le=24 * 60)
     enabled: bool = True
     alerts_enabled: bool = True
+    restore_every_days: int = Field(default=0, ge=0, le=365)
 
     @field_validator("name", "group_name", "description")
     @classmethod
@@ -114,7 +140,7 @@ def runs(jid: int, limit: int = Query(100, ge=1, le=500), db: Session = Depends(
     _get(db, jid)
     rows = db.scalars(select(BackupRun).where(BackupRun.job_id == jid).order_by(BackupRun.ts.desc()).limit(limit))
     return [{"ts": _iso(r.ts), "status": r.status, "message": r.message, "duration_secs": r.duration_secs,
-             "size_bytes": r.size_bytes} for r in rows]
+             "size_bytes": r.size_bytes, "kind": r.kind or "backup"} for r in rows]
 
 
 @router.post("/backups", status_code=201, dependencies=[Depends(require_page("backups"))])
@@ -179,3 +205,31 @@ def ping(token: str, request: Request, status: str = "ok", msg: str = Query("", 
     db.add(BackupRun(job_id=j.id, ts=now, status=status, message=msg[:2000], duration_secs=duration if status != "start" else None,
                      size_bytes=size, source_ip=(request.client.host if request.client else "")[:64]))
     return {"ok": True, "job": j.name, "status": status}
+
+
+class RestoreIn(BaseModel):
+    ok: bool
+    message: str = Field(default="", max_length=2000)
+
+
+@router.post("/backups/{jid}/restore", dependencies=[Depends(require_page("backups"))])
+def log_restore(jid: int, body: RestoreIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    """Record a restore test done by hand (who did it goes in the message and the audit log)."""
+    j = _get(db, jid)
+    msg = body.message.strip() or ("Restored and checked" if body.ok else "Restore failed")
+    record_restore(db, j, body.ok, f"{msg} (recorded by {user.username})", request.client.host if request.client else "")
+    db.flush()
+    return _out(j, request, user.is_admin)
+
+
+@router.api_route("/ping/{token}/restore", methods=["GET", "POST"])
+def ping_restore(token: str, request: Request, status: str = "ok", msg: str = Query("", max_length=2000),
+                 duration: float | None = Query(None, ge=0), db: Session = Depends(get_db)):
+    """Called by an automated restore test (restore into a scratch database, run checks, report)."""
+    if status not in ("ok", "fail"):
+        raise HTTPException(400, "status must be ok or fail")
+    j = db.scalar(select(BackupJob).where(BackupJob.token == token)) if 16 <= len(token) <= 64 else None
+    if j is None:
+        raise HTTPException(404, "Unknown ping URL")
+    record_restore(db, j, status == "ok", msg, request.client.host if request.client else "", duration)
+    return {"ok": True, "job": j.name, "restore": status}

@@ -1,0 +1,51 @@
+# nginx for the InfraPulse platform. ${VARS} are filled in by the nginx image at start.
+
+# One Cache-Control per path. (add_header inside a location would drop the
+# server-level security headers, so everything is set at server level.)
+map $uri $ip_cache_control {
+    ~^/assets/   "public, max-age=31536000, immutable";   # hashed build files
+    ~^/api/      "";                                      # the backend sets its own
+    default      "no-cache";                              # index.html, sw.js, manifest
+}
+
+server {
+    listen ${PLATFORM_HTTP_PORT};
+    server_tokens off;
+    root /usr/share/nginx/html;
+    client_max_body_size 20m;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+    add_header Cache-Control $ip_cache_control;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json application/manifest+json image/svg+xml;
+    # API JSON comes through the proxy: compress it too (off by default in nginx).
+    # text/event-stream is not listed, so live updates stay unbuffered.
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_min_length 1024;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:${PLATFORM_BACKEND_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # Overwrite, never append: the backend trusts this header from 127.0.0.1
+        # for the IP allowlist and sign-in limits, so clients must not set it.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Live updates (server-sent events) must not be buffered.
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+    }
+
+    # Single-page app: unknown paths load index.html.
+    location / {
+        try_files $uri /index.html;
+    }
+}

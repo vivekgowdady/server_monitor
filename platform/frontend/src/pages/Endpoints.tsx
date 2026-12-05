@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import Chart, { type Series } from "../components/Chart";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
+import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDateTime, fmtDuration } from "../lib/format";
 
 type Kind = "tcp" | "rtsp" | "http" | "ssl" | "ping";
@@ -232,7 +233,7 @@ export default function Endpoints({ mode = "endpoint" }: { mode?: Mode }) {
   const [running, setRunning] = useState<number | null>(null);
 
   const load = useCallback(() => api<ListOut>(`/checks?category=${mode}`).then(setD).catch((e) => setFlash({ kind: "danger", msg: e.message })), [mode]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 15000);
 
   async function runNow(c: Check) {
     setRunning(c.id);

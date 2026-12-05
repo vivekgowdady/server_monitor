@@ -4,7 +4,7 @@ import { GraphChart } from "echarts/charts";
 import { LegendComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { circularLayout, forceLayout, gridLayout, hierarchyLayout, metricLines, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
+import { circularLayout, DEFAULT_LAYERS, forceLayout, gridLayout, hierarchyLayout, metricLines, trafficFlows, type Flow, type Layer, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
 
@@ -39,7 +39,15 @@ export type MapHandle = {
   exportSvg: () => string | null;
   /** Where every node is now (data coordinates), for saving a manual layout. */
   positions: () => Record<string, Pos>;
+  /** Pan so this data point is in the middle (minimap clicks). */
+  centerOn: (x: number, y: number) => void;
+  /** Step back / forward through node moves. */
+  undo: () => void;
+  redo: () => void;
 };
+
+/** What the minimap draws: every node (data coordinates, status colour) and the part of the map in view. */
+export type MapView = { points: { x: number; y: number; color: string }[]; view: [number, number, number, number] };
 
 type Props = {
   nodes: TNode[]; edges: TEdge[]; selected: string | null; onSelect: (id: string | null) => void; height: number;
@@ -53,7 +61,47 @@ type Props = {
   saved?: Record<string, Pos>;
   /** Change it to lay the map out again from scratch (e.g. after resetting a manual layout). */
   relayout?: number;
+  layers?: Record<Layer, boolean>;
+  /** After every draw, pan, zoom or drag: for the minimap. */
+  onView?: (v: MapView) => void;
+  /** Whether undo / redo are possible now. */
+  onHistory?: (h: { undo: boolean; redo: boolean }) => void;
 };
+
+const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+const reducedMotion = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Whether any node moved more than half a unit between two snapshots. */
+function moved(a: Map<string, Pos>, b: Map<string, Pos>): boolean {
+  if (a.size !== b.size) return true;
+  for (const [id, p] of a) { const q = b.get(id); if (!q || Math.abs(p[0] - q[0]) > 0.5 || Math.abs(p[1] - q[1]) > 0.5) return true; }
+  return false;
+}
+
+type Animatable = { style: { lineDashOffset?: number }; stopAnimation?: (scope?: string) => void;
+  animate: (key: string, loop: boolean) => { when: (ms: number, to: object) => { start: () => void } } };
+type EdgeData = { count(): number; getItemGraphicEl(i: number): { childOfName?: (n: string) => Animatable } | undefined; getRawDataItem(i: number): { flow?: Flow } };
+
+/**
+ * Traffic animation: each flowing link's dashes march toward where the data goes, one dash period per `ms`,
+ * through the chart's own animation loop (no extra redraws of the chart). Restarted after every draw.
+ */
+function animateFlows(c: echarts.ECharts, on: boolean) {
+  try {
+    const edata = (c as unknown as { getModel(): { getSeriesByIndex(i: number): { getEdgeData(): EdgeData } | undefined } })
+      .getModel().getSeriesByIndex(0)?.getEdgeData();
+    if (!edata) return;
+    for (let i = 0; i < edata.count(); i++) {
+      const line = edata.getItemGraphicEl(i)?.childOfName?.("line");
+      if (!line) continue;
+      line.stopAnimation?.("style");
+      const f = edata.getRawDataItem(i)?.flow;
+      if (!on || !f) continue;
+      line.style.lineDashOffset = 0;
+      line.animate("style", true).when(f.ms, { lineDashOffset: -12 * f.dir }).start();
+    }
+  } catch { /* chart internals changed: the map still works, just without moving dashes */ }
+}
 
 type ModelData = { count(): number; getId(i: number): string; getItemLayout(i: number): [number, number] };
 function readPositions(c: echarts.ECharts): Map<string, Pos> {
@@ -67,7 +115,8 @@ function readPositions(c: echarts.ECharts): Map<string, Pos> {
 }
 
 const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
-  { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, overlay = "status", saved, relayout = 0 }, handle) {
+  { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, overlay = "status", saved, relayout = 0,
+    layers = DEFAULT_LAYERS, onView, onHistory }, handle) {
   const ref = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
   const drawn = useRef<string | null>(null);     // layout + relayout of the last full draw
@@ -75,6 +124,44 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
   select.current = onSelect;
   const [fitReq, setFitReq] = useState(0);      // bumped by fit(): redraw framed around every node
   const fitDone = useRef(0);
+  // Undo / redo: snapshots of node positions, one per drag; `forced` is applied on the next draw.
+  const hist = useRef<{ list: Map<string, Pos>[]; at: number }>({ list: [], at: 0 });
+  const forced = useRef<Map<string, Pos> | null>(null);
+  const [tick, setTick] = useState(0);
+  const view = useRef(onView);
+  view.current = onView;
+  const history = useRef(onHistory);
+  history.current = onHistory;
+  const tellHistory = () => history.current?.({ undo: hist.current.at > 0, redo: hist.current.at < hist.current.list.length - 1 });
+  const frame = useRef(0);
+  /** Minimap data, at most once per animation frame. */
+  const tellView = () => {
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const c = chart.current;
+      if (!c || !view.current) return;
+      try {
+        const a = c.convertFromPixel({ seriesIndex: 0 }, [0, 0]) as number[];
+        const b = c.convertFromPixel({ seriesIndex: 0 }, [c.getWidth(), c.getHeight() - 40]) as number[];
+        const pos = readPositions(c);
+        const color = new Map(nodesRef.current.map((n) => [n.id, token(STATUS[n.status])]));
+        view.current({ points: [...pos].map(([id, [x, y]]) => ({ x, y, color: color.get(id) ?? token("--text-muted") })),
+                       view: [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])] });
+      } catch { /* not drawn yet */ }
+    });
+  };
+  const flowOn = useRef(false);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const step = (d: -1 | 1) => {
+    const h = hist.current;
+    const to = h.at + d;
+    if (to < 0 || to >= h.list.length) return;
+    h.at = to;
+    forced.current = h.list[to];
+    setTick((t) => t + 1);
+    tellHistory();
+  };
 
   useImperativeHandle(handle, () => ({
     zoomBy: (f) => {
@@ -86,6 +173,9 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     fit: () => setFitReq((n) => n + 1),
     exportSvg: () => chart.current?.getDataURL({ type: "svg", backgroundColor: token("--bg2") || "#fff" }) ?? null,
     positions: () => (chart.current ? Object.fromEntries(readPositions(chart.current)) : {}),
+    centerOn: (x, y) => { chart.current?.setOption({ series: [{ center: [x, y] }] }); tellView(); },
+    undo: () => step(-1),
+    redo: () => step(1),
   }));
 
   useEffect(() => {
@@ -94,10 +184,25 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     chart.current = c;
     c.on("click", (p) => { if (p.dataType === "node") select.current((p.data as { id: string }).id); });
     c.getZr().on("click", (e) => { if (!e.target) select.current(null); });
+    c.on("graphroam", tellView);
+    // A resize or re-render redraws the links and cancels their dash animation; ECharts reports "finished" once it
+    // is idle again, so restart it then. (While the dashes run the chart never goes idle, so this doesn't loop.)
+    c.on("finished", () => { if (flowOn.current) animateFlows(c, true); });
+    // A drag ends with a mouse-up: keep a snapshot if any node moved, dropping anything that was undone.
+    c.getZr().on("mouseup", () => {
+      const now = readPositions(c);
+      const h = hist.current;
+      if (h.list.length && moved(now, h.list[h.at])) {
+        h.list = [...h.list.slice(0, h.at + 1), now].slice(-50);
+        h.at = h.list.length - 1;
+        tellHistory();
+      }
+      tellView();
+    });
     const ro = new ResizeObserver(() => c.resize());
     ro.observe(ref.current);
     const unfix = fixZoomedPointer(ref.current);
-    return () => { unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = null; };
+    return () => { cancelAnimationFrame(frame.current); unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = null; };
   }, []);
 
   useEffect(() => {
@@ -107,7 +212,8 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     const key = `${layout}:${relayout}`;
     const full = drawn.current !== key;            // first draw, or a new layout: start from scratch
     // Otherwise keep where nodes already are, so a click or the 30 s refresh doesn't re-shuffle the map.
-    const pos = full ? new Map<string, Pos>() : readPositions(c);
+    const pos = forced.current ?? (full ? new Map<string, Pos>() : readPositions(c));
+    forced.current = null;
     const w = c.getWidth(), h = c.getHeight() - 40;
     // Every layout is worked out here and drawn with fixed positions, so the view always frames the whole map
     // (the chart's own force layout let nodes drift off the canvas). Only new nodes need placing on a refresh.
@@ -123,6 +229,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     fitDone.current = fitReq;
     const at = (id: string): Pos => pos.get(id) ?? placed?.get(id) ?? [0, 0];
     const box = viewBox(nodes.map((n) => at(n.id)), c.getWidth(), c.getHeight());
+    const flows = layers.flow || layers.flowText ? trafficFlows(nodes, edges) : new Map<string, Flow>();
     const neighbours = new Set<string>();
     if (selected) for (const e of edges) { if (e.source === selected) neighbours.add(e.target); if (e.target === selected) neighbours.add(e.source); }
     c.setOption({
@@ -142,8 +249,8 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
         ...(refit ? { zoom: 1, center: null } : {}),
         categories: CATEGORIES.map((x) => ({ name: x.name, itemStyle: { color: token(x.color) || x.color }, symbol: x.symbol })),
         label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate",
-                 formatter: (p: { data: { name: string; reading?: string } }) => p.data.reading ? `${p.data.name}
-${p.data.reading}` : p.data.name },
+                 formatter: (p: { data: { name: string; reading?: string; address?: string } }) =>
+                   [p.data.name, p.data.address, p.data.reading].filter(Boolean).join("\n") },
         labelLayout: { hideOverlap: true },
         emphasis: { focus: "adjacency", lineStyle: { width: 3 } },
         lineStyle: { color: border, width: 1.4, curveness: layout === "circular" ? 0.25 : 0.06, opacity: 0.9 },
@@ -155,30 +262,41 @@ ${p.data.reading}` : p.data.name },
           // Metric view: border by the reading's zone; nodes without that reading fade back.
           const value = overlay === "status" ? null : overlayValue(n.metrics, overlay);
           const unmeasured = overlay !== "status" && value == null;
+          const plain = !layers.status && overlay === "status";      // status borders switched off
           const borderColor = value != null ? token(LEVEL[overlayLevel(value, overlay)])
-            : unmeasured || n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]);
+            : plain || unmeasured || n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]);
           return {
             ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? size + 8 : size,
             reading: value != null ? overlayText(value, overlay) : undefined,
+            address: layers.addresses ? n.detail.match(IPV4)?.[0] : undefined,     // the first IPv4 in the node's detail
             x, y,
-            itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : unmeasured || n.status === "unknown" ? 1 : 3,
+            itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : plain || unmeasured || n.status === "unknown" ? 1 : 3,
                          opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
             label: { show: labels && (n.type !== "subnet" || !!selected || nodes.length < 60 || n.id === selected), opacity: dim ? 0.3 : 1,
                      fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
           };
         }),
-        links: edges.map((e) => {
+        links: layers.links ? edges.map((e) => {
           const st = e.status ? token(STATUS[e.status] ?? "--border") : border;
           const on = selected && (e.source === selected || e.target === selected);
-          return { ...e, lineStyle: { color: e.status ? st : on ? token("--accent") : border, width: e.kind === "uplink" ? 2.4 : on ? 2.4 : 1.4,
-                   type: e.kind === "wan" || (e.kind === "uplink" && !e.status) ? "dashed" : e.kind === "database" ? "dotted" : "solid",
-                   opacity: selected && !on ? 0.2 : 0.9 } };
-        }),
+          const flow = flows.get(`${e.source}>${e.target}`);
+          const moving = !!flow && layers.flow;
+          return { ...e, flow: moving ? flow : undefined,
+                   label: { show: !!flow && layers.flowText, formatter: flow?.text ?? "", fontSize: 10, color: muted },
+                   lineStyle: { color: e.status ? st : moving ? token("--accent") : on ? token("--accent") : border,
+                                width: moving ? (flow.kbs >= 1024 ? 3.2 : flow.kbs >= 64 ? 2.4 : 1.8) : e.kind === "uplink" ? 2.4 : on ? 2.4 : 1.4,
+                                type: moving ? [6, 6] : e.kind === "wan" || (e.kind === "uplink" && !e.status) ? "dashed" : e.kind === "database" ? "dotted" : "solid",
+                                opacity: selected && !on ? 0.2 : 0.9 } };
+        }) : [],
       }],
     }, full);                                      // later updates merge, so the user's zoom and pan stay
     drawn.current = key;
+    if (full) { hist.current = { list: [readPositions(c)], at: 0 }; tellHistory(); }
+    flowOn.current = layers.flow && !reducedMotion();
+    animateFlows(c, flowOn.current);
+    tellView();
     // `saved` is left out on purpose: it is only read on a full draw (a layout or relayout change).
-  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout, fitReq]);
+  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout, fitReq, tick, layers]);
 
   return <div ref={ref} style={{ height, width: "100%" }} />;
 });

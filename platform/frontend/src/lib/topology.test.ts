@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { circularLayout, filterByStatus, forceLayout, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
+import { circularLayout, filterByStatus, filterByType, filterLinks, trafficFlows, forceLayout, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
 
 const n = (id: string, type: string, status: Status = "unknown"): GNode => ({ id, type, status, name: id, detail: "" });
 // hub → site A → server 1 → subnet → camera (down); site A → router (up); site B → server 2 (warning); lone device not linked
@@ -72,10 +72,12 @@ describe("prefs", () => {
     const mem = new Map<string, string>();
     const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
     expect(loadPrefs(store).layout).toBe("force");
-    savePrefs({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] } }, store);
-    expect(loadPrefs(store)).toEqual({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] } });
+    const layers = { links: false, status: true, flow: false, flowText: true, addresses: true, minimap: false };
+    savePrefs({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] }, layers }, store);
+    expect(loadPrefs(store)).toEqual({ layout: "manual", size: "lg", labels: false, overlay: "cpu", positions: { a: [1, 2] }, layers });
     mem.set("infrapulse.topology", JSON.stringify({ layout: "spiral", size: 9, labels: "yes", overlay: "heat", positions: { a: [1], b: [1, NaN], c: [3, 4] } }));
-    expect(loadPrefs(store)).toEqual({ layout: "force", size: "md", labels: true, overlay: "status", positions: { c: [3, 4] } });
+    expect(loadPrefs(store)).toMatchObject({ layout: "force", size: "md", labels: true, overlay: "status", positions: { c: [3, 4] },
+      layers: { links: true, flow: true, flowText: false, minimap: true } });
     mem.set("infrapulse.topology", "{not json");
     expect(loadPrefs(store).layout).toBe("force");
   });
@@ -160,5 +162,38 @@ describe("circularLayout", () => {
     const radii = [...pos.values()].map(([x, y]) => Math.hypot(x, y));
     expect(pos.size).toBe(nodes.length);
     expect(Math.max(...radii) - Math.min(...radii)).toBeLessThan(1);
+  });
+});
+
+describe("type and link filters", () => {
+  it("keeps devices of the chosen types with their path", () => {
+    expect(filterByType(nodes, edges, new Set(["router"])).nodes.map((x) => x.id).sort()).toEqual(["dev:rtr", "hub", "site:A"]);
+    expect(filterByType(nodes, edges, new Set()).nodes).toHaveLength(nodes.length);
+  });
+  it("keeps the matching links' ends", () => {
+    const es = [...edges.map((e) => ({ ...e, kind: "site", status: null as string | null })),
+      { source: "srv:1", target: "pub", kind: "wan", status: null }, { source: "hub", target: "site:B", kind: "uplink", status: "down" }];
+    const ns = [...nodes, n("pub", "public-ip")];
+    expect(filterLinks(ns, es, "wan").nodes.map((x) => x.id).sort()).toEqual(["hub", "pub", "site:A", "srv:1"]);
+    expect(filterLinks(ns, es, "failed").nodes.map((x) => x.id).sort()).toEqual(["hub", "site:B"]);
+    expect(filterLinks(ns, es, "lan").nodes.map((x) => x.id)).toEqual(["hub"]);
+    expect(filterLinks(ns, es, "all").nodes).toHaveLength(ns.length);
+  });
+});
+
+describe("trafficFlows", () => {
+  const ns = [n("hub", "hub"), n("site:A", "site"), { ...n("srv", "server", "up"), metrics: { rx_kbs: 2000, tx_kbs: 10 } },
+    { ...n("cam", "camera", "up"), metrics: { rx_kbs: 1, tx_kbs: 80 } }, { ...n("idle", "server", "up"), metrics: { rx_kbs: 0, tx_kbs: 0.1 } },
+    n("net", "subnet")];
+  const es = [{ source: "hub", target: "site:A" }, { source: "site:A", target: "srv" }, { source: "srv", target: "net" },
+    { source: "net", target: "cam" }, { source: "site:A", target: "idle" }];
+  const f = trafficFlows(ns, es);
+  it("puts each device's traffic on its link toward the core only", () => {
+    expect([...f.keys()].sort()).toEqual(["net>cam", "site:A>srv"]);
+  });
+  it("runs downloads toward the device and uploads away from it, faster for more traffic", () => {
+    expect(f.get("site:A>srv")).toMatchObject({ dir: 1, ms: 700 });           // 2 MB/s in, device is the link's target
+    expect(f.get("net>cam")).toMatchObject({ dir: -1, ms: 1400 });            // camera mostly sending
+    expect(f.get("site:A>srv")!.text).toBe("↓ 2.0 MB/s ↑ 10.0 KB/s");
   });
 });

@@ -5,14 +5,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
-import TopologyMap, { TYPE_NAME, type MapHandle, type TEdge, type TNode } from "../components/TopologyMap";
+import TopologyMap, { TYPE_NAME, type MapHandle, type MapView, type TEdge, type TNode } from "../components/TopologyMap";
 import TopologyWidgets from "../components/TopologyWidgets";
 import { api } from "../lib/api";
 import type { Summary } from "../lib/incidents";
 import { fmtAgo } from "../lib/format";
 import { every } from "../lib/poll";
-import { filterByStatus, LAYOUTS, loadPrefs, metricLines, NODE_SIZES, OVERLAYS, overlayLevel, overlayText, overlayValue, savePrefs, sizeScale, STRUCTURAL, summarize, topBy,
-  type LayoutKind, type Metrics, type NodeSize, type Overlay, type Prefs } from "../lib/topology";
+import { filterByStatus, filterByType, filterLinks, LAYERS, LAYOUTS, LINK_FILTERS, loadPrefs, metricLines, NODE_SIZES, OVERLAYS, overlayLevel, overlayText, overlayValue, savePrefs, sizeScale, STRUCTURAL, summarize, topBy,
+  type LayoutKind, type LinkFilter, type Metrics, type NodeSize, type Overlay, type Prefs } from "../lib/topology";
 
 type Status = "up" | "down" | "warning" | "unknown";
 type Node = { type: string; name: string; status: Status; detail: string; link: string };
@@ -157,9 +157,38 @@ function ServersTab({ servers, q, onMap }: { servers: Srv[]; q: string; onMap: (
 }
 
 /** The map with its toolbar: zoom, fit, layout, node size, labels, saved layout, refresh, export and fullscreen. */
-function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details }: {
+/** The overview in the map's corner: every node as a dot, the visible part as a box; click or drag to move there. */
+function Minimap({ v, onCenter }: { v: MapView; onCenter: (x: number, y: number) => void }) {
+  const W = 180, H = 112, pad = 8;
+  const xs = v.points.map((p) => p.x), ys = v.points.map((p) => p.y);
+  if (xs.length < 2) return null;
+  const minX = Math.min(...xs), minY = Math.min(...ys);
+  const bw = Math.max(1, Math.max(...xs) - minX), bh = Math.max(1, Math.max(...ys) - minY);
+  const k = Math.min((W - 2 * pad) / bw, (H - 2 * pad) / bh);
+  const ox = (W - bw * k) / 2 - minX * k, oy = (H - bh * k) / 2 - minY * k;
+  // The visible part, clamped to the minimap so its outline always shows (whole map in view = the whole box).
+  const rx0 = Math.max(1, v.view[0] * k + ox), ry0 = Math.max(1, v.view[1] * k + oy);
+  const rx1 = Math.min(W - 1, v.view[2] * k + ox), ry1 = Math.min(H - 1, v.view[3] * k + oy);
+  const go = (e: React.PointerEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    onCenter((e.clientX - r.left - ox) / k, (e.clientY - r.top - oy) / k);
+  };
+  return (
+    <svg className="topo-minimap" width={W} height={H} role="img" aria-label="Minimap: click or drag to move the view"
+         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); go(e); }}
+         onPointerMove={(e) => { if (e.buttons === 1) go(e); }}>
+      {v.points.map((p, i) => <circle key={i} cx={p.x * k + ox} cy={p.y * k + oy} r={1.8} fill={p.color} />)}
+      <rect x={Math.min(rx0, W - 5)} y={Math.min(ry0, H - 5)} width={Math.max(4, rx1 - rx0)} height={Math.max(4, ry1 - ry0)}
+            fill="var(--accent)" fillOpacity={0.08} stroke="var(--accent)" strokeWidth={1.5} rx={2} />
+    </svg>
+  );
+}
+
+type Filters = { types: Set<string>; setTypes: (t: Set<string>) => void; links: LinkFilter; setLinks: (l: LinkFilter) => void; available: string[] };
+
+function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details, filters }: {
   nodes: TNode[]; edges: TEdge[]; sel: string | null; onSelect: (id: string | null) => void;
-  onRefresh: () => void; updated: Date | null; details: React.ReactNode;
+  onRefresh: () => void; updated: Date | null; details: React.ReactNode; filters: Filters;
 }) {
   const map = useRef<MapHandle>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -167,7 +196,21 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
   const [relayout, setRelayout] = useState(0);
   const [full, setFull] = useState(false);
   const [note, setNote] = useState("");
+  const [can, setCan] = useState({ undo: false, redo: false });
+  const [mini, setMini] = useState<MapView | null>(null);
   useEffect(() => savePrefs(prefs), [prefs]);
+  // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo node moves, unless typing in a field.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || (e.target as Element).closest?.("input, textarea, select, [contenteditable]")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); map.current?.undo(); }
+      else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); map.current?.redo(); }
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+  const activeFilters = filters.types.size + (filters.links !== "all" ? 1 : 0);
   useEffect(() => {
     const on = () => setFull(!!box.current && document.fullscreenElement === box.current);
     document.addEventListener("fullscreenchange", on);
@@ -202,6 +245,8 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
           <button type="button" className="btn btn-sm btn-ghost" title="Zoom in" aria-label="Zoom in" onClick={() => map.current?.zoomBy(1.25)}>+</button>
           <button type="button" className="btn btn-sm btn-ghost" title="Zoom out" aria-label="Zoom out" onClick={() => map.current?.zoomBy(0.8)}>−</button>
           <button type="button" className="btn btn-sm btn-ghost" title="Fit everything in view" onClick={() => map.current?.fit()}>Fit</button>
+          <button type="button" className="btn btn-sm btn-ghost" title="Undo the last move (Ctrl+Z)" aria-label="Undo" disabled={!can.undo} onClick={() => map.current?.undo()}>↶</button>
+          <button type="button" className="btn btn-sm btn-ghost" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!can.redo} onClick={() => map.current?.redo()}>↷</button>
           <span className="topo-sep" />
           <label className="topo-field">Show
             <select className="an-select" value={prefs.overlay} onChange={(e) => set({ overlay: e.target.value as Overlay })}
@@ -218,6 +263,30 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
               {NODE_SIZES.map((s) => <option key={s.key} value={s.key}>{s.label} · {s.px}px</option>)}
             </select></label>
           <label className="topo-field"><input type="checkbox" checked={prefs.labels} onChange={(e) => set({ labels: e.target.checked })} />Labels</label>
+          <details className="topo-pop">
+            <summary className="btn btn-sm btn-ghost">Layers</summary>
+            <div className="topo-pop-body panel">
+              {LAYERS.map((l) => (
+                <label key={l.key} className="topo-field" style={{ color: "var(--text)" }}>
+                  <input type="checkbox" checked={prefs.layers[l.key]} onChange={(e) => set({ layers: { ...prefs.layers, [l.key]: e.target.checked } })} />{l.label}</label>))}
+              <div className="text-muted" style={{ fontSize: 11 }}>Traffic flow: links from devices that report network traffic move toward where the data goes.</div>
+            </div>
+          </details>
+          <details className="topo-pop">
+            <summary className={`btn btn-sm ${activeFilters ? "btn-primary" : "btn-ghost"}`}>Filters{activeFilters ? ` · ${activeFilters}` : ""}</summary>
+            <div className="topo-pop-body panel" style={{ minWidth: 300 }}>
+              <label className="topo-field" style={{ color: "var(--text)" }}>Connections
+                <select className="an-select" style={{ minWidth: 180 }} value={filters.links} onChange={(e) => filters.setLinks(e.target.value as LinkFilter)}>
+                  {LINK_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</select></label>
+              <div className="text-muted" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".6px", fontWeight: 700 }}>Device types</div>
+              {filters.available.map((t) => (
+                <label key={t} className="topo-field" style={{ color: "var(--text)" }}>
+                  <input type="checkbox" checked={filters.types.has(t)} onChange={(e) => {
+                    const n = new Set(filters.types); if (e.target.checked) n.add(t); else n.delete(t); filters.setTypes(n); }} />{TYPE_NAME[t] ?? t}</label>))}
+              <div className="text-muted" style={{ fontSize: 11 }}>None ticked = every type.</div>
+              {activeFilters > 0 && <button type="button" className="btn btn-sm btn-ghost" onClick={() => { filters.setTypes(new Set()); filters.setLinks("all"); }}>Clear filters</button>}
+            </div>
+          </details>
           <span className="topo-sep" />
           <button type="button" className="btn btn-sm btn-ghost" title="Keep every node where it is now (saved in this browser)" onClick={saveLayout}>Save layout</button>
           {prefs.layout === "manual" && saved &&
@@ -234,12 +303,13 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
       </div>
       {prefs.overlay !== "status" && <TopStrip nodes={nodes} overlay={prefs.overlay} sel={sel} onSelect={onSelect} />}
       <div style={{ display: "grid", gridTemplateColumns: sel ? "minmax(0,1fr) minmax(260px,340px)" : "minmax(0,1fr)", gap: 14, alignItems: "start" }} className="topo-grid">
-        <div className="panel" style={{ margin: 0, padding: 8 }}>
+        <div className="panel" style={{ margin: 0, padding: 8, position: "relative" }}>
           {nodes.length <= 1
-            ? <div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing matches</b>Clear the status filter or choose another site.</div>
+            ? <div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing matches</b>Clear the status filter or the filters, or choose another site.</div>
             : <TopologyMap ref={map} nodes={nodes} edges={edges} selected={sel} onSelect={onSelect} height={full ? window.innerHeight - 110 : 620}
                            layout={prefs.layout} scale={sizeScale(prefs.size)} labels={prefs.labels} overlay={prefs.overlay}
-                           saved={prefs.positions} relayout={relayout} />}
+                           saved={prefs.positions} relayout={relayout} layers={prefs.layers} onView={setMini} onHistory={setCan} />}
+          {prefs.layers.minimap && mini && nodes.length > 1 && <Minimap v={mini} onCenter={(x, y) => map.current?.centerOn(x, y)} />}
           <div className="text-muted" style={{ fontSize: 11, padding: "0 8px 4px" }}>
             Drag nodes to move them · scroll to zoom · click a node for details · click a legend entry to hide that type.
             Border = status; dashed line = internet / no VPN check; dotted = database.</div>
@@ -311,6 +381,8 @@ export default function Topology() {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [show, setShow] = useState<Set<Status>>(() => new Set());   // map status filter; empty = everything
+  const [types, setTypes] = useState<Set<string>>(() => new Set());  // device types; empty = every type
+  const [links, setLinks] = useState<LinkFilter>("all");
   const [alerts, setAlerts] = useState<number | null>(null);
   const [updated, setUpdated] = useState<Date | null>(null);
   const load = useCallback(() => {
@@ -344,10 +416,15 @@ export default function Topology() {
     }
     return { nodes, edges };
   }, [topo, site]);
-  const graph = useMemo(() => filterByStatus(siteGraph.nodes, siteGraph.edges, show), [siteGraph, show]);
+  const graph = useMemo(() => {
+    const t = filterByType(siteGraph.nodes, siteGraph.edges, types);
+    const l = filterLinks(t.nodes, t.edges, links);
+    return filterByStatus(l.nodes, l.edges, show);
+  }, [siteGraph, types, links, show]);
+  const available = useMemo(() => [...new Set(siteGraph.nodes.filter((n) => !STRUCTURAL.has(n.type)).map((n) => n.type))].sort(), [siteGraph]);
   /** From a widget: select the device on the map (clearing a status filter that hides it) and bring the map into view. */
   const showOnMap = (id: string) => {
-    if (!graph.nodes.some((n) => n.id === id)) setShow(new Set());
+    if (!graph.nodes.some((n) => n.id === id)) { setShow(new Set()); setTypes(new Set()); setLinks("all"); }
     setSel(id);
     document.querySelector(".topo-workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
@@ -409,6 +486,7 @@ export default function Topology() {
         ) : (
           <>
             <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated}
+                          filters={{ types, setTypes, links, setLinks, available }}
                           details={sel && <Details id={sel} topo={topo} onSelect={setSel} />} />
             <TopologyWidgets nodes={siteGraph.nodes} edges={siteGraph.edges} alerts={alerts} onSelect={showOnMap} />
           </>)

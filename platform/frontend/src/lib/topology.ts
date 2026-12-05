@@ -171,19 +171,80 @@ export function gridLayout(nodes: GNode[], width: number): Map<string, Pos> {
 }
 
 /**
- * Keep the devices whose status is in `show`, plus everything on their way to
- * the hub (site, network...) so they stay attached. Structural nodes are never
- * matched on their own. An empty `show` keeps everything.
+ * Keep the nodes `match` picks, plus everything on their way to the hub (site, network...) so they stay
+ * attached, and the links between kept nodes.
  */
-export function filterByStatus<N extends GNode, E extends GEdge>(nodes: N[], edges: E[], show: Set<Status>): { nodes: N[]; edges: E[] } {
-  if (show.size === 0) return { nodes, edges };
+export function keepWithPath<N extends GNode, E extends GEdge>(nodes: N[], edges: E[], match: (n: N) => boolean): { nodes: N[]; edges: E[] } {
   const par = parents(nodes, edges);
   const keep = new Set<string>(["hub"]);
   for (const n of nodes) {
-    if (STRUCTURAL.has(n.type) || !show.has(n.status)) continue;
+    if (!match(n)) continue;
     for (let id: string | undefined = n.id; id !== undefined && !keep.has(id); id = par.get(id)) keep.add(id);
   }
   return { nodes: nodes.filter((n) => keep.has(n.id)), edges: edges.filter((e) => keep.has(e.source) && keep.has(e.target)) };
+}
+
+/**
+ * Keep the devices whose status is in `show`, with their path to the hub. Structural nodes are never matched
+ * on their own. An empty `show` keeps everything.
+ */
+export function filterByStatus<N extends GNode, E extends GEdge>(nodes: N[], edges: E[], show: Set<Status>): { nodes: N[]; edges: E[] } {
+  if (show.size === 0) return { nodes, edges };
+  return keepWithPath(nodes, edges, (n) => !STRUCTURAL.has(n.type) && show.has(n.status));
+}
+
+/** Keep devices of the chosen types (with their path to the hub). An empty set keeps everything. */
+export function filterByType<N extends GNode, E extends GEdge>(nodes: N[], edges: E[], types: Set<string>): { nodes: N[]; edges: E[] } {
+  if (types.size === 0) return { nodes, edges };
+  return keepWithPath(nodes, edges, (n) => !STRUCTURAL.has(n.type) && types.has(n.type));
+}
+
+/** Which connections to show: every one, failed only (status down), or one kind of network. */
+export type LinkFilter = "all" | "failed" | "lan" | "wan" | "vpn";
+export const LINK_FILTERS: { key: LinkFilter; label: string }[] = [
+  { key: "all", label: "All connections" }, { key: "failed", label: "Failed only" }, { key: "lan", label: "LAN (private networks)" },
+  { key: "wan", label: "Internet (public IPs)" }, { key: "vpn", label: "VPN tunnels" },
+];
+
+type KindEdge = GEdge & { kind?: string; status?: string | null };
+const linkMatches = (e: KindEdge, f: LinkFilter) =>
+  f === "failed" ? e.status === "down" : f === "lan" ? e.kind === "lan" : f === "wan" ? e.kind === "wan" : f === "vpn" ? e.kind === "uplink" && !!e.status : true;
+
+/** Keep the matching connections, their two ends, and those ends' path to the hub. */
+export function filterLinks<N extends GNode, E extends KindEdge>(nodes: N[], edges: E[], f: LinkFilter): { nodes: N[]; edges: E[] } {
+  if (f === "all") return { nodes, edges };
+  const ends = new Set<string>();
+  for (const e of edges) if (linkMatches(e, f)) { ends.add(e.source); ends.add(e.target); }
+  return keepWithPath(nodes, edges, (n) => ends.has(n.id));
+}
+
+export type Flow = { dir: 1 | -1; kbs: number; ms: number; text: string };
+
+/**
+ * Traffic on the map: each device that reports network in / out puts its traffic on the link toward the
+ * monitoring core (its parent on the path to the hub). `dir` 1 means the data runs from the link's source to its
+ * target. Animation period by volume: ≥ 1 MB/s fast, ≥ 64 KB/s medium, slower below; under 0.5 KB/s nothing.
+ * Keyed by "source>target".
+ */
+export function trafficFlows(nodes: GNode[], edges: GEdge[]): Map<string, Flow> {
+  const par = parents(nodes, edges);
+  const out = new Map<string, Flow>();
+  const has = new Set(edges.map((e) => `${e.source}>${e.target}`));
+  for (const n of nodes) {
+    const m = n.metrics;
+    if (STRUCTURAL.has(n.type) || !m || (m.rx_kbs == null && m.tx_kbs == null)) continue;
+    const p = par.get(n.id);
+    if (p === undefined) continue;
+    const rx = m.rx_kbs ?? 0, tx = m.tx_kbs ?? 0, kbs = rx + tx;
+    if (kbs < 0.5) continue;
+    const key = has.has(`${p}>${n.id}`) ? `${p}>${n.id}` : has.has(`${n.id}>${p}`) ? `${n.id}>${p}` : null;
+    if (!key) continue;
+    const intoNode = rx >= tx;                              // mostly downloading: data runs toward the device
+    const nodeIsTarget = key.endsWith(`>${n.id}`);
+    out.set(key, { dir: intoNode === nodeIsTarget ? 1 : -1, kbs, ms: kbs >= 1024 ? 700 : kbs >= 64 ? 1400 : 2400,
+                   text: `↓ ${fmtKbs(rx)} ↑ ${fmtKbs(tx)}` });
+  }
+  return out;
 }
 
 export type Counts = { devices: number; connections: number } & Record<Status, number>;
@@ -195,8 +256,15 @@ export function summarize(nodes: GNode[], edges: GEdge[]): Counts {
   return c;
 }
 
-export type Prefs = { layout: LayoutKind; size: NodeSize; labels: boolean; overlay: Overlay; positions: Record<string, Pos> };
-export const DEFAULT_PREFS: Prefs = { layout: "force", size: "md", labels: true, overlay: "status", positions: {} };
+/** Map layers that can be switched off. */
+export type Layer = "links" | "status" | "flow" | "flowText" | "addresses" | "minimap";
+export const LAYERS: { key: Layer; label: string }[] = [
+  { key: "links", label: "Connections" }, { key: "status", label: "Status borders" }, { key: "flow", label: "Traffic flow (animated)" },
+  { key: "flowText", label: "Traffic values" }, { key: "addresses", label: "Addresses in labels" }, { key: "minimap", label: "Minimap" },
+];
+export type Prefs = { layout: LayoutKind; size: NodeSize; labels: boolean; overlay: Overlay; positions: Record<string, Pos>; layers: Record<Layer, boolean> };
+export const DEFAULT_LAYERS: Record<Layer, boolean> = { links: true, status: true, flow: true, flowText: false, addresses: false, minimap: true };
+export const DEFAULT_PREFS: Prefs = { layout: "force", size: "md", labels: true, overlay: "status", positions: {}, layers: DEFAULT_LAYERS };
 const KEY = "infrapulse.topology";
 
 /** This browser's map settings (layout, node size, labels, saved positions). */
@@ -208,11 +276,12 @@ export function loadPrefs(storage: Pick<Storage, "getItem"> | undefined = global
       size: NODE_SIZES.some((s) => s.key === p.size) ? p.size! : DEFAULT_PREFS.size,
       labels: typeof p.labels === "boolean" ? p.labels : DEFAULT_PREFS.labels,
       overlay: OVERLAYS.some((o) => o.key === p.overlay) ? p.overlay! : DEFAULT_PREFS.overlay,
+      layers: Object.fromEntries(LAYERS.map(({ key }) => [key, typeof p.layers?.[key] === "boolean" ? p.layers[key] : DEFAULT_LAYERS[key]])) as Record<Layer, boolean>,
       positions: Object.fromEntries(Object.entries(p.positions ?? {}).filter(([, v]) =>
         Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && isFinite(x)))) as Record<string, Pos>,
     };
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, layers: { ...DEFAULT_LAYERS } };
   }
 }
 

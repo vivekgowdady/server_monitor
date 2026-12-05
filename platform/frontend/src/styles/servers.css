@@ -88,3 +88,13 @@ span.topo-stat{margin-left:4px;}
 .wdrawer-body{flex:1;overflow:auto;}
 .wdrawer-foot{display:flex;gap:8px;align-items:center;padding-top:12px;border-top:1px solid var(--border);}
 .wform-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+
+/* Topology phase 4: layers / filters pop-overs, minimap */
+.topo-pop{position:relative;}
+.topo-pop>summary{list-style:none;cursor:pointer;}
+.topo-pop>summary::-webkit-details-marker{display:none;}
+.topo-pop-body{position:absolute;z-index:40;top:calc(100% + 6px);left:0;min-width:220px;margin:0;padding:10px 12px;display:flex;flex-direction:column;gap:8px;
+  box-shadow:0 10px 30px rgba(0,0,0,.18);}
+.topo-minimap{position:absolute;right:16px;bottom:62px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;cursor:crosshair;
+  box-shadow:0 4px 14px rgba(0,0,0,.12);touch-action:none;}
+@media (max-width: 700px){ .topo-minimap{display:none;} }

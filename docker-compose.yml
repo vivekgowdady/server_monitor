@@ -117,6 +117,11 @@ services:
       dockerfile: platform/backend/Dockerfile
     container_name: infrapulse_platform_api
     network_mode: "host"
+    # The legacy web app creates the shared tables (users, settings, machines) when it
+    # starts; on a new database the platform's migrations need them first.
+    depends_on:
+      webapp:
+        condition: service_healthy
     environment:
       POSTGRES_HOST:     ${POSTGRES_HOST}
       POSTGRES_USER:     ${POSTGRES_USER}

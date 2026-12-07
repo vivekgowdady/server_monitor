@@ -8,6 +8,7 @@ Revision ID: 0003
 Revises: 0002
 Create Date: 2026-12-01
 """
+import sqlalchemy as sa
 from alembic import op
 
 revision = "0003"
@@ -16,12 +17,19 @@ branch_labels = None
 depends_on = None
 
 
+def _exists(table: str) -> bool:
+    return op.get_bind().execute(sa.text("SELECT to_regclass(:t) IS NOT NULL"), {"t": table}).scalar()
+
+
 def upgrade() -> None:
-    op.execute("""
+    # On a new database these legacy tables may not exist yet; there's then nothing to rename.
+    if _exists("app_settings"):
+        op.execute("""
         UPDATE app_settings SET value = 'InfraPulse'
         WHERE key = 'app_name' AND value = 'Reformmed INFRA Monitor'
     """)
-    op.execute("""
+    if _exists("webapp_users"):
+        op.execute("""
         UPDATE webapp_users SET email = 'admin@infrapulse.local'
         WHERE email = 'admin@reformmed.local'
           AND NOT EXISTS (SELECT 1 FROM webapp_users WHERE email = 'admin@infrapulse.local')

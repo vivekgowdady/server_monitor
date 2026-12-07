@@ -3,7 +3,8 @@ Run the new platform locally with one command:
 
     python platform/run_dev.py
 
-  1. Applies database migrations (alembic upgrade head)
+  1. Creates the tables shared with the legacy app (users, settings, machines, DB Monitor,
+     DVR) on a new database, then applies database migrations (alembic upgrade head)
   2. Starts the backend   FastAPI  http://localhost:8100  (auto-reload)
   3. Starts the frontend  Vite     http://localhost:5173  ← open this
   4. Starts the agent ingest API   http://localhost:8000  (where agents send data;
@@ -39,7 +40,17 @@ except ImportError:
 BACKEND = HERE / "backend"
 FRONTEND = HERE / "frontend"
 BACKEND_PORT = os.getenv("PLATFORM_BACKEND_PORT") or "8100"
-INGEST_DIR = HERE.parent / "server"
+REPO = HERE.parent
+INGEST_DIR = REPO / "server"
+# The platform shares the legacy app's tables (webapp_users, app_settings, machine_registry ...),
+# which the legacy app creates when it starts. On a new database nothing has created them yet,
+# so create them (and the first admin) before the migrations, the way the legacy app does.
+LEGACY_TABLES = "; ".join((
+    "import logging", "logging.basicConfig(level=logging.INFO, format='[run_dev] %(message)s')",
+    "import db", "db.init_db()",
+    "from blueprints.dbmonitor import init_dbmonitor_tables", "init_dbmonitor_tables()",
+    "from blueprints.dvr import init_dvr_tables", "init_dvr_tables()",
+))
 INGEST_PORT = int(os.getenv("API_PORT") or "8000")
 WEB_PORT = os.getenv("PLATFORM_WEB_PORT") or "5173"
 
@@ -105,6 +116,10 @@ def main() -> int:
         if subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=FRONTEND).returncode:
             return 1
 
+    print("[run_dev] Preparing the shared tables...")
+    if subprocess.run([sys.executable, "-c", LEGACY_TABLES], cwd=REPO, env=env).returncode:
+        print("[run_dev] Could not prepare the database — check the database settings in .env")
+        return 1
     print("[run_dev] Applying database migrations...")
     if subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env).returncode:
         print("[run_dev] Migration failed — check the database settings in .env")

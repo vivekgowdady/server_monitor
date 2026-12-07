@@ -10,6 +10,7 @@ are sent: never log messages, credentials or settings.
 """
 import os
 import threading
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -28,8 +29,21 @@ class ReviewError(Exception):
         self.status = status
 
 
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
+BUSY = {429, 500, 503, 504}     # overloaded / rate-limited: worth retrying or another model
+GONE = {404}                    # model retired or not offered to this key: try the next one
+RETRY_WAIT = 2.0
+
+
 def model() -> str:
-    return os.getenv("GEMINI_MODEL") or "gemini-2.0-flash"
+    return os.getenv("GEMINI_MODEL") or "gemini-flash-latest"
+
+
+def models() -> list[str]:
+    """The configured model, then the fallbacks (GEMINI_FALLBACK_MODELS, comma-separated)."""
+    fb = os.getenv("GEMINI_FALLBACK_MODELS")
+    fb = [x.strip() for x in (fb if fb is not None else "gemini-flash-lite-latest").split(",") if x.strip()]
+    return list(dict.fromkeys([model(), *fb]))
 
 
 def configured() -> bool:
@@ -173,27 +187,53 @@ def prompt(d: dict) -> str:
     return "\n".join(L)
 
 
-def review(text: str) -> str:
+def _error(r) -> str:
+    try:
+        return r.json().get("error", {}).get("message") or r.text[:300]
+    except ValueError:
+        return r.text[:300]
+
+
+def _call(key: str, name: str, text: str):
+    return httpx.post(f"{GEMINI}/{name}:generateContent",
+                      headers={"x-goog-api-key": key, "content-type": "application/json"}, timeout=TIMEOUT,
+                      json={"contents": [{"role": "user", "parts": [{"text": text}]}],
+                            "generationConfig": {"maxOutputTokens": 4096}})
+
+
+def review_with_model(text: str, sleep=time.sleep) -> tuple[str, str]:
+    """(answer, model that gave it). A busy model is retried once, then the fallbacks are tried;
+    a retired model (404) goes straight to the next one."""
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         raise ReviewError("AI review isn't set up: add GEMINI_API_KEY to the server's .env (free key at aistudio.google.com/apikey).", 503)
     if not MAX_CONCURRENT.acquire(timeout=5):
         raise ReviewError("AI service busy — try again in a moment.", 429)
+    last = None
     try:
-        r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model()}:generateContent",
-                       headers={"x-goog-api-key": key, "content-type": "application/json"}, timeout=TIMEOUT,
-                       json={"contents": [{"role": "user", "parts": [{"text": text}]}],
-                             "generationConfig": {"maxOutputTokens": 4096}})
-    except httpx.HTTPError as e:
-        raise ReviewError(f"Couldn't reach Gemini: {type(e).__name__}") from e
+        for name in models():
+            for attempt in range(2):
+                try:
+                    r = _call(key, name, text)
+                except httpx.HTTPError as e:
+                    raise ReviewError(f"Couldn't reach Gemini: {type(e).__name__}") from e
+                if r.status_code == 200 or (r.status_code not in BUSY | GONE):
+                    break
+                last = (name, r)
+                if r.status_code in GONE:
+                    break
+                if attempt == 0:
+                    sleep(RETRY_WAIT)
+            if r.status_code == 200:
+                break
+            if r.status_code not in BUSY | GONE:
+                raise ReviewError(f"Gemini API error {r.status_code}: {_error(r)}")
+        else:
+            name, r = last
+            raise ReviewError(f"Gemini API error {r.status_code} ({name}): {_error(r)}",
+                              503 if r.status_code in BUSY else 502)
     finally:
         MAX_CONCURRENT.release()
-    if r.status_code != 200:
-        try:
-            msg = r.json().get("error", {}).get("message") or r.text[:300]
-        except ValueError:
-            msg = r.text[:300]
-        raise ReviewError(f"Gemini API error {r.status_code}: {msg}")
     try:
         parts = r.json()["candidates"][0]["content"]["parts"]
         out = "".join(p.get("text", "") for p in parts)
@@ -201,4 +241,8 @@ def review(text: str) -> str:
         out = ""
     if not out.strip():
         raise ReviewError("Gemini returned an empty answer; try again.")
-    return out
+    return out, name
+
+
+def review(text: str) -> str:
+    return review_with_model(text)[0]

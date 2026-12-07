@@ -35,7 +35,7 @@ async def run(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     # the event loop so other requests and live streams aren't frozen meanwhile.
     d = await run_in_threadpool(lambda: ai_review.collect(raw_cursor(db)))
     try:
-        text = await run_in_threadpool(ai_review.review, ai_review.prompt(d))
+        text, used = await run_in_threadpool(ai_review.review_with_model, ai_review.prompt(d))
     except ai_review.ReviewError as e:
         raise HTTPException(e.status, str(e))
-    return {"text": text, "model": ai_review.model(), "generated_at": d["generated_at"], "snapshot": _kpis(d)}
+    return {"text": text, "model": used, "generated_at": d["generated_at"], "snapshot": _kpis(d)}

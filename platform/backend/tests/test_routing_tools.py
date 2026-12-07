@@ -137,3 +137,58 @@ def test_review_is_admin_only(client):
 
 def test_fleet_apps_requires_servers_permission(client):
     assert client.get("/api/servers/apps").status_code == 401
+
+
+class _Resp:
+    def __init__(self, status, text=""):
+        self.status_code, self.text = status, text
+
+    def json(self):
+        if self.status_code == 200:
+            return {"candidates": [{"content": {"parts": [{"text": self.text}]}}]}
+        return {"error": {"message": self.text}}
+
+
+def _gemini(monkeypatch, replies, fallbacks="lite-a,lite-b"):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_MODEL", "main")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", fallbacks)
+    calls = []
+
+    def fake(key, name, text):
+        calls.append(name)
+        return replies[name].pop(0)
+    monkeypatch.setattr(ai_review, "_call", fake)
+    return calls
+
+
+def test_review_retries_busy_model_then_falls_back(monkeypatch):
+    calls = _gemini(monkeypatch, {"main": [_Resp(503, "high demand"), _Resp(503, "high demand")],
+                                  "lite-a": [_Resp(404, "no longer available")], "lite-b": [_Resp(200, "fine")]})
+    assert ai_review.review_with_model("p", sleep=lambda s: None) == ("fine", "lite-b")
+    assert calls == ["main", "main", "lite-a", "lite-b"]
+
+
+def test_review_busy_once_then_ok(monkeypatch):
+    calls = _gemini(monkeypatch, {"main": [_Resp(429, "rate"), _Resp(200, "ok")]})
+    assert ai_review.review_with_model("p", sleep=lambda s: None) == ("ok", "main")
+    assert calls == ["main", "main"]
+
+
+def test_review_all_busy_is_503_and_bad_request_stops(monkeypatch):
+    _gemini(monkeypatch, {"main": [_Resp(503, "x"), _Resp(503, "x")], "lite": [_Resp(503, "y"), _Resp(503, "busy")]}, "lite")
+    with pytest.raises(ai_review.ReviewError) as e:
+        ai_review.review_with_model("p", sleep=lambda s: None)
+    assert e.value.status == 503 and "lite" in str(e.value) and "busy" in str(e.value)
+    calls = _gemini(monkeypatch, {"main": [_Resp(400, "bad key")]}, "lite")
+    with pytest.raises(ai_review.ReviewError) as e:
+        ai_review.review_with_model("p", sleep=lambda s: None)
+    assert calls == ["main"] and "bad key" in str(e.value)
+
+
+def test_review_models_defaults(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    assert ai_review.models() == ["gemini-flash-latest", "gemini-flash-lite-latest"]
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "")
+    assert ai_review.models() == ["gemini-flash-latest"]

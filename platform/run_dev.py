@@ -150,10 +150,18 @@ def main() -> int:
 
     try:
         while True:
-            for name, p in procs.items():
-                if p.poll() is not None:
-                    print(f"[run_dev] '{name}' exited with code {p.returncode} — stopping.")
-                    return p.returncode or 1
+            for name, p in list(procs.items()):
+                if p.poll() is None:
+                    continue
+                if name == "ingest":
+                    # The app and sign-in still work without it; only agent data stops arriving.
+                    print(f"[run_dev] The agent ingest API stopped (code {p.returncode}); the web app keeps running, "
+                          "but agents can't send data. If it timed out on the database, run: "
+                          "python platform/db_sessions.py")
+                    procs.pop(name)
+                    continue
+                print(f"[run_dev] '{name}' exited with code {p.returncode} — stopping.")
+                return p.returncode or 1
             time.sleep(1)
     except KeyboardInterrupt:
         print("\n[run_dev] Stopping...")

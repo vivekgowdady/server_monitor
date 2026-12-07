@@ -5,6 +5,7 @@ password was lost:
     python platform/reset_admin.py                 # user "admin", asks for the new password
     python platform/reset_admin.py alice           # another user (username or email)
     python platform/reset_admin.py --list          # list the users
+    python platform/reset_admin.py --check         # test a login the way the login page does
 
 Uses the database in the repo .env. The user is also re-enabled. Two-step sign-in is
 left as it is unless --no-2fa is given. Creates the admin if the database has no
@@ -23,7 +24,7 @@ try:
 except ImportError:
     pass
 
-from werkzeug.security import generate_password_hash  # noqa: E402
+from werkzeug.security import check_password_hash, generate_password_hash  # noqa: E402
 
 import db  # noqa: E402  (legacy helpers: same database settings as the apps)
 
@@ -31,8 +32,12 @@ import db  # noqa: E402  (legacy helpers: same database settings as the apps)
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
+    cfg = db.DB_CONFIG
+    print(f"Database: {cfg['dbname']} on {cfg['host']}:{cfg['port']} as {cfg['user']}")
     with db.get_db() as conn:
         cur = conn.cursor()
+        if "--check" in flags:
+            return check(cur)
         if "--list" in flags:
             cur.execute("SELECT username, email, role, is_active FROM webapp_users ORDER BY id")
             for r in cur.fetchall():
@@ -66,6 +71,33 @@ def main(argv: list[str]) -> int:
             if "--no-2fa" in flags:
                 cur.execute("UPDATE webapp_users SET totp_enabled = FALSE, totp_secret = NULL WHERE id = %s", (row["id"],))
             print(f"Password set for '{row['username']}'.")
+    return 0
+
+
+
+def check(cur) -> int:
+    """The login page's checks, one by one, saying which fails."""
+    ident = input("Username or email (as typed on the login page): ").strip()
+    pw = getpass.getpass("Password: ")
+    cur.execute("SELECT id, username, email, is_active, totp_enabled, password_hash FROM webapp_users "
+                "WHERE username = %s OR lower(email) = lower(%s) ORDER BY id", (ident, ident))
+    rows = cur.fetchall()
+    if not rows:
+        cur.execute("SELECT username FROM webapp_users WHERE lower(username) = lower(%s)", (ident,))
+        near = cur.fetchone()
+        print(f"FAIL: no user '{ident}'." + (f" Usernames are case-sensitive: it is '{near['username']}'." if near else
+                                             " Run with --list to see the users."))
+        return 1
+    u = rows[0]
+    if not check_password_hash(u["password_hash"], pw):
+        print(f"FAIL: wrong password for '{u['username']}'. Set a new one: python platform/reset_admin.py {u['username']}")
+        return 1
+    if not u["is_active"]:
+        print(f"FAIL: '{u['username']}' is disabled. python platform/reset_admin.py {u['username']} re-enables it.")
+        return 1
+    print(f"OK: '{u['username']}' can sign in" + (" (then asks for the two-step code)." if u["totp_enabled"] else "."))
+    print("If the page still says invalid, the backend uses a different database: compare the line above with "
+          "the POSTGRES_* settings it was started with, and restart run_dev.py after changing .env.")
     return 0
 
 

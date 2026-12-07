@@ -57,15 +57,6 @@ def _port(name: str, default: int) -> str:
 BACKEND_PORT = _port("PLATFORM_BACKEND_PORT", 8100)
 REPO = HERE.parent
 INGEST_DIR = REPO / "server"
-# The platform shares the legacy app's tables (webapp_users, app_settings, machine_registry ...),
-# which the legacy app creates when it starts. On a new database nothing has created them yet,
-# so create them (and the first admin) before the migrations, the way the legacy app does.
-LEGACY_TABLES = "; ".join((
-    "import logging", "logging.basicConfig(level=logging.INFO, format='[run_dev] %(message)s')",
-    "import db", "db.init_db()",
-    "from blueprints.dbmonitor import init_dbmonitor_tables", "init_dbmonitor_tables()",
-    "from blueprints.dvr import init_dvr_tables", "init_dvr_tables()",
-))
 INGEST_PORT = int(_port("API_PORT", 8000))
 WEB_PORT = _port("PLATFORM_WEB_PORT", 5173)
 
@@ -133,7 +124,9 @@ def main() -> int:
             return 1
 
     print("[run_dev] Preparing the shared tables...")
-    if subprocess.run([sys.executable, "-c", LEGACY_TABLES], cwd=REPO, env=env).returncode:
+    # The platform shares the legacy app's tables (webapp_users, app_settings, machine_registry ...);
+    # on a new database nothing has created them yet (see shared_tables.py).
+    if subprocess.run([sys.executable, str(HERE / "shared_tables.py")], cwd=REPO, env=env).returncode == 1:
         print("[run_dev] Could not prepare the database — check the database settings in .env")
         return 1
     print("[run_dev] Applying database migrations...")

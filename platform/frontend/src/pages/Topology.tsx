@@ -10,8 +10,9 @@ import TopologyWidgets from "../components/TopologyWidgets";
 import { api } from "../lib/api";
 import type { Summary } from "../lib/incidents";
 import { fmtAgo } from "../lib/format";
-import { every } from "../lib/poll";
-import { filterByStatus, filterByType, filterLinks, LAYERS, LAYOUTS, LINK_FILTERS, loadPrefs, metricLines, NODE_SIZES, OVERLAYS, overlayLevel, overlayText, overlayValue, savePrefs, sizeScale, STRUCTURAL, summarize, topBy,
+import { useLive } from "../lib/live";
+import { debounce, every } from "../lib/poll";
+import { filterByStatus, filterByType, filterLinks, LARGE_GRAPH, LAYERS, liveState, LAYOUTS, LINK_FILTERS, loadPrefs, metricLines, NODE_SIZES, OVERLAYS, overlayLevel, overlayText, overlayValue, savePrefs, sizeScale, STRUCTURAL, summarize, topBy,
   type LayoutKind, type LinkFilter, type Metrics, type NodeSize, type Overlay, type Prefs } from "../lib/topology";
 
 type Status = "up" | "down" | "warning" | "unknown";
@@ -186,9 +187,9 @@ function Minimap({ v, onCenter }: { v: MapView; onCenter: (x: number, y: number)
 
 type Filters = { types: Set<string>; setTypes: (t: Set<string>) => void; links: LinkFilter; setLinks: (l: LinkFilter) => void; available: string[] };
 
-function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details, filters }: {
+function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, failed, details, filters }: {
   nodes: TNode[]; edges: TEdge[]; sel: string | null; onSelect: (id: string | null) => void;
-  onRefresh: () => void; updated: Date | null; details: React.ReactNode; filters: Filters;
+  onRefresh: () => void; updated: Date | null; failed: string; details: React.ReactNode; filters: Filters;
 }) {
   const map = useRef<MapHandle>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -199,6 +200,9 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
   const [can, setCan] = useState({ undo: false, redo: false });
   const [mini, setMini] = useState<MapView | null>(null);
   useEffect(() => savePrefs(prefs), [prefs]);
+  const [now, setNow] = useState(() => Date.now());    // for the badge to turn "stale" without a new load
+  useEffect(() => every(() => setNow(Date.now()), 15000), []);
+  const state = liveState(updated, !!failed, Math.max(now, updated?.getTime() ?? 0));
   // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo node moves, unless typing in a field.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -224,12 +228,12 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
     setNote("Layout saved in this browser");
   };
   const resetLayout = () => { set({ positions: {} }); setRelayout((r) => r + 1); };
-  const exportSvg = () => {
-    const url = map.current?.exportSvg();
-    if (!url) return;
+  const exportImage = () => {
+    const img = map.current?.exportImage();
+    if (!img) return;
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `topology-${new Date().toISOString().slice(0, 10)}.svg`;
+    a.href = img.url;
+    a.download = `topology-${new Date().toISOString().slice(0, 10)}.${img.ext}`;
     a.click();
   };
   const toggleFull = () => {
@@ -294,10 +298,13 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, details
           {note && <span className="text-muted" role="status" style={{ fontSize: 12 }}>{note}</span>}
         </div>
         <div className="topo-tools">
-          <span className="live-badge" title="Device status comes from the monitoring checks; the map refreshes every 30 s">
-            <span className="pulse" />Live{updated ? ` · ${updated.toLocaleTimeString()}` : ""}</span>
+          <span className={`live-badge is-${state}`} role="status"
+                title={state === "offline" ? `Couldn't refresh: ${failed}. Showing the map as it was; retrying every 30 s.`
+                  : state === "stale" ? "No new data for over a minute (refreshes pause while the tab is hidden)"
+                  : "Device status comes from the monitoring checks; the map refreshes on every alert change and every 30 s"}>
+            <span className="pulse" />{state === "offline" ? "Offline" : state === "stale" ? "Stale" : "Live"}{updated ? ` · ${updated.toLocaleTimeString()}` : ""}</span>
           <button type="button" className="btn btn-sm btn-ghost" onClick={onRefresh}>Refresh</button>
-          <button type="button" className="btn btn-sm btn-ghost" title="Download the map as an SVG picture" onClick={exportSvg}>Export</button>
+          <button type="button" className="btn btn-sm btn-ghost" title={`Download the map as a picture (${nodes.length >= LARGE_GRAPH ? "PNG" : "SVG"})`} onClick={exportImage}>Export</button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={toggleFull}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
         </div>
       </div>
@@ -385,11 +392,24 @@ export default function Topology() {
   const [links, setLinks] = useState<LinkFilter>("all");
   const [alerts, setAlerts] = useState<number | null>(null);
   const [updated, setUpdated] = useState<Date | null>(null);
+  const busy = useRef(false);
+  const last = useRef("");
   const load = useCallback(() => {
-    api<Topo>("/topology").then((r) => { setTopo(r); setErr(""); setUpdated(new Date()); }).catch((e) => setErr(e.message));
+    if (busy.current) return;           // a refresh is already on its way: don't stack requests on a slow server
+    busy.current = true;
+    api<Topo>("/topology").then((r) => {
+      // Same answer as last time (the usual case): keep the old object so a large map isn't redrawn for nothing.
+      const body = JSON.stringify(r);
+      if (body !== last.current) { last.current = body; setTopo(r); }
+      setErr(""); setUpdated(new Date());
+    }).catch((e) => setErr(e.message || "network error")).finally(() => { busy.current = false; });
     api<Summary>("/incidents/summary").then((s) => setAlerts(s.open + s.acknowledged)).catch(() => setAlerts(null));
   }, []);
   useEffect(() => { load(); return every(load, 30000); }, [load]);
+  // Live: an incident opening or closing means a status changed; a burst of them is one refresh.
+  const soon = useMemo(() => debounce(load, 1500), [load]);
+  useEffect(() => soon.cancel, [soon]);
+  useLive("incidents", soon);
   const all = topo?.sites ?? [];
   const shown = all.filter((s) => kind === "all" || (kind === "problems" ? s.health === "down" || s.health === "warning" : s.kind === kind));
   const counts = useMemo(() => summarize(topo?.graph.nodes ?? [], topo?.graph.edges ?? []), [topo]);
@@ -445,7 +465,6 @@ export default function Topology() {
         {TABS.map(([k, l]) => <button key={k} className={`tab-btn${tab === k ? " active" : ""}`} onClick={() => go(k)}>{l}
           {topo && <span className="text-muted" style={{ marginLeft: 6, fontSize: 12 }}>{k === "map" ? topo.graph.nodes.length - 1 : k === "servers" ? topo.servers.length : all.length}</span>}</button>)}
       </div>
-      {err && <div className="flash-messages"><div className="flash danger">{err}</div></div>}
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head" style={{ marginBottom: 0, flexWrap: "wrap", gap: 10 }}>
           {tab === "sites" ? (
@@ -479,13 +498,17 @@ export default function Topology() {
         </div>
       </div>
 
-      {!topo ? <div className="text-muted">Loading…</div> : tab === "map" ? (
+      {!topo ? (err
+        ? <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }}><b>Couldn't load the topology</b>
+            {err}<button type="button" className="btn btn-sm" style={{ marginTop: 10 }} onClick={load}>Try again</button></div></div>
+        : <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }} role="status"><b>Loading the topology…</b>Servers, networks, devices and cloud resources</div></div>)
+      : tab === "map" ? (
         topo.graph.nodes.length <= 1 ? (
           <div className="panel"><div className="empty-chart" style={{ minHeight: 140 }}><b>Nothing to draw yet</b>
             Install the agent on a server, or add DVRs, network devices, cloud accounts or databases.</div></div>
         ) : (
           <>
-            <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated}
+            <MapWorkspace nodes={graph.nodes} edges={graph.edges} sel={sel} onSelect={setSel} onRefresh={load} updated={updated} failed={err}
                           filters={{ types, setTypes, links, setLinks, available }}
                           details={sel && <Details id={sel} topo={topo} onSelect={setSel} />} />
             <TopologyWidgets nodes={siteGraph.nodes} edges={siteGraph.edges} alerts={alerts} onSelect={showOnMap} />

@@ -8,6 +8,7 @@ Network topology and fleet analytics.
 """
 import ipaddress
 import re
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -119,12 +120,47 @@ def db_metrics(t: DbTarget) -> dict:
                    "cache_hit": snap.get("cache_hit"), "at": snap.get("checked_at")})
 
 
+# Only what the map reads from a server's metrics table: SELECT * also pulled services_info, top_processes and
+# the other large JSON columns (~25 kB a row), which made each server's query about 5x slower.
+FACT_COLUMNS = ("ts", "cpu_percent", "ram_percent", "disk_partitions", "net_bytes_recv", "net_bytes_sent",
+                "uptime_seconds", "system_info", "pm2_processes")
+FACTS_TTL = 10.0      # seconds; the page refreshes on every incident event and every 30 s, from every open tab
+COLUMNS_TTL = 600.0   # metrics tables only gain columns when the agent is upgraded
+_facts_cache: dict[str, tuple[float, dict]] = {}
+_columns_cache: dict[str, tuple[float, frozenset]] = {}
+
+
+def _columns(cur, table: str) -> frozenset:
+    """Column names of one metrics table (older tables lack some), cached."""
+    hit = _columns_cache.get(table)
+    if hit and time.monotonic() - hit[0] < COLUMNS_TTL:
+        return hit[1]
+    cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = %s", (table,))
+    cols = frozenset(r["column_name"] for r in cur.fetchall())
+    _columns_cache[table] = (time.monotonic(), cols)
+    return cols
+
+
 def _server_facts(cur, table: str) -> dict:
-    """Latest interfaces, apps, listening ports and metrics of one server (best effort)."""
+    """Latest interfaces, apps, listening ports and metrics of one server (best effort), cached for FACTS_TTL."""
+    hit = _facts_cache.get(table)
+    if hit and time.monotonic() - hit[0] < FACTS_TTL:
+        return hit[1]
+    facts = _read_server_facts(cur, table)
+    _facts_cache[table] = (time.monotonic(), facts)
+    return facts
+
+
+def _read_server_facts(cur, table: str) -> dict:
     facts: dict = {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None, "metrics": {}}
     cur.execute("SAVEPOINT topo")
     try:
-        cur.execute(sql.SQL("SELECT * FROM {} ORDER BY ts DESC LIMIT 2").format(sql.Identifier(table)))
+        have = _columns(cur, table)
+        cols = [c for c in FACT_COLUMNS if c in have]
+        if "ts" not in have:
+            raise LookupError(table)
+        cur.execute(sql.SQL("SELECT {} FROM {} ORDER BY ts DESC LIMIT 2").format(
+            sql.SQL(", ").join(map(sql.Identifier, cols)), sql.Identifier(table)))
         rows = cur.fetchall()
         r = rows[0] if rows else {}
         facts["metrics"] = server_metrics(rows)
@@ -133,7 +169,7 @@ def _server_facts(cur, table: str) -> dict:
         facts["nets"] = _server_nets(si.get("net_interfaces"))
         facts["os"] = si.get("os_name")
         facts["pm2"] = len(m.parse_pm2(r.get("pm2_processes")))
-        if "docker_info" in r:
+        if "docker_info" in have:
             cur.execute(sql.SQL("""SELECT docker_info FROM {} WHERE docker_info IS NOT NULL
                                    AND ts > NOW() - INTERVAL '1 hour' ORDER BY ts DESC LIMIT 1""").format(sql.Identifier(table)))
             d = cur.fetchone()

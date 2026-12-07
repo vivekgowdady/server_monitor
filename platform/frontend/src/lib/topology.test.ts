@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { circularLayout, filterByStatus, filterByType, filterLinks, trafficFlows, forceLayout, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
+import { busiestFlows, crowdScale, LARGE_GRAPH, liveState, showsLabel, type Flow, type GEdge, circularLayout, filterByStatus, filterByType, filterLinks, trafficFlows, forceLayout, gridLayout, hierarchyLayout, loadPrefs, metricLines, overlayLevel, overlayText, overlayValue, parents, savePrefs, sizeScale, summarize, topBy, type GNode, type Status } from "./topology";
 
 const n = (id: string, type: string, status: Status = "unknown"): GNode => ({ id, type, status, name: id, detail: "" });
 // hub → site A → server 1 → subnet → camera (down); site A → router (up); site B → server 2 (warning); lone device not linked
@@ -195,5 +195,61 @@ describe("trafficFlows", () => {
     expect(f.get("site:A>srv")).toMatchObject({ dir: 1, ms: 700 });           // 2 MB/s in, device is the link's target
     expect(f.get("net>cam")).toMatchObject({ dir: -1, ms: 1400 });            // camera mostly sending
     expect(f.get("site:A>srv")!.text).toBe("↓ 2.0 MB/s ↑ 10.0 KB/s");
+  });
+});
+
+describe("large maps", () => {
+  const flow = (kbs: number): Flow => ({ dir: 1, kbs, ms: 1400, text: `${kbs}` });
+  it("animates only the busiest links", () => {
+    const flows = new Map([["a>b", flow(5)], ["c>d", flow(900)], ["e>f", flow(60)], ["g>h", flow(2000)]]);
+    expect(busiestFlows(flows, 10)).toBe(flows);
+    expect([...busiestFlows(flows, 2).keys()]).toEqual(["g>h", "c>d"]);
+  });
+  it("labels the main nodes only, but always the focused ones", () => {
+    const big = LARGE_GRAPH + 10, huge = 3 * LARGE_GRAPH;
+    expect(showsLabel(n("s", "site"), huge, false)).toBe(true);
+    expect(showsLabel(n("v", "server"), big, false)).toBe(true);
+    expect(showsLabel(n("v", "server"), huge, false)).toBe(false);
+    expect(showsLabel(n("c", "camera"), big, false)).toBe(false);
+    expect(showsLabel(n("c", "camera"), big, true)).toBe(true);
+    expect(showsLabel(n("c", "camera"), 50, false)).toBe(true);
+    expect(showsLabel(n("net", "subnet"), 50, false)).toBe(true);
+    expect(showsLabel(n("net", "subnet"), 100, false)).toBe(false);
+  });
+});
+
+describe("liveState", () => {
+  const t0 = new Date("2026-12-05T10:00:00Z");
+  it("is live after a recent refresh, stale after two missed ones, offline when the last one failed", () => {
+    expect(liveState(null, false, t0.getTime())).toBe("live");
+    expect(liveState(t0, false, t0.getTime() + 40000)).toBe("live");
+    expect(liveState(t0, false, t0.getTime() + 70000)).toBe("stale");
+    expect(liveState(t0, true, t0.getTime() + 1000)).toBe("offline");
+  });
+});
+
+describe("crowdScale / large force layout", () => {
+  it("leaves small maps alone and shrinks crowded ones, within limits", () => {
+    expect(crowdScale(100, 1360, 580)).toBe(1);
+    const s = crowdScale(2000, 1360, 580);
+    expect(s).toBeGreaterThan(0.3);
+    expect(s).toBeLessThan(1);
+    expect(crowdScale(100000, 1360, 580)).toBe(0.3);
+  });
+  it("lays out a large network compactly, in the canvas's shape, without overlaps piling up", () => {
+    const nodes: GNode[] = [n("hub", "hub")], edges: GEdge[] = [];
+    for (let i = 0; nodes.length < LARGE_GRAPH + 100; i++) {
+      nodes.push(n(`net${i}`, "subnet")); edges.push({ source: "hub", target: `net${i}` });
+      for (let k = 0; k < 9; k++) { nodes.push(n(`d${i}.${k}`, "camera")); edges.push({ source: `net${i}`, target: `d${i}.${k}` }); }
+    }
+    const p = forceLayout(nodes, edges, 1360, 580);
+    expect(p.size).toBe(nodes.length);
+    const xs = [...p.values()].map((q) => q[0]), ys = [...p.values()].map((q) => q[1]);
+    const aspect = (Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys));
+    expect(aspect).toBeGreaterThan(1.6);                           // wide, like the canvas, not a strip or a ball
+    expect(aspect).toBeLessThan(3.5);
+    const spots = new Set([...p.values()].map(([x, y]) => `${Math.round(x / 5)},${Math.round(y / 5)}`));
+    expect(spots.size).toBeGreaterThan(nodes.length * 0.95);        // nodes spread out, not stacked
+    expect(forceLayout(nodes, edges, 1360, 580)).toEqual(p);        // deterministic
   });
 });

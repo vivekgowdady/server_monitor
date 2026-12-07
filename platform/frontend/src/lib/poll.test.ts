@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { every } from "./poll";
+import { debounce, every } from "./poll";
 
 // Minimal stand-in for `document` (tests run in Node): visibility + events.
 class FakeDoc extends EventTarget { hidden = false; }
@@ -48,5 +48,19 @@ describe("every", () => {
     vi.advanceTimersByTime(5000);
     setHidden(false);
     expect(fn).not.toHaveBeenCalled();
+  });
+});
+
+describe("debounce", () => {
+  it("runs once after a burst, and not at all once cancelled", () => {
+    const fn = vi.fn();
+    const d = debounce(fn, 1500);
+    d(); vi.advanceTimersByTime(1000); d(); d();
+    vi.advanceTimersByTime(1400);
+    expect(fn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(fn).toHaveBeenCalledTimes(1);
+    d(); d.cancel(); vi.advanceTimersByTime(5000);
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

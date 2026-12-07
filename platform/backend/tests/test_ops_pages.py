@@ -228,3 +228,59 @@ def test_topology_nodes_carry_metrics(client, db_session):
     assert sw["metrics"]["latency_ms"] == 3.0 and sw["metrics"]["loss_pct"] == 0.0
     assert next(e for e in g["edges"] if e["target"] == sw["id"])["metrics"]["latency_ms"] == 3.0
     assert all(isinstance(n["metrics"], dict) for n in g["nodes"]) and all(isinstance(e["metrics"], dict) for e in g["edges"])
+
+
+class _FakeCursor:
+    """Just enough of a psycopg2 dict cursor for _server_facts: records every statement it is given."""
+
+    def __init__(self, columns):
+        self.columns, self.sql, self._rows = columns, [], []
+
+    def execute(self, q, params=None):
+        s = q if isinstance(q, str) else _compose(q)
+        self.sql.append(s)
+        if "information_schema" in s:
+            self._rows = [{"column_name": c} for c in self.columns]
+        elif s.startswith("SELECT") and "ORDER BY ts DESC LIMIT 2" in s:
+            self._rows = [{"ts": datetime(2026, 12, 5, 10, 0, 1, tzinfo=timezone.utc), "cpu_percent": 12.5, "ram_percent": 40.0}]
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+def test_server_facts_reads_only_needed_columns_and_caches(monkeypatch):
+    """The map's per-server query names its columns (no SELECT * of the big JSON ones), skips columns an older
+    table lacks, and a second request within FACTS_TTL doesn't query again."""
+    from app.api import insights
+    from app.services import inventory as inv_svc
+    monkeypatch.setattr(inv_svc, "latest", lambda cur, table: (None, None))
+    monkeypatch.setattr(insights, "_facts_cache", {})
+    monkeypatch.setattr(insights, "_columns_cache", {})
+    cur = _FakeCursor(["id", "ts", "cpu_percent", "ram_percent", "services_info", "top_processes"])   # no system_info etc.
+    facts = insights._server_facts(cur, "machine_a")
+    assert facts["metrics"]["cpu"] == 12.5 and facts["metrics"]["ram"] == 40.0
+    select = next(s for s in cur.sql if "LIMIT 2" in s)
+    assert "*" not in select and '"cpu_percent"' in select
+    assert "services_info" not in select and "top_processes" not in select and "system_info" not in select
+    n = len(cur.sql)
+    assert insights._server_facts(cur, "machine_a") == facts and len(cur.sql) == n          # cached
+    monkeypatch.setattr(insights, "FACTS_TTL", 0.0)
+    insights._server_facts(cur, "machine_a")
+    assert len(cur.sql) > n and sum("information_schema" in s for s in cur.sql) == 1        # columns still cached
+
+
+def _compose(c) -> str:
+    """Render a psycopg2 sql.Composed without a connection (identifiers double-quoted)."""
+    from psycopg2 import sql as psql
+    if isinstance(c, psql.Composed):
+        return "".join(_compose(x) for x in c.seq)
+    if isinstance(c, psql.Identifier):
+        return ".".join(f'"{s}"' for s in c.strings)
+    if isinstance(c, psql.SQL):
+        return c.string
+    return str(c)

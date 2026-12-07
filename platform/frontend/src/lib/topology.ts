@@ -90,14 +90,17 @@ export function hierarchyLayout(nodes: GNode[], edges: GEdge[], width: number, h
  * keeps the graph round. Runs to completion here, so the map gets finished positions that always fit the view
  * (the chart's own live force layout lets nodes drift off the canvas). Deterministic: the same network gives the
  * same picture. `seeds` keeps known nodes near where they were. O(n² × iterations), with fewer iterations for
- * bigger networks (about 60 M steps at most).
+ * bigger networks (about 60 M steps at most). From LARGE_GRAPH nodes on it starts from a compact spiral (in tree
+ * order, so a subtree starts together) and only nearby nodes push each other (a grid of cells): O(n × iterations).
  */
 export function forceLayout(nodes: GNode[], edges: GEdge[], width: number, height: number, seeds?: Map<string, Pos>): Map<string, Pos> {
   const n = nodes.length;
   const out = new Map<string, Pos>();
   if (n === 0) return out;
   const index = new Map(nodes.map((x, i) => [x.id, i]));
-  const start = hierarchyLayout(nodes, edges, width, height);
+  const large = n >= LARGE_GRAPH;
+  const k = Math.max(40, Math.sqrt((Math.max(width, 400) * Math.max(height, 300)) / n) * 0.75);   // ideal spacing
+  const start = large ? spiralLayout(nodes, edges, width, height, k) : hierarchyLayout(nodes, edges, width, height);
   const px = new Float64Array(n), py = new Float64Array(n);
   nodes.forEach((x, i) => {
     const p = seeds?.get(x.id) ?? start.get(x.id) ?? [0, 0];
@@ -109,20 +112,41 @@ export function forceLayout(nodes: GNode[], edges: GEdge[], width: number, heigh
     const a = index.get(e.source), b = index.get(e.target);
     if (a !== undefined && b !== undefined && a !== b) links.push([a, b]);
   }
-  const k = Math.max(40, Math.sqrt((Math.max(width, 400) * Math.max(height, 300)) / n) * 0.75);   // ideal spacing
-  const iterations = Math.max(40, Math.min(300, Math.round(6e7 / (n * n + 1))));
+  const iterations = large ? 120 : Math.max(40, Math.min(300, Math.round(6e7 / (n * n + 1))));
   const dx = new Float64Array(n), dy = new Float64Array(n);
-  let temp = Math.max(width, height) / 8;
+  let temp = large ? k * 2 : Math.max(width, height) / 8;
   // The pull toward the middle is weaker sideways on a wide canvas, so the map takes the canvas's shape
   // instead of a circle that would have to be shrunk to fit the height.
   const gravity = 0.05 * (k / 40);
+  const cell = 2 * k, cut2 = cell * cell;
   const squash = Math.min(1, Math.max(0.25, (height / Math.max(width, 1)) ** 2));
   for (let it = 0; it < iterations; it++) {
     dx.fill(0); dy.fill(0);
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const push = (i: number, j: number) => {
       const vx = px[i] - px[j], vy = py[i] - py[j];
-      const f = (k * k) / Math.max(vx * vx + vy * vy, 0.01);
+      const d2 = vx * vx + vy * vy;
+      if (large && d2 > cut2) return;
+      const f = (k * k) / Math.max(d2, 0.01);
       dx[i] += vx * f; dy[i] += vy * f; dx[j] -= vx * f; dy[j] -= vy * f;
+    };
+    if (!large) {
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) push(i, j);
+    } else {
+      // Cells of side 2k: each node only meets the nodes in its own and the 8 surrounding cells.
+      const cells = new Map<number, number[]>();
+      const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+      for (let i = 0; i < n; i++) {
+        const c = key(Math.floor(px[i] / cell), Math.floor(py[i] / cell));
+        const list = cells.get(c);
+        if (list) list.push(i); else cells.set(c, [i]);
+      }
+      for (let i = 0; i < n; i++) {
+        const cx = Math.floor(px[i] / cell), cy = Math.floor(py[i] / cell);
+        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+          const list = cells.get(key(cx + ox, cy + oy));
+          if (list) for (const j of list) if (j > i) push(i, j);
+        }
+      }
     }
     for (const [a, b] of links) {
       const vx = px[a] - px[b], vy = py[a] - py[b];
@@ -139,7 +163,46 @@ export function forceLayout(nodes: GNode[], edges: GEdge[], width: number, heigh
     }
     temp = Math.max(1, temp * 0.96);
   }
+  if (large) {
+    // Springs pull a big tree into a ball; stretch it to the canvas's shape (same area) so it fills the view.
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < n; i++) { x0 = Math.min(x0, px[i]); x1 = Math.max(x1, px[i]); y0 = Math.min(y0, py[i]); y1 = Math.max(y1, py[i]); }
+    const want = Math.min(2.5, Math.max(1, width / Math.max(height, 1))), have = Math.max(x1 - x0, 1) / Math.max(y1 - y0, 1);
+    const f = Math.sqrt(Math.max(1, want / have));
+    for (let i = 0; i < n; i++) { px[i] *= f; py[i] /= f; }
+  }
   nodes.forEach((x, i) => out.set(x.id, [Math.round(px[i] * 10) / 10, Math.round(py[i] * 10) / 10]));
+  return out;
+}
+
+/**
+ * Seed for a large force layout: nodes in tree order (depth first from the hub, so a subtree is consecutive) on a
+ * sunflower spiral about `k` apart, stretched to the canvas's shape.
+ */
+function spiralLayout(nodes: GNode[], edges: GEdge[], width: number, height: number, k: number): Map<string, Pos> {
+  const up = parents(nodes, edges);
+  const kids = new Map<string, string[]>();
+  for (const x of nodes) { const p = up.get(x.id); if (p) { const l = kids.get(p); if (l) l.push(x.id); else kids.set(p, [x.id]); } }
+  const order: string[] = [], seen = new Set<string>();
+  const roots = [...nodes.filter((x) => x.type === "hub"), ...nodes.filter((x) => x.type !== "hub" && !up.has(x.id))];
+  for (const r of roots) {
+    const stack = [r.id];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id); order.push(id);
+      const l = kids.get(id);
+      if (l) for (let i = l.length - 1; i >= 0; i--) stack.push(l[i]);
+    }
+  }
+  for (const x of nodes) if (!seen.has(x.id)) order.push(x.id);
+  const stretch = Math.sqrt(Math.min(2.5, Math.max(1, width / Math.max(height, 1))));
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const out = new Map<string, Pos>();
+  order.forEach((id, i) => {
+    const r = k * 0.6 * Math.sqrt(i), a = i * golden;
+    out.set(id, [width / 2 + r * Math.cos(a) * stretch, height / 2 + r * Math.sin(a) / stretch]);
+  });
   return out;
 }
 
@@ -245,6 +308,48 @@ export function trafficFlows(nodes: GNode[], edges: GEdge[]): Map<string, Flow> 
                    text: `↓ ${fmtKbs(rx)} ↑ ${fmtKbs(tx)}` });
   }
   return out;
+}
+
+/**
+ * Above this many nodes the map draws on a canvas instead of SVG, skips update animations, animates only the
+ * busiest links and labels only the main nodes: measured in Edge, 2 000 nodes as SVG blocked the page for seconds.
+ */
+export const LARGE_GRAPH = 400;
+/** The most links whose dashes move at once on a large map. */
+export const MAX_FLOWS = 150;
+
+/**
+ * Symbol size factor for a large map, so nodes don't pile on each other when the whole map is fitted on the
+ * canvas: about 80 % of the room each node gets, against the 26 px of a medium server; never below 0.3.
+ * 1 for maps under LARGE_GRAPH. (Symbols grow again as the user zooms in.)
+ */
+export function crowdScale(n: number, width: number, height: number): number {
+  if (n < LARGE_GRAPH) return 1;
+  const room = Math.sqrt((Math.max(width, 1) * Math.max(height, 1)) / n);
+  return Math.min(1, Math.max(0.3, (room * 0.8) / 26));
+}
+
+/** The `max` flows carrying the most traffic (all of them when there are no more than that). */
+export function busiestFlows(flows: Map<string, Flow>, max = MAX_FLOWS): Map<string, Flow> {
+  if (flows.size <= max) return flows;
+  return new Map([...flows].sort((a, b) => b[1].kbs - a[1].kbs).slice(0, max));
+}
+
+/**
+ * Whether a node gets a label. Networks only on small maps; on a large map just the hub, sites and cloud regions
+ * (and servers when they fit), plus the selected node and its neighbours.
+ */
+export function showsLabel(n: GNode, total: number, focus: boolean): boolean {
+  if (focus) return true;
+  if (total >= LARGE_GRAPH) return n.type === "hub" || n.type === "site" || n.type === "cloud-region" || (n.type === "server" && total < 2 * LARGE_GRAPH);
+  return n.type !== "subnet" || total < 60;
+}
+
+/** The Live badge: fresh data, data older than two refreshes, or the last refresh failed (the map stays as it was). */
+export type LiveState = "live" | "stale" | "offline";
+export function liveState(updated: Date | null, failed: boolean, now = Date.now(), every = 30000): LiveState {
+  if (failed) return "offline";
+  return updated && now - updated.getTime() > 2 * every + 5000 ? "stale" : "live";
 }
 
 export type Counts = { devices: number; connections: number } & Record<Status, number>;

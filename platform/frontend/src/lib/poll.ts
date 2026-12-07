@@ -17,6 +17,15 @@ export function every(fn: () => unknown, ms: number): () => void {
 }
 
 /**
+ * `fn` once, `ms` after the last of a burst of calls (e.g. a run of live events), with `cancel` for unmounting.
+ */
+export function debounce(fn: () => unknown, ms: number): (() => void) & { cancel: () => void } {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const call = () => { clearTimeout(t); t = setTimeout(() => { t = undefined; fn(); }, ms); };
+  return Object.assign(call, { cancel: () => clearTimeout(t) });
+}
+
+/**
  * Run `fn` now and then every `ms` (see `every`). `fn` should be stable
  * (useCallback): a new function restarts the timer.
  */

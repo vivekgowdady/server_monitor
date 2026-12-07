@@ -98,3 +98,8 @@ span.topo-stat{margin-left:4px;}
 .topo-minimap{position:absolute;right:16px;bottom:62px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;cursor:crosshair;
   box-shadow:0 4px 14px rgba(0,0,0,.12);touch-action:none;}
 @media (max-width: 700px){ .topo-minimap{display:none;} }
+/* Topology Live badge: amber when the data is old, red when the last refresh failed (the map stays as it was). */
+.live-badge.is-stale{color:var(--yellow);}
+.live-badge.is-stale .pulse{background:var(--yellow);animation:none;}
+.live-badge.is-offline{color:var(--red);}
+.live-badge.is-offline .pulse{background:var(--red);animation:none;}

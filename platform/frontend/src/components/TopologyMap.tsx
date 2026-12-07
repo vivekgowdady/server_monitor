@@ -2,13 +2,13 @@
 import * as echarts from "echarts/core";
 import { GraphChart } from "echarts/charts";
 import { LegendComponent, TooltipComponent } from "echarts/components";
-import { SVGRenderer } from "echarts/renderers";
+import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { circularLayout, DEFAULT_LAYERS, forceLayout, gridLayout, hierarchyLayout, metricLines, trafficFlows, type Flow, type Layer, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
+import { busiestFlows, circularLayout, crowdScale, DEFAULT_LAYERS, LARGE_GRAPH, showsLabel, forceLayout, gridLayout, hierarchyLayout, metricLines, trafficFlows, type Flow, type Layer, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
 
-echarts.use([GraphChart, LegendComponent, TooltipComponent, SVGRenderer]);
+echarts.use([GraphChart, LegendComponent, TooltipComponent, SVGRenderer, CanvasRenderer]);
 
 export type TNode = { id: string; type: string; name: string; status: "up" | "down" | "warning" | "unknown"; detail: string; link: string | null; engine?: string; metrics?: Metrics };
 export type TEdge = { source: string; target: string; kind: string; status: string | null; label: string; metrics?: Metrics };
@@ -35,8 +35,8 @@ export const TYPE_NAME: Record<string, string> = { hub: "Monitoring server", sit
 export type MapHandle = {
   zoomBy: (factor: number) => void;
   fit: () => void;
-  /** The map as an SVG data URL, or null before it is drawn. */
-  exportSvg: () => string | null;
+  /** The map as a picture: SVG, or PNG for a large map (drawn on a canvas); null before it is drawn. */
+  exportImage: () => { url: string; ext: "svg" | "png" } | null;
   /** Where every node is now (data coordinates), for saving a manual layout. */
   positions: () => Record<string, Pos>;
   /** Pan so this data point is in the middle (minimap clicks). */
@@ -118,6 +118,9 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
   { nodes, edges, selected, onSelect, height, layout = "force", scale = 1, labels = true, overlay = "status", saved, relayout = 0,
     layers = DEFAULT_LAYERS, onView, onHistory }, handle) {
   const ref = useRef<HTMLDivElement>(null);
+  // A large map is drawn on a canvas (SVG with thousands of elements blocks the page); switching renderer
+  // means a new chart, so it only happens when the map crosses LARGE_GRAPH.
+  const big = nodes.length >= LARGE_GRAPH;
   const chart = useRef<echarts.ECharts | null>(null);
   const drawn = useRef<string | null>(null);     // layout + relayout of the last full draw
   const select = useRef(onSelect);
@@ -171,7 +174,12 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
       c.setOption({ series: [{ zoom: Math.min(8, Math.max(0.1, z * f)) }] });
     },
     fit: () => setFitReq((n) => n + 1),
-    exportSvg: () => chart.current?.getDataURL({ type: "svg", backgroundColor: token("--bg2") || "#fff" }) ?? null,
+    exportImage: () => {
+      const c = chart.current;
+      if (!c) return null;
+      const ext = big ? "png" : "svg";
+      return { url: c.getDataURL({ type: ext, pixelRatio: big ? 2 : 1, backgroundColor: token("--bg2") || "#fff" }), ext };
+    },
     positions: () => (chart.current ? Object.fromEntries(readPositions(chart.current)) : {}),
     centerOn: (x, y) => { chart.current?.setOption({ series: [{ center: [x, y] }] }); tellView(); },
     undo: () => step(-1),
@@ -180,7 +188,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
 
   useEffect(() => {
     if (!ref.current) return;
-    const c = echarts.init(ref.current, undefined, { renderer: "svg" });
+    const c = echarts.init(ref.current, undefined, { renderer: big ? "canvas" : "svg" });
     chart.current = c;
     c.on("click", (p) => { if (p.dataType === "node") select.current((p.data as { id: string }).id); });
     c.getZr().on("click", (e) => { if (!e.target) select.current(null); });
@@ -202,8 +210,13 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     const ro = new ResizeObserver(() => c.resize());
     ro.observe(ref.current);
     const unfix = fixZoomedPointer(ref.current);
-    return () => { cancelAnimationFrame(frame.current); unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = null; };
-  }, []);
+    return () => {
+      // Moving to the other renderer: the new chart starts with the nodes where they were.
+      const keep = readPositions(c);
+      if (keep.size) forced.current = keep;
+      cancelAnimationFrame(frame.current); unfix(); ro.disconnect(); c.dispose(); chart.current = null; drawn.current = null;
+    };
+  }, [big]);
 
   useEffect(() => {
     const c = chart.current;
@@ -229,11 +242,13 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     fitDone.current = fitReq;
     const at = (id: string): Pos => pos.get(id) ?? placed?.get(id) ?? [0, 0];
     const box = viewBox(nodes.map((n) => at(n.id)), c.getWidth(), c.getHeight());
-    const flows = layers.flow || layers.flowText ? trafficFlows(nodes, edges) : new Map<string, Flow>();
+    const all = layers.flow || layers.flowText ? trafficFlows(nodes, edges) : new Map<string, Flow>();
+    const flows = big ? busiestFlows(all) : all;
+    const sized = scale * crowdScale(nodes.length, w, h);
     const neighbours = new Set<string>();
     if (selected) for (const e of edges) { if (e.source === selected) neighbours.add(e.target); if (e.target === selected) neighbours.add(e.source); }
     c.setOption({
-      animationDurationUpdate: 300,
+      animation: !big, animationDurationUpdate: 300,
       tooltip: {
         backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text"), fontSize: 12 },
         formatter: (p: { dataType: string; data: TNode & TEdge }) => {
@@ -252,12 +267,13 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
                  formatter: (p: { data: { name: string; reading?: string; address?: string } }) =>
                    [p.data.name, p.data.address, p.data.reading].filter(Boolean).join("\n") },
         labelLayout: { hideOverlap: true },
-        emphasis: { focus: "adjacency", lineStyle: { width: 3 } },
+        // Hover-highlighting a neighbourhood restyles every element: too slow on a large map (selection still does it).
+        emphasis: { focus: big ? "none" : "adjacency", lineStyle: { width: 3 } },
         lineStyle: { color: border, width: 1.4, curveness: layout === "circular" ? 0.25 : 0.06, opacity: 0.9 },
         data: nodes.map((n) => {
           const cat = catOf(n.type), def = CATEGORIES[cat];
           const dim = selected && n.id !== selected && !neighbours.has(n.id);
-          const size = Math.round(def.size * scale);
+          const size = Math.max(4, Math.round(def.size * sized));
           const [x, y] = at(n.id);
           // Metric view: border by the reading's zone; nodes without that reading fade back.
           const value = overlay === "status" ? null : overlayValue(n.metrics, overlay);
@@ -272,7 +288,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
             x, y,
             itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : plain || unmeasured || n.status === "unknown" ? 1 : 3,
                          opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
-            label: { show: labels && (n.type !== "subnet" || !!selected || nodes.length < 60 || n.id === selected), opacity: dim ? 0.3 : 1,
+            label: { show: labels && showsLabel(n, nodes.length, n.id === selected || neighbours.has(n.id)), opacity: dim ? 0.3 : 1,
                      fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
           };
         }),
@@ -296,7 +312,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
     animateFlows(c, flowOn.current);
     tellView();
     // `saved` is left out on purpose: it is only read on a full draw (a layout or relayout change).
-  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout, fitReq, tick, layers]);
+  }, [nodes, edges, selected, layout, scale, labels, overlay, relayout, fitReq, tick, layers, big]);
 
   return <div ref={ref} style={{ height, width: "100%" }} />;
 });

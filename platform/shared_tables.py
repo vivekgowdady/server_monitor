@@ -51,6 +51,7 @@ def main() -> int:
     import psycopg2
 
     import db
+    db.DB_CONFIG["application_name"] = "infrapulse-shared_tables"
     db.DB_CONFIG["options"] = f"{db.DB_CONFIG.get('options', '')} -c lock_timeout={LOCK_TIMEOUT}".strip()
     for name, tables, target in PARTS:
         with db.get_db() as conn:

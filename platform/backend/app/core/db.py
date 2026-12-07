@@ -20,7 +20,8 @@ def get_engine():
         _engine = create_engine(
             get_settings().database_url,
             pool_size=5, max_overflow=5, pool_pre_ping=True,
-            connect_args={"options": "-c timezone=Asia/Kolkata"},
+            connect_args={"options": "-c timezone=Asia/Kolkata",
+                          "application_name": "infrapulse-platform"},
         )
         _SessionLocal = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
     return _engine

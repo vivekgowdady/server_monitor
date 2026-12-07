@@ -24,6 +24,8 @@ except ImportError:
 
 import db  # noqa: E402
 
+db.DB_CONFIG["application_name"] = "infrapulse-db_sessions"
+
 SQL = """
 SELECT a.pid, coalesce(nullif(a.application_name, ''), '?') AS app, coalesce(host(a.client_addr), 'local') AS client,
        a.usename AS db_user, a.state, a.wait_event_type = 'Lock' AS waiting,
@@ -45,23 +47,27 @@ STALE = 60          # seconds a transaction may sit idle before startup calls it
 def startup(cur, rows) -> int:
     """Run by run_dev.py before it starts anything: sessions idle in a transaction for over a
     minute while holding shared tables would make the ingest API and sign-in hang. Offer to end them."""
-    # Idle in a transaction, or waiting for a lock (e.g. an earlier run's startup ALTER TABLE still
-    # queued; everything else on that table queues behind it), for over a minute.
-    stuck = [r for r in rows if ((r["state"] or "").startswith("idle in transaction") or r["waiting"])
+    # Only sessions sitting idle in a transaction cause this. Sessions merely waiting behind them are
+    # victims (possibly another app on the same database, e.g. the old server): never offered.
+    stuck = [r for r in rows if (r["state"] or "").startswith("idle in transaction")
              and r["age"].total_seconds() > STALE and SHARED & set(r["tables"])]
     if not stuck:
         return 0
-    print("[run_dev] These database sessions have been stuck for over a minute (idle in a transaction, or")
-    print("[run_dev] waiting for a lock) on tables the apps need, so the ingest API and sign-in would wait too:")
+    waiting = [r for r in rows if r["waiting"]]
+    print("[run_dev] These sessions have sat idle in a transaction for over a minute on tables the apps need,")
+    print(f"[run_dev] so {len(waiting)} other session(s) (ingest startup, sign-in ...) are waiting behind them:")
     for r in stuck:
-        print(f"[run_dev]   pid {r['pid']}  {r['app']}  from {r['client']}  idle {r['age']}  ({','.join(r['tables'][:4])})")
+        mine = "  <- InfraPulse tool / run_dev" if r["app"].startswith("infrapulse") else ""
+        print(f"[run_dev]   pid {r['pid']}  {r['app']}  from {r['client']}  idle {r['age']}  ({','.join(r['tables'][:4])}){mine}")
         print(f"[run_dev]     last query: {r['query']}")
+    print("[run_dev] Usually a program left waiting in another terminal (a password prompt, a stopped run):")
+    print("[run_dev] closing it frees them. Ending a session only drops that one connection.")
     try:
-        ok = input("[run_dev] End them? Their programs lose that connection and reconnect. [Y/n] ").strip().lower() in ("", "y", "yes")
+        ok = input("[run_dev] End these sessions now? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         ok = False
     if not ok:
-        print("[run_dev] Left as they are; sign-in may hang until they end.")
+        print("[run_dev] Left as they are; the ingest API and sign-in may wait until they end.")
         return 0
     for r in stuck:
         cur.execute("SELECT pg_terminate_backend(%s) AS ok", (r["pid"],))

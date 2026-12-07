@@ -66,6 +66,7 @@ env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
            API_PORT=str(INGEST_PORT))
 # Local dev runs over plain http, so the session cookie can't be Secure.
 env.setdefault("SESSION_COOKIE_SECURE", "0")
+env.setdefault("PGAPPNAME", "infrapulse-run_dev")      # names their database sessions
 
 procs: dict[str, subprocess.Popen] = {}
 _lock = threading.Lock()

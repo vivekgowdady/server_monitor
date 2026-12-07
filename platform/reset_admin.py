@@ -28,6 +28,8 @@ from werkzeug.security import check_password_hash, generate_password_hash  # noq
 
 import db  # noqa: E402  (legacy helpers: same database settings as the apps)
 
+db.DB_CONFIG["application_name"] = "infrapulse-reset_admin"   # names its database session
+
 
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
@@ -51,14 +53,18 @@ def main(argv: list[str]) -> int:
             if who != "admin" or cur.fetchone()["n"]:
                 print(f"No user '{who}'. Run with --list to see the users.")
                 return 1
-        pw = getpass.getpass(f"New password for {row['username'] if row else 'admin (new)'}: ")
-        if len(pw) < 8:
-            print("Use at least 8 characters.")
-            return 1
-        if getpass.getpass("Again: ") != pw:
-            print("The two passwords differ.")
-            return 1
-        h = generate_password_hash(pw)
+    # Ask with no transaction open: one left open while someone types (or walks away) keeps
+    # webapp_users locked, and sign-in and the apps' startup wait behind it.
+    pw = getpass.getpass(f"New password for {row['username'] if row else 'admin (new)'}: ")
+    if len(pw) < 8:
+        print("Use at least 8 characters.")
+        return 1
+    if getpass.getpass("Again: ") != pw:
+        print("The two passwords differ.")
+        return 1
+    h = generate_password_hash(pw)
+    with db.get_db() as conn:
+        cur = conn.cursor()
         if row is None:
             cur.execute("""
                 INSERT INTO webapp_users (username, email, password_hash, role, is_active,

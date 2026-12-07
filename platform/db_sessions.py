@@ -45,12 +45,14 @@ STALE = 60          # seconds a transaction may sit idle before startup calls it
 def startup(cur, rows) -> int:
     """Run by run_dev.py before it starts anything: sessions idle in a transaction for over a
     minute while holding shared tables would make the ingest API and sign-in hang. Offer to end them."""
-    stuck = [r for r in rows if (r["state"] or "").startswith("idle in transaction")
+    # Idle in a transaction, or waiting for a lock (e.g. an earlier run's startup ALTER TABLE still
+    # queued; everything else on that table queues behind it), for over a minute.
+    stuck = [r for r in rows if ((r["state"] or "").startswith("idle in transaction") or r["waiting"])
              and r["age"].total_seconds() > STALE and SHARED & set(r["tables"])]
     if not stuck:
         return 0
-    print("[run_dev] These database sessions have been idle in a transaction for over a minute and hold tables")
-    print("[run_dev] the apps need, so the ingest API and sign-in would wait for them:")
+    print("[run_dev] These database sessions have been stuck for over a minute (idle in a transaction, or")
+    print("[run_dev] waiting for a lock) on tables the apps need, so the ingest API and sign-in would wait too:")
     for r in stuck:
         print(f"[run_dev]   pid {r['pid']}  {r['app']}  from {r['client']}  idle {r['age']}  ({','.join(r['tables'][:4])})")
         print(f"[run_dev]     last query: {r['query']}")

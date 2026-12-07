@@ -159,8 +159,11 @@ def main() -> int:
                 if name == "ingest":
                     # The app and sign-in still work without it; only agent data stops arriving.
                     print(f"[run_dev] The agent ingest API stopped (code {p.returncode}); the web app keeps running, "
-                          "but agents can't send data. If it timed out on the database, run: "
-                          "python platform/db_sessions.py")
+                          "but agents can't send data. What is using the database right now:")
+                    with _lock:
+                        subprocess.run([sys.executable, str(HERE / "db_sessions.py")], cwd=REPO, env=env)
+                    print("[run_dev] To end what is BLOCKING: python platform/db_sessions.py --kill  "
+                          "(then restart run_dev.py)")
                     procs.pop(name)
                     continue
                 print(f"[run_dev] '{name}' exited with code {p.returncode} — stopping.")

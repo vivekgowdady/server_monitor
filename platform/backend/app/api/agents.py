@@ -24,6 +24,7 @@ Public (used by installers; no secrets in the files):
                                    dashboard address can find where to send data
 """
 import ipaddress
+import os
 import re
 import socket
 from pathlib import Path
@@ -60,12 +61,15 @@ DEFAULT_INTERVAL = 10
 
 
 def ingest_url(db: Session, request: Request) -> str:
-    """Where agents send metrics. Admin-set, else this host on port 8000 (the ingest API)."""
-    saved = settings_store.get(db, INGEST_KEY, "").strip()
+    """Where agents send metrics: admin-set, else PLATFORM_AGENT_URL from .env, else this host
+    (the name or domain the browser used) on API_PORT, the ingest API's port (8000 by default)."""
+    saved = settings_store.get(db, INGEST_KEY, "").strip() or os.getenv("PLATFORM_AGENT_URL", "").strip()
     if saved:
         return saved.rstrip("/")
     host = urlsplit(str(request.base_url)).hostname or "localhost"
-    return f"{request.url.scheme}://{host}:8000"
+    if ":" in host:                                   # IPv6 literal
+        host = f"[{host}]"
+    return f"{request.url.scheme}://{host}:{os.getenv('API_PORT') or '8000'}"
 
 
 def default_interval(db: Session) -> int:

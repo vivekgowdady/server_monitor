@@ -137,5 +137,21 @@ def test_ingest_url_validation(client):
     assert client.get("/api/agents").json()["ingest_url"] == "http://testserver:8000"   # default: this host :8000
 
 
+
+def test_ingest_url_from_env_port_and_domain(client, monkeypatch):
+    login(client, "admin", "Admin@123")
+    assert client.put("/api/agents/settings", json={"ingest_url": ""}, headers=HDR).status_code == 200
+    monkeypatch.setenv("API_PORT", "9000")
+    assert client.get("/api/agent/connect-info").json()["server"] == "http://testserver:9000"
+    # a domain in the address bar is what agents get
+    r = client.get("/api/agent/connect-info", headers={"Host": "monitor.example.com"})
+    assert r.json()["server"] == "http://monitor.example.com:9000"
+    monkeypatch.setenv("PLATFORM_AGENT_URL", "https://ingest.example.com/")
+    assert client.get("/api/agent/connect-info").json()["server"] == "https://ingest.example.com"
+    # an address saved by an admin on the Agents page still wins
+    client.put("/api/agents/settings", json={"ingest_url": "http://10.0.0.5:8000"}, headers=HDR)
+    assert client.get("/api/agent/connect-info").json()["server"] == "http://10.0.0.5:8000"
+    client.put("/api/agents/settings", json={"ingest_url": ""}, headers=HDR)
+
 def test_home_requires_login(client):
     assert client.get("/api/home").status_code == 401

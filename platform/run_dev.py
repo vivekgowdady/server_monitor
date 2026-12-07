@@ -11,6 +11,15 @@ Run the new platform locally with one command:
 
 The frontend proxies /api to the backend, so use port 5173 in the browser.
 Ctrl+C stops both. The legacy app (python run_all.py) can run alongside.
+
+Ports, host and domain come from the repo .env (variables already set win):
+  PLATFORM_WEB_PORT=5173        the web app (open this one)
+  PLATFORM_BACKEND_PORT=8100    the backend API (127.0.0.1 only; the web app proxies /api to it)
+  API_PORT=8000  API_HOST=0.0.0.0   the agent ingest API
+  PLATFORM_HOST=                web app listen address (empty = all interfaces, 127.0.0.1 = local only)
+  PLATFORM_ALLOWED_HOSTS=       extra domains allowed to open the web app (the domain in
+                                PLATFORM_PUBLIC_URL is always allowed)
+  PLATFORM_AGENT_URL=           address agents send data to, e.g. https://ingest.example.com
 """
 import os
 import pathlib
@@ -22,14 +31,21 @@ import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
+try:
+    from dotenv import load_dotenv
+    load_dotenv(HERE.parent / ".env")          # never overrides variables already set
+except ImportError:
+    pass
 BACKEND = HERE / "backend"
 FRONTEND = HERE / "frontend"
-BACKEND_PORT = os.getenv("PLATFORM_BACKEND_PORT", "8100")
+BACKEND_PORT = os.getenv("PLATFORM_BACKEND_PORT") or "8100"
 INGEST_DIR = HERE.parent / "server"
-INGEST_PORT = int(os.getenv("API_PORT", "8000"))
+INGEST_PORT = int(os.getenv("API_PORT") or "8000")
+WEB_PORT = os.getenv("PLATFORM_WEB_PORT") or "5173"
 
 env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
-           PLATFORM_BACKEND_URL=f"http://127.0.0.1:{BACKEND_PORT}")
+           PLATFORM_BACKEND_URL=f"http://127.0.0.1:{BACKEND_PORT}", PLATFORM_WEB_PORT=WEB_PORT,
+           API_PORT=str(INGEST_PORT))
 # Local dev runs over plain http, so the session cookie can't be Secure.
 env.setdefault("SESSION_COOKIE_SECURE", "0")
 
@@ -101,9 +117,12 @@ def main() -> int:
         print(f"[run_dev] Port {INGEST_PORT} is in use; assuming the agent ingest API is already running there.")
     else:
         # Agents on other machines must reach it, so listen on all interfaces.
-        _start("ingest", [sys.executable, "-m", "uvicorn", "main:app", "--host", os.getenv("API_HOST", "0.0.0.0"),
+        _start("ingest", [sys.executable, "-m", "uvicorn", "main:app", "--host", os.getenv("API_HOST") or "0.0.0.0",
                           "--port", str(INGEST_PORT)], INGEST_DIR)
-    print(f"[run_dev] Open http://localhost:5173   (agents send data to http://<this computer>:{INGEST_PORT})   Ctrl+C to stop")
+    public = (os.getenv("PLATFORM_PUBLIC_URL") or "").rstrip("/")
+    agents = (os.getenv("PLATFORM_AGENT_URL") or "").rstrip("/") or f"http://<this computer>:{INGEST_PORT}"
+    print(f"[run_dev] Open http://localhost:{WEB_PORT}" + (f" or {public}" if public else "")
+          + f"   (agents send data to {agents})   Ctrl+C to stop")
 
     try:
         while True:

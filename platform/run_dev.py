@@ -123,6 +123,9 @@ def main() -> int:
         if subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=FRONTEND).returncode:
             return 1
 
+    # A session left idle in a transaction (e.g. a program stopped with Ctrl+C) would make the
+    # ingest API and sign-in wait for it: offer to end it before starting anything.
+    subprocess.run([sys.executable, str(HERE / "db_sessions.py"), "--startup"], cwd=REPO, env=env)
     print("[run_dev] Preparing the shared tables...")
     # The platform shares the legacy app's tables (webapp_users, app_settings, machine_registry ...);
     # on a new database nothing has created them yet (see shared_tables.py).

@@ -38,11 +38,42 @@ ORDER BY a.xact_start NULLS LAST
 """
 
 
+SHARED = {"webapp_users", "app_settings", "machine_registry", "alert_config", "alert_log", "user_server_access"}
+STALE = 60          # seconds a transaction may sit idle before startup calls it stuck
+
+
+def startup(cur, rows) -> int:
+    """Run by run_dev.py before it starts anything: sessions idle in a transaction for over a
+    minute while holding shared tables would make the ingest API and sign-in hang. Offer to end them."""
+    stuck = [r for r in rows if (r["state"] or "").startswith("idle in transaction")
+             and r["age"].total_seconds() > STALE and SHARED & set(r["tables"])]
+    if not stuck:
+        return 0
+    print("[run_dev] These database sessions have been idle in a transaction for over a minute and hold tables")
+    print("[run_dev] the apps need, so the ingest API and sign-in would wait for them:")
+    for r in stuck:
+        print(f"[run_dev]   pid {r['pid']}  {r['app']}  from {r['client']}  idle {r['age']}  ({','.join(r['tables'][:4])})")
+        print(f"[run_dev]     last query: {r['query']}")
+    try:
+        ok = input("[run_dev] End them? Their programs lose that connection and reconnect. [Y/n] ").strip().lower() in ("", "y", "yes")
+    except EOFError:
+        ok = False
+    if not ok:
+        print("[run_dev] Left as they are; sign-in may hang until they end.")
+        return 0
+    for r in stuck:
+        cur.execute("SELECT pg_terminate_backend(%s) AS ok", (r["pid"],))
+        print(f"[run_dev]   pid {r['pid']}: {'ended' if cur.fetchone()['ok'] else 'could not end (owned by another database user)'}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     with db.get_db() as conn:
         cur = conn.cursor()
         cur.execute(SQL)
         rows = cur.fetchall()
+        if "--startup" in argv:
+            return startup(cur, rows)
         blockers = {p for r in rows for p in r["blocked_by"]}
         print(f"Database {db.DB_CONFIG['dbname']} on {db.DB_CONFIG['host']}: {len(rows)} other sessions")
         for r in rows:

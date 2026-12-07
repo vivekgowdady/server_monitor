@@ -10,7 +10,7 @@ services:
     build:
       context: ./server
     container_name: reformmed_api
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2
+    command: uvicorn main:app --host 0.0.0.0 --port ${API_PORT:-8000} --workers 2
     network_mode: "host"
     environment:
       POSTGRES_HOST:     ${POSTGRES_HOST}
@@ -20,10 +20,10 @@ services:
       POSTGRES_PORT:     ${POSTGRES_PORT:-5432}
       API_SECRET:        ${API_SECRET}
       API_HOST:          0.0.0.0
-      API_PORT:          8000
+      API_PORT:          ${API_PORT:-8000}
       TZ:                Asia/Kolkata
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${API_PORT:-8000}/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -131,12 +131,16 @@ services:
       # Public address used in links (emails, installers, backup ping URLs).
       PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
       PLATFORM_BACKEND_PORT: ${PLATFORM_BACKEND_PORT:-8100}
+      # Where agents send data (empty = the address the app is opened with, on API_PORT).
+      PLATFORM_AGENT_URL: ${PLATFORM_AGENT_URL:-}
+      API_PORT:          ${API_PORT:-8000}
       # NetFlow listener (host network: UDP port opens on the host).
       PLATFORM_NETFLOW:  ${PLATFORM_NETFLOW:-0}
       PLATFORM_NETFLOW_PORT: ${PLATFORM_NETFLOW_PORT:-2055}
       PLATFORM_NETFLOW_ALLOW: ${PLATFORM_NETFLOW_ALLOW:-}
       OFFLINE_AFTER_SECS: ${OFFLINE_AFTER_SECS:-60}
-      GEMINI_MODEL:      ${GEMINI_MODEL:-gemini-2.0-flash}
+      GEMINI_MODEL:      ${GEMINI_MODEL:-gemini-flash-latest}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-flash-lite-latest}
       GEMINI_API_KEY:    ${GEMINI_API_KEY}
       TZ:                Asia/Kolkata
     volumes:

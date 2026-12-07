@@ -24,6 +24,7 @@ Ports, host and domain come from the repo .env (variables already set win):
 """
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -39,7 +40,21 @@ except ImportError:
     pass
 BACKEND = HERE / "backend"
 FRONTEND = HERE / "frontend"
-BACKEND_PORT = os.getenv("PLATFORM_BACKEND_PORT") or "8100"
+
+
+def _port(name: str, default: int) -> str:
+    """A port from the environment. Stray text after the number (a pasted "│", a comment) is
+    ignored; anything else that isn't a port stops here instead of silently using another one."""
+    raw = (os.getenv(name) or "").strip()
+    m = re.match(r"\d+", raw)
+    if not raw:
+        return str(default)
+    if not m or not 1 <= int(m.group()) <= 65535:
+        sys.exit(f"[run_dev] {name}={raw!r} in .env is not a port number (1-65535). Fix it and run again.")
+    return m.group()
+
+
+BACKEND_PORT = _port("PLATFORM_BACKEND_PORT", 8100)
 REPO = HERE.parent
 INGEST_DIR = REPO / "server"
 # The platform shares the legacy app's tables (webapp_users, app_settings, machine_registry ...),
@@ -51,11 +66,12 @@ LEGACY_TABLES = "; ".join((
     "from blueprints.dbmonitor import init_dbmonitor_tables", "init_dbmonitor_tables()",
     "from blueprints.dvr import init_dvr_tables", "init_dvr_tables()",
 ))
-INGEST_PORT = int(os.getenv("API_PORT") or "8000")
-WEB_PORT = os.getenv("PLATFORM_WEB_PORT") or "5173"
+INGEST_PORT = int(_port("API_PORT", 8000))
+WEB_PORT = _port("PLATFORM_WEB_PORT", 5173)
 
 env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
            PLATFORM_BACKEND_URL=f"http://127.0.0.1:{BACKEND_PORT}", PLATFORM_WEB_PORT=WEB_PORT,
+           PLATFORM_BACKEND_PORT=BACKEND_PORT,
            API_PORT=str(INGEST_PORT))
 # Local dev runs over plain http, so the session cookie can't be Secure.
 env.setdefault("SESSION_COOKIE_SECURE", "0")

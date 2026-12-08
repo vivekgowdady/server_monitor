@@ -13,9 +13,9 @@ import {
 } from "../lib/incidents";
 
 const PAGE = 50;
-const FILTER_KEYS = ["status", "type", "severity", "source", "category", "assignee", "tag", "sla", "q", "sort"] as const;
+const FILTER_KEYS = ["status", "type", "severity", "source", "category", "assignee", "team", "tag", "sla", "q", "sort"] as const;
 type Filters = Record<(typeof FILTER_KEYS)[number], string>;
-const DEFAULTS: Filters = { status: "active", type: "", severity: "", source: "", category: "", assignee: "", tag: "", sla: "", q: "", sort: "priority" };
+const DEFAULTS: Filters = { status: "active", type: "", severity: "", source: "", category: "", assignee: "", team: "", tag: "", sla: "", q: "", sort: "priority" };
 const OLD_STATUS: Record<string, string> = { open: "New", acknowledged: "Acknowledged", resolved: "Resolved" };
 const NEW_STATUS: Record<string, string> = Object.fromEntries(STATUSES.map((s) => [s.key, s.label]));
 
@@ -188,6 +188,11 @@ export default function Incidents() {
               <option value="">Anyone</option><option value="me">Assigned to me</option><option value="none">Unassigned</option>
               {people.map((p) => <option key={p.id} value={String(p.id)}>{p.username}</option>)}
             </select>
+            {!!meta?.teams?.length && (
+              <select value={filters.team} onChange={(e) => setFilter("team", e.target.value)} aria-label="Team">
+                <option value="">Any team</option><option value="mine">My teams</option><option value="none">No team</option>
+                {meta.teams.map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
+              </select>)}
             <select value={filters.source} onChange={(e) => setFilter("source", e.target.value)} aria-label="Raised by">
               <option value="">Raised by anyone</option><option value="people">Raised by people</option><option value="monitoring">Raised by monitoring</option>
               <option value="server">Servers</option><option value="dvr">DVRs</option><option value="dbmon">DB feeds</option><option value="check">Endpoint checks</option>
@@ -212,12 +217,16 @@ export default function Incidents() {
           <div className="bulk-bar">
             <b>{picked.size} selected</b>
             <select value={bulk.action} onChange={(e) => setBulk({ action: e.target.value, value: "" })} aria-label="Bulk action">
-              <option value="assign">Assign to</option><option value="status">Set status</option><option value="priority">Set priority</option>
+              <option value="assign">Assign to</option>{!!meta?.teams?.length && <option value="team">Move to team</option>}<option value="status">Set status</option><option value="priority">Set priority</option>
               <option value="type">Set type</option><option value="category">Set category</option><option value="add_tag">Add tag</option><option value="merge">Merge into ticket #</option>
             </select>
             {bulk.action === "assign" && (
               <select value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })} aria-label="Assignee">
                 <option value="">Unassigned</option>{people.map((p) => <option key={p.id} value={p.id}>{p.username}</option>)}
+              </select>)}
+            {bulk.action === "team" && (
+              <select value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })} aria-label="Team">
+                <option value="">No team</option>{meta?.teams?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>)}
             {bulk.action === "status" && (
               <select value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })} aria-label="Status">
@@ -237,7 +246,7 @@ export default function Incidents() {
                      list={bulk.action === "category" ? "bulk-cats" : undefined} aria-label="Value" />)}
             <datalist id="bulk-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist>
             <button type="button" className="btn btn-primary btn-sm" onClick={runBulk}
-                    disabled={(bulk.action !== "assign" && bulk.action !== "category" && !bulk.value)}>Apply</button>
+                    disabled={(bulk.action !== "assign" && bulk.action !== "team" && bulk.action !== "category" && !bulk.value)}>Apply</button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>Clear</button>
           </div>
         )}
@@ -273,7 +282,7 @@ export default function Incidents() {
                     </td>
                     <td><StatusBadge s={i.ticket_status} />{i.status === "resolved" && i.auto_resolved && <div className="inc-sub">auto</div>}</td>
                     <td className="hide-mobile"><SlaBadge i={i} /></td>
-                    <td className="hide-mobile">{i.assignee ?? <span className="text-muted">—</span>}</td>
+                    <td className="hide-mobile">{i.assignee ?? <span className="text-muted">—</span>}{i.team && <div className="inc-sub">{i.team}</div>}</td>
                     <td className="hide-mobile text-muted" title={fmtDateTime(i.opened_at)}>{fmtAgo(i.opened_at)}</td>
                     <td className="hide-mobile mono">{fmtMinutes((end - new Date(i.opened_at).getTime()) / 60000)}</td>
                   </tr>

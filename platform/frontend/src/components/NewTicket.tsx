@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { PRIORITIES, TYPES, type Incident, type TicketMeta, type TicketType } from "../lib/incidents";
+import { CustomFieldInputs, type CustomValues } from "./CustomFields";
 
 type Person = { id: number; username: string };
 
@@ -24,8 +25,19 @@ export default function NewTicket({ meta, people, onClose, onCreated, initialTyp
   const [f, setF] = useState({
     ticket_type: initialType, title: "", detail: "", severity: "medium", category: "", tags: "",
     requester_name: "", requester_email: "", assigned_to: "", due_at: "", planned_start: "", planned_end: "",
-    notify_requester: true, watch: true,
+    notify_requester: true, watch: true, team_id: "", template_id: "",
   });
+  const [custom, setCustom] = useState<CustomValues>({});
+  const [tasks, setTasks] = useState<string[]>([]);
+  const fields = (meta?.fields ?? []).filter((x) => !x.ticket_type || x.ticket_type === f.ticket_type);
+  function applyTemplate(id: string) {
+    const t = meta?.templates?.find((x) => String(x.id) === id);
+    if (!t) { setF((p) => ({ ...p, template_id: "" })); setTasks([]); return; }
+    setF((p) => ({ ...p, template_id: id, ticket_type: t.ticket_type, title: t.title.replace("{date}", new Date().toLocaleDateString()) || p.title,
+      detail: t.detail || p.detail, severity: t.severity, category: t.category, tags: t.tags,
+      team_id: t.team_id ? String(t.team_id) : "", assigned_to: t.assignee_id ? String(t.assignee_id) : "" }));
+    setCustom(t.custom ?? {}); setTasks(t.tasks ?? []);
+  }
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((p) => ({ ...p, [k]: v }));
@@ -42,6 +54,8 @@ export default function NewTicket({ meta, people, onClose, onCreated, initialTyp
         planned_start: f.ticket_type === "change" ? localToIso(f.planned_start) : null,
         planned_end: f.ticket_type === "change" ? localToIso(f.planned_end) : null,
         notify_requester: f.notify_requester, watchers: f.watch && user ? [user.id] : [],
+        team_id: f.team_id ? Number(f.team_id) : null, custom,
+        template_id: f.template_id ? Number(f.template_id) : null, tasks,
       } });
       onCreated(t);
     } catch (ex) { setErr(ex instanceof Error ? ex.message : "Could not create the ticket"); }
@@ -53,6 +67,10 @@ export default function NewTicket({ meta, people, onClose, onCreated, initialTyp
       <div className="modal" style={{ width: 680, maxWidth: "calc(100 * var(--vw) - 32px)" }}>
         <div className="modal-title">New ticket</div>
         <form onSubmit={submit}>
+          {!!meta?.templates?.length && (
+            <div className="form-group"><label htmlFor="t-tpl">Start from a template (optional)</label>
+              <select id="t-tpl" value={f.template_id} onChange={(e) => applyTemplate(e.target.value)}>
+                <option value="">Blank ticket</option>{meta.templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>)}
           <div className="form-group"><label>Type</label>
             <div className="filter-chips" role="radiogroup" aria-label="Ticket type">
               {TYPES.map((t) => (
@@ -87,15 +105,31 @@ export default function NewTicket({ meta, people, onClose, onCreated, initialTyp
             <div className="form-group"><label htmlFor="t-re">Requester email</label>
               <input id="t-re" type="email" maxLength={200} value={f.requester_email} onChange={(e) => set("requester_email", e.target.value)} placeholder="Gets updates by email" /></div>
           </div>
+          <CustomFieldInputs fields={fields} values={custom} onChange={setCustom} idPrefix="t-cf" />
           <div className="form-row">
+            {!!meta?.teams?.length && (
+              <div className="form-group"><label htmlFor="t-team">Team</label>
+                <select id="t-team" value={f.team_id} onChange={(e) => set("team_id", e.target.value)}>
+                  <option value="">Automatic (assignment rules)</option>
+                  {meta.teams.map((t) => <option key={t.id} value={t.id}>{t.name}{t.assign_mode !== "none" ? ` · auto-picks (${t.assign_mode === "round_robin" ? "round-robin" : "least busy"})` : ""}</option>)}
+                </select></div>)}
             <div className="form-group"><label htmlFor="t-as">Assign to</label>
               <select id="t-as" value={f.assigned_to} onChange={(e) => set("assigned_to", e.target.value)}>
-                <option value="">{f.category && cats.find((c) => c.name === f.category)?.default_assignee ? "Category's default" : "Unassigned"}</option>
+                <option value="">{f.category && cats.find((c) => c.name === f.category)?.default_assignee ? "Category's default" : f.team_id ? "Team picks" : "Automatic / unassigned"}</option>
                 {people.map((p) => <option key={p.id} value={p.id}>{p.username}{p.id === user?.id ? " (me)" : ""}</option>)}
               </select></div>
+          </div>
+          <div className="form-row">
             <div className="form-group"><label htmlFor="t-due">Due (optional)</label>
               <input id="t-due" type="datetime-local" value={f.due_at} onChange={(e) => set("due_at", e.target.value)} /></div>
           </div>
+          {tasks.length > 0 && (
+            <div className="form-group"><label>Checklist from the template</label>
+              {tasks.map((t, n) => (
+                <div key={n} style={{ display: "flex", gap: 6, marginBottom: 4 }}>
+                  <input value={t} aria-label={`Task ${n + 1}`} maxLength={300} onChange={(e) => setTasks(tasks.map((x, k) => (k === n ? e.target.value : x)))} />
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label="Remove task" onClick={() => setTasks(tasks.filter((_, k) => k !== n))}>✕</button></div>))}
+            </div>)}
           {f.ticket_type === "change" && (
             <div className="form-row">
               <div className="form-group"><label htmlFor="t-ps">Planned start</label>

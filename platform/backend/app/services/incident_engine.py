@@ -200,6 +200,7 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
         held = f" (held for {rule.for_minutes} min)" if rule.for_minutes else ""
         _event(db, inc, "opened", now, f"{RULE_LABELS.get(c.rule, c.rule)}{held}."
                + (f" Notifications suppressed: {inc.suppressed.replace('_', ' ')}." if inc.suppressed else ""))
+        _auto_assign(db, inc, now)
         if not inc.suppressed:
             out.append(Outbox(inc.id, "opened"))
 
@@ -1006,6 +1007,36 @@ def _collect_virtualization(cur, rules, open_keys):
 
 # ═══════════════════════ runner ═══════════════════════
 
+def _auto_assign(db, inc, now) -> None:
+    """Ticket assignment rules apply to monitoring incidents too (a match source of 'monitoring' or the source)."""
+    from app.services import ticket_rules  # noqa: PLC0415
+    try:
+        with db.begin_nested():
+            how = ticket_rules.route(db, inc)
+            if how:
+                _event(db, inc, "assigned", now, f"Assigned to {ticket_rules.describe_owner(db, inc)} ({how}).")
+    except Exception as e:                       # never break the engine over routing
+        log.warning("auto-assign #%s: %s", inc.id, e)
+
+
+def _ticket_cycle(session_factory, breaches, public_url: str) -> None:
+    """Ticketing: SLA-breach emails (notification matrix), escalations / reminders, recurring tickets."""
+    from app.services import ticket_rules  # noqa: PLC0415
+    try:
+        with session_factory() as db:
+            now = utcnow()
+            for b in breaches:
+                inc = db.get(Incident, b.incident_id)
+                if inc is not None:
+                    what = "Response SLA missed" if b.kind == "response" else "Resolution SLA missed"
+                    ticket_rules.notify(db, inc, "sla_breach", None, what, public_url, to_requester=False)
+            ticket_rules.escalation_cycle(db, now, public_url)
+            ticket_rules.template_cycle(db, now, public_url)
+            db.commit()
+    except Exception as e:
+        log.warning("ticket cycle: %s", e)
+
+
 LAST_TICK: dict = {"at": None}      # shown on Automation, so "rules never fire" is visible
 
 
@@ -1017,9 +1048,11 @@ def tick(session_factory) -> int:
         conds, ok = collect(db)
         s = load_settings(db, now)
         outbox = run_cycle(db, conds, ok, now, s)
-        outbox += [Outbox(b.incident_id, "sla_breach") for b in tickets.sla_cycle(db, now)]
+        breaches = tickets.sla_cycle(db, now)
+        outbox += [Outbox(b.incident_id, "sla_breach") for b in breaches]
         db.commit()
         dispatch(db, outbox, s.public_url)
+    _ticket_cycle(session_factory, breaches, s.public_url)
     _recovery_rules(session_factory, s.public_url)
     return len(outbox)
 

@@ -3,6 +3,11 @@ import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { TYPES, TYPE_LABEL, type TicketMeta } from "../lib/incidents";
 import { SevBadge } from "./Incidents";
+import { AssignRules, BusinessHours, Escalations, Fields, Notifications, Teams, Templates } from "../components/TicketSettingsParts";
+
+const TABS = [["general", "SLA & hours"], ["teams", "Teams"], ["assign", "Auto-assign"], ["notify", "Emails"], ["escalations", "Escalations"],
+  ["templates", "Templates"], ["fields", "Custom fields"], ["lists", "Categories & responses"]] as const;
+type Tab = (typeof TABS)[number][0];
 
 type Person = { id: number; username: string };
 const hours = (m: number | null) => (m == null ? "" : String(Math.round((m / 60) * 100) / 100));
@@ -10,7 +15,9 @@ const hours = (m: number | null) => (m == null ? "" : String(Math.round((m / 60)
 export default function TicketSettings() {
   const [meta, setMeta] = useState<TicketMeta | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
-  const [sla, setSla] = useState<{ priority: string; response: string; resolve: string }[]>([]);
+  const [sla, setSla] = useState<{ priority: string; response: string; resolve: string; business_hours: boolean }[]>([]);
+  const [tab, setTab] = useState<Tab>(() => (TABS.find(([k]) => `#${k}` === window.location.hash)?.[0] ?? "general"));
+  const [ver, setVer] = useState(0);
   const [autoclose, setAutoclose] = useState("3");
   const [cat, setCat] = useState({ name: "", ticket_type: "", default_assignee: "" });
   const [canned, setCanned] = useState({ title: "", body: "" });
@@ -19,7 +26,9 @@ export default function TicketSettings() {
 
   const load = useCallback(() => api<TicketMeta>("/tickets/meta").then((m) => {
     setMeta(m);
-    setSla(m.sla.map((s) => ({ priority: s.priority, response: s.response_minutes == null ? "" : String(s.response_minutes), resolve: hours(s.resolve_minutes) })));
+    setSla(m.sla.map((s) => ({ priority: s.priority, response: s.response_minutes == null ? "" : String(s.response_minutes), resolve: hours(s.resolve_minutes),
+      business_hours: !!s.business_hours })));
+    setVer((v) => v + 1);
     setAutoclose(String(m.autoclose_days));
   }).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); api<Person[]>("/incidents/assignees").then(setPeople).catch(() => undefined); }, [load]);
@@ -31,32 +40,46 @@ export default function TicketSettings() {
   }
   const saveSla = (e: FormEvent) => { e.preventDefault(); run(() => api("/tickets/sla", { method: "PUT", body: sla.map((s) => ({
     priority: s.priority, response_minutes: s.response ? Math.round(Number(s.response)) : null,
-    resolve_minutes: s.resolve ? Math.round(Number(s.resolve) * 60) : null })) }), "SLA targets saved. They apply to tickets opened from now on."); };
+    resolve_minutes: s.resolve ? Math.round(Number(s.resolve) * 60) : null, business_hours: s.business_hours })) }), "SLA targets saved. They apply to tickets opened from now on."); };
+  const pick = (k: Tab) => { setTab(k); window.history.replaceState(null, "", `#${k}`); setOk(""); setError(""); };
 
   if (!meta) return <div className="text-muted">{error || "Loading…"}</div>;
   return (
     <>
       <Link to="/incidents" className="sd-back">← All incidents &amp; tickets</Link>
-      <div className="page-header"><div><h1>Ticket settings</h1><p>SLA targets, categories, canned responses and auto-close. Changes apply to everyone.</p></div></div>
+      <div className="page-header"><div><h1>Ticket settings</h1><p>SLA, business hours, teams and auto-assignment, who gets emails, escalations, templates and custom fields. Changes apply to everyone.</p></div></div>
+      <div className="filter-chips" style={{ marginBottom: 14, flexWrap: "wrap" }}>
+        {TABS.map(([k, l]) => <button key={k} type="button" className={`fchip${tab === k ? " active" : ""}`} onClick={() => pick(k)}>{l}</button>)}
+      </div>
       {error && <div className="flash-messages"><div className="flash danger">{error}</div></div>}
       {ok && <div className="flash-messages"><div className="flash success">{ok}</div></div>}
 
-      <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(360px,1fr))" }}>
+      {tab === "teams" && <Teams key={ver} meta={meta} run={run} />}
+      {tab === "assign" && <AssignRules key={ver} meta={meta} run={run} />}
+      {tab === "notify" && <Notifications key={ver} meta={meta} run={run} />}
+      {tab === "escalations" && <Escalations key={ver} meta={meta} run={run} />}
+      {tab === "templates" && <Templates key={ver} meta={meta} run={run} />}
+      {tab === "fields" && <Fields key={ver} meta={meta} run={run} />}
+      {tab === "general" && <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(360px,1fr))" }}>
         <form className="panel" onSubmit={saveSla}>
           <div className="panel-head"><div><div className="panel-title">SLA targets</div>
-            <div className="panel-sub">Counted around the clock from when a ticket opens. Response = acknowledged or first reply. Leave empty for no target.
+            <div className="panel-sub">Counted from when a ticket opens: around the clock, or only within business hours if ticked. Response = acknowledged or first reply. Leave empty for no target.
               Breaches show on the ticket and notify your escalation channels (or the usual ones if there are none).</div></div></div>
           <div className="table-wrap"><table>
-            <thead><tr><th>Priority</th><th>Respond within (minutes)</th><th>Resolve within (hours)</th></tr></thead>
+            <thead><tr><th>Priority</th><th>Respond within (minutes)</th><th>Resolve within (hours)</th><th>Working hours only</th></tr></thead>
             <tbody>{sla.map((s, n) => (
               <tr key={s.priority} className="rule-row"><td><SevBadge s={s.priority} /></td>
                 <td><input type="number" min={1} value={s.response} aria-label={`${s.priority} response minutes`}
                            onChange={(e) => setSla(sla.map((x, k) => (k === n ? { ...x, response: e.target.value } : x)))} /></td>
                 <td><input type="number" min={0.1} step={0.1} value={s.resolve} aria-label={`${s.priority} resolve hours`}
-                           onChange={(e) => setSla(sla.map((x, k) => (k === n ? { ...x, resolve: e.target.value } : x)))} /></td></tr>))}</tbody>
+                           onChange={(e) => setSla(sla.map((x, k) => (k === n ? { ...x, resolve: e.target.value } : x)))} /></td>
+                <td><input type="checkbox" checked={s.business_hours} aria-label={`${s.priority} business hours only`}
+                           onChange={(e) => setSla(sla.map((x, k) => (k === n ? { ...x, business_hours: e.target.checked } : x)))} /></td></tr>))}</tbody>
           </table></div>
           <div className="panel-actions"><button type="submit" className="btn btn-primary">Save targets</button></div>
         </form>
+
+        <BusinessHours key={ver} meta={meta} run={run} />
 
         <form className="panel" onSubmit={(e) => { e.preventDefault(); run(() => api("/tickets/settings", { method: "PUT", body: { autoclose_days: Number(autoclose) } }), "Saved."); }}>
           <div className="panel-head"><div><div className="panel-title">Auto-close</div>
@@ -65,7 +88,9 @@ export default function TicketSettings() {
             <input id="ac" type="number" min={0} max={90} value={autoclose} onChange={(e) => setAutoclose(e.target.value)} style={{ width: 120 }} /></div>
           <div className="panel-actions"><button type="submit" className="btn btn-primary">Save</button></div>
         </form>
+      </div>}
 
+      {tab === "lists" && <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(360px,1fr))" }}>
         <div className="panel">
           <div className="panel-head"><div><div className="panel-title">Categories</div>
             <div className="panel-sub">Offered when creating a ticket. A default owner gets new tickets in that category automatically.</div></div></div>
@@ -106,7 +131,7 @@ export default function TicketSettings() {
             <div className="panel-actions"><button type="submit" className="btn btn-ghost" disabled={!canned.title.trim() || !canned.body.trim()}>Add</button></div>
           </form>
         </div>
-      </div>
+      </div>}
     </>
   );
 }

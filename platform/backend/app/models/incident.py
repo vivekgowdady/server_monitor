@@ -12,7 +12,9 @@ legacy tables it reads.
 
 Ticketing (migration 0031): every incident is a ticket with a type; see
 app/services/tickets.py. Tables ticket_attachments, ticket_watchers, ticket_links,
-ticket_categories, ticket_sla, ticket_canned and ticket_views.
+ticket_categories, ticket_sla, ticket_canned and ticket_views. Part 2 (0033): teams,
+assignment rules, the notification matrix, escalations, templates (also recurring
+tickets), custom fields, tasks and time logs.
 """
 from datetime import datetime
 
@@ -95,6 +97,10 @@ class Incident(Base):
     csat_score: Mapped[int | None] = mapped_column(Integer)
     csat_comment: Mapped[str | None] = mapped_column(Text)
     csat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # ── ticketing, part 2 (0033) ──
+    team_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    custom: Mapped[str] = mapped_column(Text, default="{}")                 # JSON: custom field values
+    time_spent: Mapped[int] = mapped_column(Integer, default=0)             # minutes, sum of ticket_time_logs
 
 
 class IncidentEvent(Base):
@@ -280,6 +286,7 @@ class TicketSla(Base):
     priority: Mapped[str] = mapped_column(String(10), primary_key=True)
     response_minutes: Mapped[int | None] = mapped_column(Integer)          # NULL = no target
     resolve_minutes: Mapped[int | None] = mapped_column(Integer)
+    business_hours: Mapped[bool] = mapped_column(Boolean, default=False)   # count only working hours
 
 
 SLA_DEFAULTS = [("critical", 15, 240), ("high", 60, 480), ("medium", 240, 1440), ("low", 480, 4320)]
@@ -302,3 +309,153 @@ class TicketView(Base):
     name: Mapped[str] = mapped_column(String(80))
     filters: Mapped[str] = mapped_column(Text)                              # JSON of the list's filters
     shared: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+# ── ticketing, part 2 ────────────────────────────────────────────────────────
+
+ASSIGN_MODES = ("none", "round_robin", "least_busy")
+NOTIFY_EVENTS = ("created", "assigned", "status", "reply", "note", "resolved", "reopened", "approval", "sla_breach")
+NOTIFY_DEFAULTS = {
+    "created": ["requester", "assignee", "team", "watchers"],
+    "assigned": ["assignee", "team"],
+    "status": ["requester", "assignee", "watchers"],
+    "reply": ["requester", "assignee", "watchers"],
+    "note": ["assignee", "watchers"],
+    "resolved": ["requester", "assignee", "watchers"],
+    "reopened": ["assignee", "team", "watchers"],
+    "approval": ["role:admin", "assignee", "creator"],
+    "sla_breach": ["assignee", "team_lead"],
+}
+ESCALATION_TRIGGERS = ("response", "resolve", "idle")
+TEMPLATE_REPEATS = ("none", "daily", "weekly", "monthly")
+FIELD_KINDS = ("text", "number", "select", "date", "checkbox")
+
+
+class TicketTeam(Base):
+    __tablename__ = "ticket_teams"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    email: Mapped[str] = mapped_column(String(200), default="")             # team mailbox (optional)
+    lead_id: Mapped[int | None] = mapped_column(Integer)
+    assign_mode: Mapped[str] = mapped_column(String(15), default="none")    # none | round_robin | least_busy
+    last_assigned_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TicketTeamMember(Base):
+    __tablename__ = "ticket_team_members"
+
+    team_id: Mapped[int] = mapped_column(ForeignKey("ticket_teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class TicketAssignRule(Base):
+    """First enabled rule (by position) whose conditions all match routes a new ticket."""
+    __tablename__ = "ticket_assign_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    match_type: Mapped[str] = mapped_column(String(20), default="")         # "" = any
+    match_category: Mapped[str] = mapped_column(String(80), default="")
+    match_priority: Mapped[str] = mapped_column(String(10), default="")
+    match_source: Mapped[str] = mapped_column(String(20), default="")       # "" | people | monitoring | a source
+    match_keyword: Mapped[str] = mapped_column(String(120), default="")     # in title or description
+    team_id: Mapped[int | None] = mapped_column(Integer)
+    assignee_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class TicketNotifyRule(Base):
+    __tablename__ = "ticket_notify_rules"
+
+    event: Mapped[str] = mapped_column(String(20), primary_key=True)
+    recipients: Mapped[str] = mapped_column(Text, default="[]")             # JSON list of recipient tokens
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class TicketEscalation(Base):
+    """response / resolve: offset minutes from the SLA due time (negative = before it).
+    idle: no activity on the ticket for offset minutes (a reminder)."""
+    __tablename__ = "ticket_escalations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    match_priority: Mapped[str] = mapped_column(String(10), default="")
+    match_type: Mapped[str] = mapped_column(String(20), default="")
+    trigger: Mapped[str] = mapped_column(String(10))
+    offset_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    recipients: Mapped[str] = mapped_column(Text, default="[]")
+    reassign_team_id: Mapped[int | None] = mapped_column(Integer)
+    raise_priority: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class TicketEscalationHit(Base):
+    __tablename__ = "ticket_escalation_hits"
+
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    escalation_id: Mapped[int] = mapped_column(ForeignKey("ticket_escalations.id", ondelete="CASCADE"), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TicketTemplate(Base):
+    """Prefills a new ticket; with a repeat it also opens one by itself (recurring tickets)."""
+    __tablename__ = "ticket_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    ticket_type: Mapped[str] = mapped_column(String(20), default="service_request")
+    title: Mapped[str] = mapped_column(String(300), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    severity: Mapped[str] = mapped_column(String(10), default="medium")
+    category: Mapped[str] = mapped_column(String(80), default="")
+    tags: Mapped[str] = mapped_column(String(400), default="")
+    team_id: Mapped[int | None] = mapped_column(Integer)
+    assignee_id: Mapped[int | None] = mapped_column(Integer)
+    custom: Mapped[str] = mapped_column(Text, default="{}")
+    tasks: Mapped[str] = mapped_column(Text, default="[]")                  # JSON list of task titles
+    repeat: Mapped[str] = mapped_column(String(10), default="none")         # none | daily | weekly | monthly
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ticket_id: Mapped[int | None] = mapped_column(Integer)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TicketField(Base):
+    __tablename__ = "ticket_fields"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(40), unique=True)
+    label: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(10), default="text")           # text | number | select | date | checkbox
+    options: Mapped[str] = mapped_column(Text, default="")                  # select: comma-separated
+    ticket_type: Mapped[str] = mapped_column(String(20), default="")        # "" = every type
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TicketTask(Base):
+    __tablename__ = "ticket_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+    assignee_id: Mapped[int | None] = mapped_column(Integer)
+    done_by: Mapped[int | None] = mapped_column(Integer)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TicketTimeLog(Base):
+    __tablename__ = "ticket_time_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer)
+    minutes: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

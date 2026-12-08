@@ -19,6 +19,7 @@ export type Incident = {
   approval: "" | "pending" | "approved" | "rejected"; approved_by: string | null; approved_at: string | null;
   planned_start: string | null; planned_end: string | null; root_cause: string; workaround: string;
   csat_score: number | null; csat_comment: string | null; csat_at: string | null;
+  team_id?: number | null; team?: string | null; custom?: Record<string, string | number | boolean>; time_spent?: number;
 };
 
 export type TicketType = "incident" | "service_request" | "problem" | "change" | "task";
@@ -61,14 +62,49 @@ export function slaNow(s: Sla): SlaClock {
   return s.resolve ?? s.response;
 }
 
+export type Team = { id: number; name: string; description: string; email: string; lead_id: number | null; lead: string | null;
+  assign_mode: "none" | "round_robin" | "least_busy"; members: { id: number; username: string }[] };
+export type FieldDef = { id?: number; key: string; label: string; kind: "text" | "number" | "select" | "date" | "checkbox";
+  ticket_type?: string; required: boolean; position?: number; options: string[] };
+export type Template = { id: number; name: string; ticket_type: TicketType; title: string; detail: string; severity: string; category: string;
+  tags: string; team_id: number | null; assignee_id: number | null; custom: Record<string, string | number | boolean>; tasks: string[];
+  repeat: "none" | "daily" | "weekly" | "monthly"; next_run_at: string | null; last_ticket_id: number | null };
+export type AssignRule = { id: number; name: string; position: number; enabled: boolean; match_type: string; match_category: string;
+  match_priority: string; match_source: string; match_keyword: string; team_id: number | null; assignee_id: number | null };
+export type Escalation = { id: number; name: string; enabled: boolean; match_priority: string; match_type: string;
+  trigger: "response" | "resolve" | "idle"; offset_minutes: number; recipients: string[]; reassign_team_id: number | null;
+  raise_priority: boolean; describe: string };
+export type Hours = { enabled: boolean; tz: string; days: number[]; start: string; end: string; holidays: string[] };
+
 export type TicketMeta = {
   types: { key: TicketType; label: string }[]; priorities: string[];
   categories: { id: number; name: string; ticket_type: string; default_assignee: number | null }[];
-  sla: { priority: string; response_minutes: number | null; resolve_minutes: number | null }[];
+  sla: { priority: string; response_minutes: number | null; resolve_minutes: number | null; business_hours?: boolean }[];
   canned: { id: number; title: string; body: string }[];
   views: { id: number; name: string; filters: Record<string, string>; shared: boolean; mine: boolean }[];
   autoclose_days: number; can_manage: boolean;
+  hours?: Hours; teams?: Team[]; templates?: Template[]; fields?: FieldDef[]; assign_rules?: AssignRule[];
+  notify?: Record<string, { recipients: string[]; enabled: boolean }>; notify_events?: string[]; escalations?: Escalation[];
+  recipient_tokens?: { token: string; label: string }[]; roles?: { key: string; label: string }[];
+  users?: { id: number; username: string; role: string }[];
 };
+
+export const NOTIFY_EVENT_LABEL: Record<string, string> = {
+  created: "Ticket created", assigned: "Assigned / moved to a team", status: "Status changed", reply: "Reply to requester",
+  note: "Internal note", resolved: "Resolved", reopened: "Reopened", approval: "Change approval", sla_breach: "SLA breached",
+};
+
+/** "role:devops" → "Role: DevOps Engineer" etc. */
+export function recipientLabel(tok: string, meta: TicketMeta | null): string {
+  const fixed = meta?.recipient_tokens?.find((t) => t.token === tok);
+  if (fixed) return fixed.label;
+  const [kind, val] = [tok.slice(0, tok.indexOf(":")), tok.slice(tok.indexOf(":") + 1)];
+  if (kind === "role") return `Role: ${meta?.roles?.find((r) => r.key === val)?.label ?? val}`;
+  if (kind === "team") return `Team: ${meta?.teams?.find((t) => String(t.id) === val)?.name ?? `#${val}`}`;
+  if (kind === "user") return meta?.users?.find((u) => String(u.id) === val)?.username ?? `user #${val}`;
+  if (kind === "email") return val;
+  return tok;
+}
 
 export type Summary = {
   open: number; acknowledged: number; by_severity: Record<Severity, number>;

@@ -22,6 +22,9 @@ by hand. Workflow, SLA and emails live in app/services/tickets.py.
   POST   /api/incidents/{id}/watch      {user_id?, watching}
   POST   /api/incidents/{id}/links      {other_id, kind};  DELETE /api/incidents/{id}/links/{link_id}
   POST   /api/incidents/{id}/merge      {into_id}
+  POST   /api/incidents/{id}/team       {team_id | null, pick}: move to a team (pick = let the team choose a person)
+  POST   /api/incidents/{id}/tasks      {title, assignee_id};  PATCH / DELETE /api/incidents/tasks/{task_id}
+  POST   /api/incidents/{id}/time       {minutes, note};       DELETE /api/incidents/time/{log_id}
   POST   /api/incidents/{id}/attachments {filename, content_type, data (base64)}
   GET    /api/incidents/attachments/{aid}            download
   DELETE /api/incidents/attachments/{aid}
@@ -34,6 +37,7 @@ Anyone who can see a ticket can work on it; approving changes is for admins.
 """
 import base64
 import binascii
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -48,8 +52,9 @@ from app.core.access import require_actor
 from app.core.db import get_db
 from app.models.incident import (LINK_KINDS, PRIORITIES, RULE_LABELS, SEVERITIES, SEVERITY_RANK, TICKET_TYPES, TYPE_LABELS,
                                  Incident, IncidentEvent, NotificationLog, TicketAttachment, TicketCategory, TicketLink,
-                                 TicketWatcher)
+                                 TicketTask, TicketTeam, TicketTemplate, TicketTimeLog, TicketWatcher)
 from app.models.user import User
+from app.services import ticket_rules as rules
 from app.services import tickets as tk
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -105,6 +110,8 @@ class TicketFields(BaseModel):
     planned_end: datetime | None = None
     root_cause: str | None = Field(default=None, max_length=20000)
     workaround: str | None = Field(default=None, max_length=20000)
+    team_id: int | None = None
+    custom: dict | None = None
 
     @field_validator("ticket_type")
     @classmethod
@@ -141,6 +148,29 @@ class TicketIn(TicketFields):
     assigned_to: int | None = None
     watchers: list[int] = Field(default_factory=list, max_length=50)
     notify_requester: bool = True
+    template_id: int | None = None
+    tasks: list[str] = Field(default_factory=list, max_length=50)
+
+
+class TeamIn(BaseModel):
+    team_id: int | None = None
+    pick: bool = True
+
+
+class TaskIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    assignee_id: int | None = None
+
+
+class TaskPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    done: bool | None = None
+    assignee_id: int | None = None
+
+
+class TimeIn(BaseModel):
+    minutes: int = Field(ge=1, le=24 * 60)
+    note: str = Field(default="", max_length=500)
 
 
 class ApprovalIn(BaseModel):
@@ -225,7 +255,7 @@ def _who(i: Incident) -> list:
     return [i.acknowledged_by, i.assigned_to, i.resolved_by, i.created_by, i.approved_by]
 
 
-def _out(i: Incident, names: dict[int, str], now: datetime | None = None) -> dict:
+def _out(i: Incident, names: dict[int, str], now: datetime | None = None, teams: dict[int, str] | None = None) -> dict:
     st = tk.display_status(i)
     return {
         "id": i.id, "key": i.key, "rule": i.rule,
@@ -251,7 +281,13 @@ def _out(i: Incident, names: dict[int, str], now: datetime | None = None) -> dic
         "planned_start": _iso(i.planned_start), "planned_end": _iso(i.planned_end),
         "root_cause": i.root_cause or "", "workaround": i.workaround or "",
         "csat_score": i.csat_score, "csat_comment": i.csat_comment, "csat_at": _iso(i.csat_at),
+        "team_id": i.team_id, "team": (teams or {}).get(i.team_id) if i.team_id else None,
+        "custom": rules.custom_of(i), "time_spent": i.time_spent or 0,
     }
+
+
+def _teams(db: Session) -> dict[int, str]:
+    return {t.id: t.name for t in db.scalars(select(TicketTeam))}
 
 
 def _get(db: Session, user: User, incident_id: int) -> Incident:
@@ -279,7 +315,8 @@ def _active_user(db: Session, uid: int) -> User:
 
 # ── list & summary ───────────────────────────────────────────────────────────
 
-def _filtered(db: Session, user: User, status: str, ticket_type, severity, source, category, assignee, tag, sla, q):
+def _filtered(db: Session, user: User, status: str, ticket_type, severity, source, category, assignee, tag, sla, q,
+              team: str | None = None):
     query = _scoped(db, user, select(Incident))
     now = _now()
     if status == "active":
@@ -319,6 +356,14 @@ def _filtered(db: Session, user: User, status: str, ticket_type, severity, sourc
         query = query.where(Incident.assigned_to.is_(None))
     elif assignee and assignee.isdigit():
         query = query.where(Incident.assigned_to == int(assignee))
+    if team == "none":
+        query = query.where(Incident.team_id.is_(None))
+    elif team == "mine":
+        from app.models.incident import TicketTeamMember  # noqa: PLC0415
+        mine = [m.team_id for m in db.scalars(select(TicketTeamMember).where(TicketTeamMember.user_id == user.id))]
+        query = query.where(Incident.team_id.in_(mine or [0]))
+    elif team and team.isdigit():
+        query = query.where(Incident.team_id == int(team))
     if tag:
         t = _clean_tags(tag)
         if t:
@@ -347,11 +392,11 @@ def list_incidents(
     status: str = Query("active"), type: str | None = Query(None, alias="type"), severity: str | None = None,
     source: str | None = None, category: str | None = Query(None, max_length=80), assignee: str | None = None,
     tag: str | None = Query(None, max_length=40), sla: str | None = None,
-    q: str | None = Query(None, max_length=200), sort: str = "priority",
+    q: str | None = Query(None, max_length=200), sort: str = "priority", team: str | None = Query(None, max_length=20),
     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
     db: Session = Depends(get_db), user: User = Depends(current_user),
 ):
-    query = _filtered(db, user, status, type, severity, source, category, assignee, tag, sla, q)
+    query = _filtered(db, user, status, type, severity, source, category, assignee, tag, sla, q, team)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rank = case(SEVERITY_RANK, value=Incident.severity, else_=9)
     resolved_last = case((Incident.status == "resolved", 1), else_=0)
@@ -365,7 +410,8 @@ def list_incidents(
     rows = db.scalars(query.order_by(*order).limit(limit).offset(offset)).all()
     names = _names(db, [x for i in rows for x in _who(i)])
     now = _now()
-    return {"total": total, "items": [_out(i, names, now) for i in rows]}
+    teams = _teams(db)
+    return {"total": total, "items": [_out(i, names, now, teams) for i in rows]}
 
 
 @router.get("/summary")
@@ -430,8 +476,11 @@ def assignees(db: Session = Depends(get_db), _: User = Depends(current_user)):
 @router.post("", status_code=201)
 def create(body: TicketIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     now = _now()
+    tpl = db.get(TicketTemplate, body.template_id) if body.template_id else None
+    if body.template_id and tpl is None:
+        raise HTTPException(400, "That template no longer exists.")
     assignee = body.assigned_to
-    if body.category and assignee is None:
+    if body.category and assignee is None and body.team_id is None:
         cat = db.scalars(select(TicketCategory).where(TicketCategory.name == body.category,
                                                       TicketCategory.ticket_type.in_(("", body.ticket_type)))
                          .order_by(TicketCategory.ticket_type.desc())).first()
@@ -439,32 +488,42 @@ def create(body: TicketIn, request: Request, db: Session = Depends(get_db), user
             assignee = cat.default_assignee
     if assignee is not None:
         _active_user(db, assignee)
+    if body.team_id is not None and db.get(TicketTeam, body.team_id) is None:
+        raise HTTPException(400, "Pick an existing team.")
+    try:
+        custom = rules.clean_custom(db, body.ticket_type, body.custom)
+    except rules.RuleError as e:
+        raise HTTPException(400, str(e))
     inc = Incident(key=f"ticket:{uuid.uuid4().hex}", rule="ticket", source="ticket", severity=body.severity, status="open",
                    title=body.title, detail=(body.detail or "").strip(), opened_at=now, last_seen_at=now,
                    ticket_type=body.ticket_type, category=body.category or "", tags=_clean_tags(body.tags),
                    requester_name=body.requester_name or "", requester_email=body.requester_email or "",
-                   created_by=user.id, assigned_to=assignee, due_at=body.due_at,
+                   created_by=user.id, assigned_to=assignee, team_id=body.team_id, due_at=body.due_at,
                    planned_start=body.planned_start, planned_end=body.planned_end,
                    root_cause=(body.root_cause or "").strip(), workaround=(body.workaround or "").strip(),
-                   approval="pending" if body.ticket_type == "change" else "", sla_breached="")
+                   approval="pending" if body.ticket_type == "change" else "", sla_breached="",
+                   custom=json.dumps(custom), time_spent=0)
+    how = rules.route(db, inc)
     tk.apply_sla(db, inc, now)
     db.add(inc)
     db.flush()
-    msg = f"{TYPE_LABELS[inc.ticket_type]} created by {user.username}."
-    if assignee:
-        msg += f" Assigned to {_names(db, [assignee]).get(assignee)}."
+    msg = f"{TYPE_LABELS[inc.ticket_type]} created by {user.username}" + (f" from template '{tpl.name}'." if tpl else ".")
+    owner = rules.describe_owner(db, inc)
+    if owner:
+        msg += f" Assigned to {owner}" + (f" ({how})." if how else ".")
     if inc.ticket_type == "change":
         msg += " Waiting for approval."
     _add_event(db, inc, "opened", user, msg)
     for uid in dict.fromkeys(body.watchers):
         if db.get(User, uid) is not None:
             db.add(TicketWatcher(incident_id=inc.id, user_id=uid))
+    rules.add_tasks(db, inc, body.tasks or (rules.template_tasks(tpl) if tpl else []))
     db.flush()
     base = tk.public_base(request)
-    if body.notify_requester:
-        tk.email_requester(inc, "We have received your request.", base, inc.detail)
-    tk.email_staff(db, inc, user.id, f"New {TYPE_LABELS[inc.ticket_type].lower()} for you" if assignee else "New ticket", base, inc.detail)
-    return _out(inc, _names(db, _who(inc)))
+    rules.notify(db, inc, "created", user.id, f"New {TYPE_LABELS[inc.ticket_type].lower()}"
+                 + (f" for {owner}" if owner else ""), base, inc.detail,
+                 requester_what="We have received your request.", to_requester=body.notify_requester)
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 # ── one ticket ───────────────────────────────────────────────────────────────
@@ -503,7 +562,7 @@ def get_incident(incident_id: int, db: Session = Depends(get_db), user: User = D
         related = db.scalars(_scoped(db, user, select(Incident).where(
             Incident.group_id == inc.group_id, Incident.id != inc.id).order_by(Incident.opened_at).limit(50))).all()
     return {
-        "incident": _out(inc, names),
+        "incident": _out(inc, names, teams=_teams(db)),
         "related": [{"id": r.id, "title": r.title, "severity": r.severity, "status": r.status, "source": r.source,
                      "opened_at": _iso(r.opened_at)} for r in related],
         "events": [{"at": _iso(e.at), "kind": e.kind, "message": e.message, "user": names.get(e.user_id)} for e in events],
@@ -516,6 +575,18 @@ def get_incident(incident_id: int, db: Session = Depends(get_db), user: User = D
         "watching": user.id in watchers,
         "links": _links(db, user, inc),
         "can_approve": user.is_admin,
+        "tasks": [{"id": t.id, "title": t.title, "done": t.done, "assignee_id": t.assignee_id,
+                   "assignee": names.get(t.assignee_id) or _names(db, [t.assignee_id]).get(t.assignee_id),
+                   "done_by": _names(db, [t.done_by]).get(t.done_by) if t.done_by else None, "done_at": _iso(t.done_at)}
+                  for t in db.scalars(select(TicketTask).where(TicketTask.incident_id == inc.id)
+                                      .order_by(TicketTask.position, TicketTask.id))],
+        "time_logs": [{"id": t.id, "user": _names(db, [t.user_id]).get(t.user_id), "minutes": t.minutes, "note": t.note,
+                       "at": _iso(t.at), "can_delete": user.is_admin or t.user_id == user.id}
+                      for t in db.scalars(select(TicketTimeLog).where(TicketTimeLog.incident_id == inc.id)
+                                          .order_by(TicketTimeLog.at.desc()))],
+        "fields": [{"key": f.key, "label": f.label, "kind": f.kind, "required": f.required,
+                    "options": [o.strip() for o in f.options.split(",") if o.strip()]}
+                   for f in rules.fields_for(db, inc.ticket_type or "incident")],
     }
 
 
@@ -531,9 +602,21 @@ def update(incident_id: int, body: TicketFields, db: Session = Depends(get_db), 
                 raise HTTPException(400, "The title and description of a monitoring incident are set by the monitor.")
     labels = {"title": "title", "detail": "description", "ticket_type": "type", "severity": "priority", "category": "category",
               "tags": "tags", "requester_name": "requester", "requester_email": "requester email", "due_at": "due date",
-              "planned_start": "planned start", "planned_end": "planned end", "root_cause": "root cause", "workaround": "workaround"}
+              "planned_start": "planned start", "planned_end": "planned end", "root_cause": "root cause", "workaround": "workaround",
+              "team_id": "team"}
     changed = []
     old_sev = inc.severity
+    if "custom" in data:
+        try:
+            new = rules.clean_custom(db, data.get("ticket_type") or inc.ticket_type or "incident", data.pop("custom") or {},
+                                     rules.custom_of(inc), check_required=False)
+        except rules.RuleError as e:
+            raise HTTPException(400, str(e))
+        if new != rules.custom_of(inc):
+            inc.custom = json.dumps(new)
+            changed.append("custom fields")
+    if data.get("team_id") is not None and db.get(TicketTeam, data["team_id"]) is None:
+        raise HTTPException(400, "Pick an existing team.")
     for k, v in data.items():
         if k == "tags":
             v = _clean_tags(v)
@@ -549,12 +632,12 @@ def update(incident_id: int, body: TicketFields, db: Session = Depends(get_db), 
             setattr(inc, k, v)
             changed.append(labels[k])
     if not changed:
-        return _out(inc, _names(db, _who(inc)))
+        return _out(inc, _names(db, _who(inc)), teams=_teams(db))
     if inc.severity != old_sev:
         tk.reprioritise(db, inc, old_sev)
     _add_event(db, inc, "updated", user, f"Changed {', '.join(changed)}.")
     db.flush()
-    return _out(inc, _names(db, _who(inc)))
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/ack")
@@ -565,7 +648,7 @@ def acknowledge(incident_id: int, db: Session = Depends(get_db), user: User = De
     tk.acknowledge(inc, user.id, _now())
     _add_event(db, inc, "acknowledged", user, "Acknowledged; reminders and escalation stop.")
     db.flush()
-    return _out(inc, _names(db, _who(inc)))
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/assign")
@@ -581,9 +664,35 @@ def assign(incident_id: int, body: AssignIn, request: Request, db: Session = Dep
     inc.assigned_to = body.user_id
     _add_event(db, inc, "assigned", user, msg)
     db.flush()
-    if body.user_id is not None and body.user_id != user.id:
-        tk.email_staff(db, inc, user.id, f"Assigned to you by {user.username}", tk.public_base(request))
-    return _out(inc, _names(db, _who(inc)))
+    if body.user_id is not None:
+        rules.notify(db, inc, "assigned", user.id, f"Assigned to {msg[12:-1]} by {user.username}", tk.public_base(request),
+                     to_requester=False)
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
+
+
+@router.post("/{incident_id}/team")
+def set_team(incident_id: int, body: TeamIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    inc = _get(db, user, incident_id)
+    if inc.status == "resolved":
+        raise HTTPException(400, "This ticket is already resolved.")
+    team = None
+    if body.team_id is not None:
+        team = db.get(TicketTeam, body.team_id)
+        if team is None:
+            raise HTTPException(400, "Pick an existing team.")
+    inc.team_id = team.id if team else None
+    msg = f"Moved to team {team.name}." if team else "Removed from its team."
+    if team and body.pick:
+        members = rules.team_member_ids(db, team.id)
+        if inc.assigned_to not in members:
+            pick = rules.pick_member(db, team)
+            inc.assigned_to = pick
+            msg += f" Assigned to {_names(db, [pick]).get(pick)}." if pick else " Waiting for someone in the team to pick it up."
+    _add_event(db, inc, "assigned", user, msg)
+    db.flush()
+    if team:
+        rules.notify(db, inc, "assigned", user.id, f"{msg} (by {user.username})", tk.public_base(request), to_requester=False)
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/status")
@@ -600,19 +709,28 @@ def change_status(incident_id: int, body: StatusIn, request: Request, db: Sessio
     db.flush()
     after = tk.display_status(inc)
     base = tk.public_base(request)
+    note = body.note.strip()
+    change = f"{tk.STATUS_LABELS[before]} → {tk.STATUS_LABELS[after]} by {user.username}"
     if after == "resolved" or (after == "closed" and before != "resolved"):
-        tk.email_requester(inc, "Your ticket has been resolved.", base, inc.resolution or "")
-    elif after in ("pending", "on_hold", "in_progress") or before in ("resolved",):
-        tk.email_requester(inc, f"Your ticket is now {tk.STATUS_LABELS[after].lower()}.", base, body.note.strip())
-    tk.email_staff(db, inc, user.id, f"{tk.STATUS_LABELS[before]} → {tk.STATUS_LABELS[after]} by {user.username}", base,
-                   body.note.strip())
-    return _out(inc, _names(db, _who(inc)))
+        rules.notify(db, inc, "resolved", user.id, f"Resolved by {user.username}", base, inc.resolution or "",
+                     requester_what="Your ticket has been resolved.")
+    elif before in ("resolved",):
+        rules.notify(db, inc, "reopened", user.id, f"Reopened by {user.username}", base, note,
+                     requester_what=f"Your ticket is now {tk.STATUS_LABELS[after].lower()}.")
+    elif after != "closed":
+        rules.notify(db, inc, "status", user.id, change, base, note,
+                     requester_what=f"Your ticket is now {tk.STATUS_LABELS[after].lower()}.",
+                     to_requester=after in ("pending", "on_hold", "in_progress"))
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/note")
-def add_note(incident_id: int, body: NoteIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+def add_note(incident_id: int, body: NoteIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_actor)):
     inc = _get(db, user, incident_id)
     _add_event(db, inc, "note", user, body.message.strip())
+    db.flush()
+    rules.notify(db, inc, "note", user.id, f"Internal note from {user.username}", tk.public_base(request), body.message.strip(),
+                 to_requester=False)
     return {"ok": True}
 
 
@@ -628,8 +746,8 @@ def reply(incident_id: int, body: NoteIn, request: Request, db: Session = Depend
     _add_event(db, inc, "reply", user, body.message.strip())
     db.flush()
     base = tk.public_base(request)
-    tk.email_requester(inc, f"New reply from {user.username}", base, body.message.strip())
-    tk.email_staff(db, inc, user.id, f"{user.username} replied to the requester", base, body.message.strip())
+    rules.notify(db, inc, "reply", user.id, f"{user.username} replied to the requester", base, body.message.strip(),
+                 requester_what=f"New reply from {user.username}")
     return {"ok": True}
 
 
@@ -641,9 +759,9 @@ def resolve(incident_id: int, body: ResolveIn, request: Request, db: Session = D
     tk.mark_resolved(db, inc, _now(), body.note.strip() or f"Resolved by {user.username}.", user.id)
     db.flush()
     base = tk.public_base(request)
-    tk.email_requester(inc, "Your ticket has been resolved.", base, inc.resolution or "")
-    tk.email_staff(db, inc, user.id, f"Resolved by {user.username}", base, inc.resolution or "")
-    return _out(inc, _names(db, _who(inc)))
+    rules.notify(db, inc, "resolved", user.id, f"Resolved by {user.username}", base, inc.resolution or "",
+                 requester_what="Your ticket has been resolved.")
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/approval")
@@ -670,8 +788,9 @@ def approval(incident_id: int, body: ApprovalIn, request: Request, db: Session =
     else:
         raise HTTPException(400, "Decision must be request, approve or reject.")
     db.flush()
-    tk.email_staff(db, inc, user.id, f"Change {inc.approval} by {user.username}", tk.public_base(request), note)
-    return _out(inc, _names(db, _who(inc)))
+    what = "Approval requested" if inc.approval == "pending" else f"Change {inc.approval}"
+    rules.notify(db, inc, "approval", user.id, f"{what} by {user.username}", tk.public_base(request), note, to_requester=False)
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
 
 
 @router.post("/{incident_id}/watch")
@@ -750,7 +869,85 @@ def merge(incident_id: int, body: MergeIn, db: Session = Depends(get_db), user: 
     target = _get(db, user, body.into_id)
     _merge(db, user, inc, target)
     db.flush()
-    return _out(inc, _names(db, _who(inc)))
+    return _out(inc, _names(db, _who(inc)), teams=_teams(db))
+
+
+# ── tasks & time ─────────────────────────────────────────────────────────────
+
+@router.post("/{incident_id}/tasks", status_code=201)
+def add_task(incident_id: int, body: TaskIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    inc = _get(db, user, incident_id)
+    _editable(inc)
+    if body.assignee_id is not None:
+        _active_user(db, body.assignee_id)
+    n = db.scalar(select(func.count()).select_from(TicketTask).where(TicketTask.incident_id == inc.id))
+    if n >= 100:
+        raise HTTPException(400, "A ticket can hold up to 100 tasks.")
+    t = TicketTask(incident_id=inc.id, title=body.title.strip(), assignee_id=body.assignee_id, position=n, done=False)
+    db.add(t)
+    _add_event(db, inc, "task", user, f"Task added: {t.title}")
+    db.flush()
+    return {"id": t.id}
+
+
+def _task(db: Session, user: User, tid: int) -> tuple[TicketTask, Incident]:
+    t = db.get(TicketTask, tid)
+    if t is None:
+        raise HTTPException(404, "Task not found")
+    inc = _get(db, user, t.incident_id)
+    _editable(inc)
+    return t, inc
+
+
+@router.patch("/tasks/{tid}")
+def edit_task(tid: int, body: TaskPatch, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    t, inc = _task(db, user, tid)
+    data = body.model_dump(exclude_unset=True)
+    if data.get("title"):
+        t.title = data["title"].strip()
+    if "assignee_id" in data:
+        if data["assignee_id"] is not None:
+            _active_user(db, data["assignee_id"])
+        t.assignee_id = data["assignee_id"]
+    if data.get("done") is not None and data["done"] != t.done:
+        t.done = data["done"]
+        t.done_by, t.done_at = (user.id, _now()) if t.done else (None, None)
+        _add_event(db, inc, "task", user, f"Task {'done' if t.done else 'reopened'}: {t.title}")
+    return {"ok": True}
+
+
+@router.delete("/tasks/{tid}", status_code=204)
+def delete_task(tid: int, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    t, inc = _task(db, user, tid)
+    _add_event(db, inc, "task", user, f"Task removed: {t.title}")
+    db.delete(t)
+    return Response(status_code=204)
+
+
+@router.post("/{incident_id}/time", status_code=201)
+def log_time(incident_id: int, body: TimeIn, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    inc = _get(db, user, incident_id)
+    _editable(inc)
+    db.add(TicketTimeLog(incident_id=inc.id, user_id=user.id, minutes=body.minutes, note=body.note.strip(), at=_now()))
+    inc.time_spent = (inc.time_spent or 0) + body.minutes
+    _add_event(db, inc, "time", user, f"Logged {body.minutes} min" + (f": {body.note.strip()}" if body.note.strip() else "."))
+    db.flush()
+    return {"time_spent": inc.time_spent}
+
+
+@router.delete("/time/{lid}", status_code=204)
+def delete_time(lid: int, db: Session = Depends(get_db), user: User = Depends(require_actor)):
+    t = db.get(TicketTimeLog, lid)
+    if t is None:
+        raise HTTPException(404, "Time entry not found")
+    inc = _get(db, user, t.incident_id)
+    _editable(inc)
+    if not (user.is_admin or t.user_id == user.id):
+        raise HTTPException(403, "Only the person who logged it (or an admin) can remove it.")
+    inc.time_spent = max(0, (inc.time_spent or 0) - t.minutes)
+    _add_event(db, inc, "time", user, f"Removed a {t.minutes} min time entry.")
+    db.delete(t)
+    return Response(status_code=204)
 
 
 # ── attachments ──────────────────────────────────────────────────────────────
@@ -810,7 +1007,7 @@ def delete_attachment(aid: int, db: Session = Depends(get_db), user: User = Depe
 
 # ── bulk ─────────────────────────────────────────────────────────────────────
 
-BULK_ACTIONS = ("assign", "status", "priority", "category", "add_tag", "type", "merge")
+BULK_ACTIONS = ("assign", "status", "priority", "category", "add_tag", "type", "merge", "team")
 
 
 @router.post("/bulk")
@@ -830,6 +1027,11 @@ def bulk(body: BulkIn, request: Request, db: Session = Depends(get_db), user: Us
         raise HTTPException(400, "Pick a priority.")
     if body.action == "type" and v not in TICKET_TYPES:
         raise HTTPException(400, "Pick a type.")
+    team = None
+    if body.action == "team" and v not in (None, "", 0):
+        team = db.get(TicketTeam, int(v))
+        if team is None:
+            raise HTTPException(400, "Pick an existing team.")
     target = None
     if body.action == "merge":
         if not v:
@@ -857,7 +1059,16 @@ def bulk(body: BulkIn, request: Request, db: Session = Depends(get_db), user: Us
                 if msg:
                     _add_event(db, inc, "status", user, msg)
                 if tk.display_status(inc) in ("resolved", "closed") and before not in ("resolved", "closed"):
-                    tk.email_requester(inc, "Your ticket has been resolved.", base, inc.resolution or "")
+                    rules.notify(db, inc, "resolved", user.id, f"Resolved by {user.username}", base, inc.resolution or "",
+                                 requester_what="Your ticket has been resolved.")
+            elif body.action == "team":
+                if inc.status == "resolved":
+                    skipped.append(f"#{inc.id} is resolved")
+                    continue
+                inc.team_id = team.id if team else None
+                if team and not inc.assigned_to:
+                    inc.assigned_to = rules.pick_member(db, team)
+                _add_event(db, inc, "assigned", user, f"Moved to team {team.name}." if team else "Removed from its team.")
             elif body.action == "priority":
                 if inc.severity != v:
                     old, inc.severity = inc.severity, v

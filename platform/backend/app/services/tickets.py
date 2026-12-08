@@ -14,8 +14,9 @@ The engine keeps using `status` exactly as before (anything not "resolved" is ac
 so monitoring incidents, reminders and escalation are unchanged.
 
 SLA: per priority (ticket_sla), a response target (first reply or acknowledgement) and
-a resolution target, counted from when the ticket was opened, 24×7. Pending / on hold
-pause the resolution clock: the due time moves later by the time spent paused.
+a resolution target, counted from when the ticket was opened: 24×7, or only within
+business hours (Settings → General) for priorities marked so. Pending / on hold pause
+the resolution clock: the due time moves later by the time spent paused.
 `sla_cycle` (run by the engine) marks breaches once, logs them on the timeline and
 notifies the escalation channels (or the primary ones when there are none). It also
 closes tickets left resolved for `ticket_autoclose_days` (default 3; 0 = never).
@@ -24,12 +25,14 @@ Requester emails (status, replies, resolution with a satisfaction link) and staf
 emails (assignee, watchers) are sent in the background; each send is logged on the
 ticket's timeline.
 """
+import json
 import logging
 import os
 import secrets
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -67,6 +70,92 @@ def event(db: Session, inc: Incident, kind: str, now: datetime, message: str = "
     db.add(IncidentEvent(incident_id=inc.id, at=now, kind=kind, message=message, user_id=user_id))
 
 
+# ── business hours ───────────────────────────────────────────────────────────
+
+HOURS_KEY = "ticket_business_hours"
+DEFAULT_HOURS = {"enabled": False, "tz": "Asia/Kolkata", "days": [0, 1, 2, 3, 4], "start": "09:00", "end": "18:00",
+                 "holidays": []}
+
+
+def hours(db: Session) -> dict:
+    try:
+        saved = json.loads(settings_store.get(db, HOURS_KEY, "") or "{}")
+    except ValueError:
+        saved = {}
+    return {**DEFAULT_HOURS, **(saved if isinstance(saved, dict) else {})}
+
+
+def _hm(v: str) -> time:
+    h, m = (int(x) for x in str(v).split(":"))
+    return time(h, m)
+
+
+def _zone(cal: dict):
+    try:
+        return ZoneInfo(cal.get("tz") or "UTC")
+    except Exception:
+        return timezone.utc
+
+
+def _windows(cal: dict, start: datetime):
+    """Working periods (open, close) from the day of `start` on, in the calendar's zone."""
+    tz = _zone(cal)
+    days, holidays = set(cal.get("days") or []), set(cal.get("holidays") or [])
+    t0, t1 = _hm(cal.get("start", "09:00")), _hm(cal.get("end", "18:00"))
+    day: date = start.astimezone(tz).date()
+    for _ in range(800):
+        if day.weekday() in days and day.isoformat() not in holidays:
+            yield datetime.combine(day, t0, tz), datetime.combine(day, t1, tz)
+        day += timedelta(days=1)
+
+
+def calendar_usable(cal: dict | None) -> bool:
+    try:
+        return bool(cal and cal.get("enabled") and cal.get("days") and _hm(cal["start"]) < _hm(cal["end"]))
+    except (KeyError, ValueError):
+        return False
+
+
+def add_business(start: datetime, minutes: float, cal: dict) -> datetime:
+    """`minutes` of working time after `start`."""
+    left = timedelta(minutes=minutes)
+    for o, c in _windows(cal, start):
+        if c <= start:
+            continue
+        t = max(o, start)
+        if t + left <= c:
+            return (t + left).astimezone(timezone.utc)
+        left -= c - t
+    return start + timedelta(minutes=minutes)
+
+
+def business_minutes(a: datetime, b: datetime, cal: dict) -> float:
+    """Working minutes between a and b."""
+    total = timedelta(0)
+    for o, c in _windows(cal, a):
+        if o >= b:
+            break
+        lo, hi = max(o, a), min(c, b)
+        if hi > lo:
+            total += hi - lo
+    return total.total_seconds() / 60
+
+
+def calendar_for(db: Session, priority: str) -> dict | None:
+    """The business-hours calendar if this priority's SLA counts working time only."""
+    row = db.get(TicketSla, priority)
+    if row is None or not row.business_hours:
+        return None
+    cal = hours(db)
+    return cal if calendar_usable(cal) else None
+
+
+def _due(start: datetime, minutes: int | None, cal: dict | None) -> datetime | None:
+    if not minutes:
+        return None
+    return add_business(start, minutes, cal) if cal else start + timedelta(minutes=minutes)
+
+
 # ── SLA ──────────────────────────────────────────────────────────────────────
 
 def targets(db: Session) -> dict[str, tuple[int | None, int | None]]:
@@ -78,8 +167,9 @@ def apply_sla(db: Session, inc: Incident, now: datetime | None = None, table: di
     t = (table if table is not None else targets(db)).get(inc.severity)
     opened = aware(inc.opened_at) or now or utcnow()
     resp, res = t if t else (None, None)
-    inc.sla_response_due = opened + timedelta(minutes=resp) if resp else None
-    inc.sla_resolve_due = opened + timedelta(minutes=res) if res else None
+    cal = calendar_for(db, inc.severity) if (resp or res) else None
+    inc.sla_response_due = _due(opened, resp, cal)
+    inc.sla_resolve_due = _due(opened, res, cal)
 
 
 def reprioritise(db: Session, inc: Incident, old: str) -> None:
@@ -87,11 +177,12 @@ def reprioritise(db: Session, inc: Incident, old: str) -> None:
     table = targets(db)
     opened = aware(inc.opened_at)
     old_t, new_t = table.get(old, (None, None)), table.get(inc.severity, (None, None))
+    old_cal, cal = calendar_for(db, old), calendar_for(db, inc.severity)
     shift = timedelta(0)
     if inc.sla_resolve_due and old_t[1]:
-        shift = max(timedelta(0), aware(inc.sla_resolve_due) - (opened + timedelta(minutes=old_t[1])))
-    inc.sla_response_due = opened + timedelta(minutes=new_t[0]) if new_t[0] else None
-    inc.sla_resolve_due = opened + timedelta(minutes=new_t[1]) + shift if new_t[1] else None
+        shift = max(timedelta(0), aware(inc.sla_resolve_due) - _due(opened, old_t[1], old_cal))
+    inc.sla_response_due = _due(opened, new_t[0], cal)
+    inc.sla_resolve_due = _due(opened, new_t[1], cal) + shift if new_t[1] else None
     # A breach under the old target stays recorded only if it still holds.
     now = utcnow()
     kept = [k for k in inc.sla_breached.split(",") if k and (
@@ -109,10 +200,13 @@ def pause(inc: Incident, now: datetime) -> None:
         inc.sla_paused_at = now
 
 
-def resume(inc: Incident, now: datetime) -> None:
+def resume(inc: Incident, now: datetime, cal: dict | None = None) -> None:
     if inc.sla_paused_at is not None:
         if inc.sla_resolve_due is not None:
-            inc.sla_resolve_due = aware(inc.sla_resolve_due) + (now - aware(inc.sla_paused_at))
+            if cal:      # working time spent paused moves the due time by as much working time
+                inc.sla_resolve_due = add_business(aware(inc.sla_resolve_due), business_minutes(aware(inc.sla_paused_at), now, cal), cal)
+            else:
+                inc.sla_resolve_due = aware(inc.sla_resolve_due) + (now - aware(inc.sla_paused_at))
         inc.sla_paused_at = None
 
 
@@ -227,7 +321,7 @@ def set_status(db: Session, inc: Incident, target: str, user_id: int, now: datet
     if target in PAUSED:
         pause(inc, now)
     else:
-        resume(inc, now)
+        resume(inc, now, calendar_for(db, inc.severity))
     return f"Status: {STATUS_LABELS[current]} → {STATUS_LABELS[target]}." + (f" {note}" if note else "")
 
 

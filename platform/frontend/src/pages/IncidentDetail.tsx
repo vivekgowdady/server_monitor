@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { isoToLocal, localToIso } from "../components/NewTicket";
 import { api, ApiError } from "../lib/api";
@@ -11,6 +11,8 @@ import {
   type Incident, type SlaClock, type TicketMeta,
 } from "../lib/incidents";
 import { SevBadge, StatusBadge, TypeBadge } from "./Incidents";
+import { CustomFieldInputs, customText, type CustomValues } from "../components/CustomFields";
+import type { FieldDef } from "../lib/incidents";
 
 type LinkRow = { id: number; kind: string; forward: boolean; label: string;
   ticket: { id: number; title: string; severity: string; status: string; ticket_status: string; ticket_type: string } };
@@ -21,12 +23,16 @@ type Detail = {
   related?: { id: number; title: string; severity: Incident["severity"]; status: Incident["status"]; source: string; opened_at: string }[];
   attachments: { id: number; filename: string; content_type: string; size: number; uploaded_by: string | null; uploaded_at: string; can_delete: boolean }[];
   watchers: { id: number; username: string }[]; watching: boolean; links: LinkRow[]; can_approve: boolean;
+  tasks?: { id: number; title: string; done: boolean; assignee_id: number | null; assignee: string | null; done_by: string | null; done_at: string | null }[];
+  time_logs?: { id: number; user: string | null; minutes: number; note: string; at: string; can_delete: boolean }[];
+  fields?: FieldDef[];
 };
 const KIND_LABEL: Record<string, string> = {
   related: "Grouped", opened: "Opened", acknowledged: "Acknowledged", assigned: "Assignment", note: "Internal note", resolved: "Resolved",
   notified: "Notified", notify_failed: "Notification failed", escalated: "Escalated", unsuppressed: "Notifications resumed",
   reply: "Reply to requester", status: "Status", updated: "Edited", linked: "Link", merged: "Merged", attachment: "File",
   approval: "Approval", sla_breached: "SLA breached", emailed: "Email sent", email_failed: "Email failed", closed: "Closed", csat: "Rating",
+  task: "Task", time: "Time",
 };
 const kb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -53,6 +59,9 @@ export default function IncidentDetail() {
   const [link, setLink] = useState({ kind: "related", other: "" });
   const [mergeInto, setMergeInto] = useState("");
   const [rcEdit, setRcEdit] = useState<{ root_cause: string; workaround: string } | null>(null);
+  const [taskText, setTaskText] = useState("");
+  const [timeIn, setTimeIn] = useState({ minutes: "", note: "" });
+  const [cfEdit, setCfEdit] = useState<CustomValues | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => api<Detail>(`/incidents/${id}`).then((x) => { setD(x); setError(""); })
@@ -136,6 +145,12 @@ export default function IncidentDetail() {
               <button key={to + label} type="button" className={`btn ${to === "open" && st === "new" ? "btn-primary" : "btn-ghost"}`}
                       disabled={busy || (to === "in_progress" && needsApproval)} title={to === "in_progress" && needsApproval ? "Needs approval first" : undefined}
                       onClick={() => act("status", { status: to, note: statusNote }, `Status: ${label}.`).then((x) => x && setStatusNote(""))}>{label}</button>))}
+            {!resolved && !!meta?.teams?.length && (
+              <select aria-label="Team" value={i.team_id ?? ""} disabled={busy}
+                      onChange={(e) => act("team", { team_id: e.target.value ? Number(e.target.value) : null, pick: true })}>
+                <option value="">No team</option>
+                {meta.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>)}
             {!resolved && (
               <select aria-label="Assign to" value={i.assigned_to ?? ""} disabled={busy}
                       onChange={(e) => act("assign", { user_id: e.target.value ? Number(e.target.value) : null })}>
@@ -167,6 +182,35 @@ export default function IncidentDetail() {
               </div>
             )}
           </div>
+
+          {(!!d.tasks?.length || (canAct && !closed)) && (() => {
+            const tasks = d.tasks ?? [];
+            const done = tasks.filter((t) => t.done).length;
+            return (
+              <div className="panel">
+                <div className="panel-head"><div><div className="panel-title">Checklist{tasks.length ? ` · ${done}/${tasks.length}` : ""}</div>
+                  <div className="panel-sub">Steps to finish this ticket. Anyone working it can tick them off.</div></div></div>
+                {tasks.length > 0 && <div className="hbar" style={{ marginBottom: 10 }}><span style={{ width: `${(done / tasks.length) * 100}%` }} /></div>}
+                {tasks.map((t) => (
+                  <div key={t.id} className="inc-check" style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+                    <input type="checkbox" checked={t.done} disabled={busy || !canAct || closed} aria-label={t.title}
+                           onChange={(e) => call("PATCH", `~/incidents/tasks/${t.id}`, { done: e.target.checked })} />
+                    <span style={{ flex: 1, textDecoration: t.done ? "line-through" : undefined, opacity: t.done ? 0.65 : 1 }}>{t.title}
+                      {t.done && t.done_by && <span className="inc-sub"> · {t.done_by}, {fmtAgo(t.done_at!)}</span>}</span>
+                    {canAct && !closed && <select aria-label={`Owner of ${t.title}`} value={t.assignee_id ?? ""} style={{ width: "auto", height: 28 }}
+                      onChange={(e) => call("PATCH", `~/incidents/tasks/${t.id}`, { assignee_id: e.target.value ? Number(e.target.value) : null })}>
+                      <option value="">—</option>{people.map((p) => <option key={p.id} value={p.id}>{p.username}</option>)}</select>}
+                    {canAct && !closed && <button type="button" className="btn btn-ghost btn-sm" aria-label={`Remove ${t.title}`} disabled={busy}
+                      onClick={() => call("DELETE", `~/incidents/tasks/${t.id}`, undefined)}>✕</button>}
+                  </div>))}
+                {canAct && !closed && (
+                  <form style={{ display: "flex", gap: 8, marginTop: 8 }} onSubmit={async (e: FormEvent) => { e.preventDefault();
+                    if (await act("tasks", { title: taskText })) setTaskText(""); }}>
+                    <input value={taskText} onChange={(e) => setTaskText(e.target.value)} placeholder="Add a step, e.g. Image the laptop" maxLength={300} aria-label="New task" />
+                    <button type="submit" className="btn btn-ghost" disabled={busy || !taskText.trim()}>Add</button>
+                  </form>)}
+              </div>);
+          })()}
 
           {i.ticket_type === "change" && (
             <div className="panel">
@@ -307,7 +351,9 @@ export default function IncidentDetail() {
               <dt>Priority</dt><dd style={{ textTransform: "capitalize" }}>{i.severity}</dd>
               <dt>Status</dt><dd>{i.status_label}</dd>
               <dt>Category</dt><dd>{i.category || "—"}</dd>
+              <dt>Team</dt><dd>{i.team ?? "—"}</dd>
               <dt>Owner</dt><dd>{i.assignee ?? "—"}</dd>
+              {!!i.time_spent && <><dt>Time spent</dt><dd>{fmtMinutes(i.time_spent)}</dd></>}
               {(i.requester_name || i.requester_email) && <><dt>Requester</dt><dd>{i.requester_name}{i.requester_email && <div className="inc-sub">{i.requester_email}</div>}</dd></>}
               {i.due_at && <><dt>Due</dt><dd className={!resolved && new Date(i.due_at).getTime() < Date.now() ? "sla sla-breached" : ""}>{fmtDateTime(i.due_at)}</dd></>}
               <dt>Opened</dt><dd>{fmtDateTime(i.opened_at)}</dd>
@@ -320,6 +366,41 @@ export default function IncidentDetail() {
               {!i.manual && <><dt>Key</dt><dd className="mono" style={{ fontSize: 11, fontWeight: 400 }}>{i.key}</dd></>}
             </dl>
           </div>
+
+          {!!d.fields?.length && (
+            <div className="panel">
+              <div className="panel-head"><div className="panel-title">More details</div>
+                {canAct && !closed && !cfEdit && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCfEdit({ ...(i.custom ?? {}) })}>Edit</button>}</div>
+              {cfEdit ? (
+                <form onSubmit={async (e: FormEvent) => { e.preventDefault(); if (await call("PATCH", "", { custom: cfEdit }, "Saved.")) setCfEdit(null); }}>
+                  <CustomFieldInputs fields={d.fields} values={cfEdit} onChange={setCfEdit} idPrefix="d-cf" />
+                  <div className="panel-actions"><button type="button" className="btn btn-ghost" onClick={() => setCfEdit(null)}>Cancel</button>
+                    <button type="submit" className="btn btn-primary" disabled={busy}>Save</button></div>
+                </form>
+              ) : (
+                <dl className="inc-facts">{d.fields.map((f) => <Fragment key={f.key}><dt>{f.label}</dt><dd>{customText(f, i.custom?.[f.key])}</dd></Fragment>)}</dl>
+              )}
+            </div>)}
+
+          {(canAct && !closed) || d.time_logs?.length ? (
+            <div className="panel">
+              <div className="panel-head"><div><div className="panel-title">Time spent{i.time_spent ? ` · ${fmtMinutes(i.time_spent)}` : ""}</div>
+                <div className="panel-sub">Log work on this ticket; it adds up in Reports.</div></div></div>
+              {canAct && !closed && (
+                <form style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }} onSubmit={async (e: FormEvent) => { e.preventDefault();
+                  if (await act("time", { minutes: Number(timeIn.minutes), note: timeIn.note }, `Logged ${timeIn.minutes} min.`)) setTimeIn({ minutes: "", note: "" }); }}>
+                  <input type="number" min={1} max={1440} value={timeIn.minutes} onChange={(e) => setTimeIn({ ...timeIn, minutes: e.target.value })}
+                         placeholder="min" aria-label="Minutes" style={{ width: 80 }} />
+                  <input value={timeIn.note} onChange={(e) => setTimeIn({ ...timeIn, note: e.target.value })} placeholder="What was done (optional)"
+                         maxLength={500} aria-label="Time note" style={{ flex: "1 1 140px" }} />
+                  <button type="submit" className="btn btn-ghost" disabled={busy || !(Number(timeIn.minutes) > 0)}>Log</button>
+                </form>)}
+              {(d.time_logs ?? []).map((t) => (
+                <div key={t.id} className="att"><b>{fmtMinutes(t.minutes)}</b>
+                  <span style={{ flex: 1, fontSize: 13 }}>{t.note}<span className="text-muted" style={{ fontSize: 12 }}> · {t.user ?? "?"} · {fmtAgo(t.at)}</span></span>
+                  {t.can_delete && !closed && <button type="button" className="btn btn-ghost btn-sm" aria-label="Remove time entry"
+                    onClick={() => call("DELETE", `~/incidents/time/${t.id}`, undefined)}>✕</button>}</div>))}
+            </div>) : null}
 
           {!resolved && canAct && (
             <form className="panel" onSubmit={async (e: FormEvent) => { e.preventDefault(); if (await act("resolve", { note: statusNote }, "Resolved.")) setStatusNote(""); }}>

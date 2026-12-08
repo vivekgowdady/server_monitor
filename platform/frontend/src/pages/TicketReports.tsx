@@ -14,6 +14,8 @@ type Report = {
   by_status: { status: string; label: string; count: number }[];
   by_category: { category: string; count: number }[];
   by_assignee: { assignee: string; assigned: number; resolved: number; open: number; median_resolve_minutes: number | null }[];
+  by_team?: { team: string; assigned: number; resolved: number; open: number; breached: number }[];
+  time?: { total_minutes: number; by_assignee: { assignee: string; minutes: number }[] };
   sla: { response_pct: number | null; response_n: number; resolve_pct: number | null; resolve_n: number; breached_open: number };
   median_response_minutes: number | null; median_resolve_minutes: number | null; avg_resolve_minutes: number | null;
   csat: { avg: number | null; count: number; sent: number; distribution: number[];
@@ -116,6 +118,23 @@ export default function TicketReports() {
                   <td className="mono">{a.open}</td><td className="mono">{fmtMinutes(a.median_resolve_minutes)}</td></tr>))}</tbody>
             </table></div>
           </div>
+          {!!r.by_team?.length && r.by_team.some((t) => t.team !== "No team") && (
+            <div className="panel">
+              <div className="panel-head"><div className="panel-title">By team</div></div>
+              <div className="table-wrap"><table>
+                <thead><tr><th>Team</th><th>Tickets</th><th>Resolved</th><th>Open</th><th>SLA missed</th></tr></thead>
+                <tbody>{r.by_team.map((t) => (
+                  <tr key={t.team}><td>{t.team}</td><td className="mono">{t.assigned}</td><td className="mono">{t.resolved}</td>
+                    <td className="mono">{t.open}</td><td className="mono">{t.breached}</td></tr>))}</tbody>
+              </table></div>
+            </div>)}
+          {!!r.time?.total_minutes && (
+            <div className="panel">
+              <div className="panel-head"><div><div className="panel-title">Time logged · {fmtMinutes(r.time.total_minutes)}</div>
+                <div className="panel-sub">Work logged on these tickets, by ticket owner.</div></div></div>
+              <Bars rows={r.time.by_assignee.map((a) => ({ label: a.assignee, value: Math.round(a.minutes / 6) / 10 }))} />
+              <div className="field-hint">Hours.</div>
+            </div>)}
           <div className="panel">
             <div className="panel-head"><div><div className="panel-title">Satisfaction</div>
               <div className="panel-sub">Requesters get a one-click rating link when their ticket is resolved.</div></div></div>

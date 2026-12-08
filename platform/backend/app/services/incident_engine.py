@@ -36,7 +36,7 @@ from app.models.incident import (
 )
 from app.services import app_settings as settings_store
 from app.services import forecast as fc
-from app.services import notify, oncall
+from app.services import notify, oncall, tickets
 from app.services.metrics import as_json, effective_status, json_list, num as _num
 
 log = logging.getLogger("incident_engine")
@@ -148,6 +148,7 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
     rules = {r.rule: r for r in db.scalars(select(IncidentRule))}
     open_by_key = {i.key: i for i in db.scalars(select(Incident).where(Incident.status != "resolved"))}
     keys = set(conditions) | set(open_by_key)
+    sla_table = None                              # loaded on the first new incident
     states = {c.key: c for c in db.scalars(select(IncidentCondition).where(IncidentCondition.key.in_(keys)))} if keys else {}
     out: list[Outbox] = []
 
@@ -188,6 +189,9 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
                        title=c.title, detail=c.detail, server_table=c.server_table, hospital_id=c.hospital_id,
                        watch_id=c.watch_id, opened_at=now, last_seen_at=now, peak_value=c.value)
         inc.suppressed = suppression(inc, c.muted, s)
+        if sla_table is None:
+            sla_table = tickets.targets(db)
+        tickets.apply_sla(db, inc, now, sla_table)
         db.add(inc)
         db.flush()
         st.incident_id = inc.id
@@ -277,21 +281,30 @@ def correlate(db: Session, inc: Incident, now: datetime) -> Incident | None:
 
 
 def channels_for(db: Session, inc: Incident, kind: str) -> list[NotificationChannel]:
-    purpose = "escalation" if kind == "escalation" else "primary"
+    purpose = "escalation" if kind in ("escalation", "sla_breach") else "primary"
     rank = SEVERITY_RANK.get(inc.severity, 9)
     out = []
-    for ch in db.scalars(select(NotificationChannel).where(NotificationChannel.enabled.is_(True)).order_by(NotificationChannel.id)):
+    enabled = db.scalars(select(NotificationChannel).where(NotificationChannel.enabled.is_(True)).order_by(NotificationChannel.id)).all()
+    for ch in enabled:
         if ch.purpose != purpose or rank > SEVERITY_RANK.get(ch.min_severity, 0):
             continue
         if kind == "resolved" and not ch.notify_resolved:
             continue
         out.append(ch)
+    if not out and kind == "sla_breach":         # no escalation channel: tell the usual ones
+        out = [ch for ch in enabled if ch.purpose == "primary" and rank <= SEVERITY_RANK.get(ch.min_severity, 0)]
     return out
 
 
 def message_for(inc: Incident, kind: str, public_url: str = "") -> notify.Message:
+    extra = ""
+    if kind == "resolved" and inc.resolution:
+        extra = f"\n\nResolution: {inc.resolution}"
+    elif kind == "sla_breach":
+        extra = "\n\nSLA breached: " + " and ".join(
+            {"response": "no response in time", "resolve": "not resolved in time"}[k] for k in inc.sla_breached.split(",") if k)
     return notify.Message(kind=kind, incident_id=inc.id, severity=inc.severity, title=inc.title,
-                          detail=inc.detail + (f"\n\nResolution: {inc.resolution}" if kind == "resolved" and inc.resolution else ""),
+                          detail=inc.detail + extra,
                           status=inc.status, opened_at=_aware(inc.opened_at).astimezone().strftime("%d %b %Y %H:%M"),
                           link=f"{public_url}/incidents/{inc.id}" if public_url else None)
 
@@ -1000,6 +1013,7 @@ def tick(session_factory) -> int:
         conds, ok = collect(db)
         s = load_settings(db, now)
         outbox = run_cycle(db, conds, ok, now, s)
+        outbox += [Outbox(b.incident_id, "sla_breach") for b in tickets.sla_cycle(db, now)]
         db.commit()
         dispatch(db, outbox, s.public_url)
     _recovery_rules(session_factory, s.public_url)

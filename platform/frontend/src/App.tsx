@@ -40,6 +40,9 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Automation = lazy(() => import("./pages/Automation"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Privacy = lazy(() => import("./pages/Privacy"));
+const Csat = lazy(() => import("./pages/Csat"));
+const TicketReports = lazy(() => import("./pages/TicketReports"));
+const TicketSettings = lazy(() => import("./pages/TicketSettings"));
 const Audit = lazy(() => import("./pages/Audit"));
 const DbHealth = lazy(() => import("./pages/DbHealth"));
 const OnCall = lazy(() => import("./pages/OnCall"));
@@ -92,6 +95,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/privacy" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Privacy /></Suspense>} />
+      <Route path="/csat/:token" element={<Suspense fallback={<div className="text-muted">Loading…</div>}><Csat /></Suspense>} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={can("home") ? <Overview /> : <Navigate to={landing} replace />} />
         <Route path="/profile" element={<Profile />} />
@@ -125,6 +129,8 @@ export default function App() {
         <Route path="/network/snmp" element={<Gate allow={can("network")}><NetworkTools /></Gate>} />
         <Route path="/oncall" element={<Gate allow={can("incidents")}><OnCall /></Gate>} />
         <Route path="/incidents" element={<Gate allow={can("incidents")}><Incidents /></Gate>} />
+        <Route path="/incidents/reports" element={<Gate allow={can("incidents")}><TicketReports /></Gate>} />
+        <Route path="/incidents/settings" element={<Gate allow={isAdmin}><TicketSettings /></Gate>} />
         <Route path="/incidents/:id" element={<Gate allow={can("incidents")}><IncidentDetail /></Gate>} />
         <Route path="/alerts" element={<Gate allow={isAdmin}><Alerts /></Gate>} />
         <Route path="/alerts/:tab" element={<Gate allow={isAdmin}><Alerts /></Gate>} />

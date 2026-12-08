@@ -9,10 +9,14 @@ legacy tables it reads.
   notification_channels where notifications go (email, Telegram, Slack, Teams, webhook)
   notification_log      every delivery attempt
   maintenance_windows   planned work: incidents still open, but nobody is notified
+
+Ticketing (migration 0031): every incident is a ticket with a type; see
+app/services/tickets.py. Tables ticket_attachments, ticket_watchers, ticket_links,
+ticket_categories, ticket_sla, ticket_canned and ticket_views.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -20,6 +24,12 @@ from app.core.db import Base
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}  # lower = more severe
 STATUSES = ("open", "acknowledged", "resolved")
+TICKET_TYPES = ("incident", "service_request", "problem", "change", "task")
+TYPE_LABELS = {"incident": "Incident", "service_request": "Service request", "problem": "Problem", "change": "Change",
+               "task": "Task"}
+STAGES = ("in_progress", "pending", "on_hold")        # refine an acknowledged ticket
+LINK_KINDS = ("related", "duplicate", "caused_by", "parent_of")
+PRIORITIES = ("critical", "high", "medium", "low")      # what people pick; monitoring can also use "info"
 
 
 class Incident(Base):
@@ -57,6 +67,34 @@ class Incident(Base):
     peak_value: Mapped[float | None] = mapped_column(Float)
     # Related incidents (same server / site / hospital, opened close together) share the first one's id.
     group_id: Mapped[int | None] = mapped_column(Integer, index=True)
+
+    # ── ticketing (0031) ──
+    ticket_type: Mapped[str] = mapped_column(String(20), default="incident")
+    stage: Mapped[str | None] = mapped_column(String(15))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    category: Mapped[str] = mapped_column(String(80), default="")
+    tags: Mapped[str] = mapped_column(String(400), default="")            # comma-separated, lower case
+    requester_name: Mapped[str] = mapped_column(String(120), default="")
+    requester_email: Mapped[str] = mapped_column(String(200), default="")
+    created_by: Mapped[int | None] = mapped_column(Integer)                 # NULL = raised by monitoring
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_response_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_response_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_resolve_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # pending / on hold
+    sla_breached: Mapped[str] = mapped_column(String(20), default="")      # "", "response", "resolve", "response,resolve"
+    merged_into: Mapped[int | None] = mapped_column(Integer)
+    approval: Mapped[str] = mapped_column(String(10), default="")          # changes: "", pending, approved, rejected
+    approved_by: Mapped[int | None] = mapped_column(Integer)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    planned_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    planned_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    root_cause: Mapped[str] = mapped_column(Text, default="")
+    workaround: Mapped[str] = mapped_column(Text, default="")
+    csat_token: Mapped[str | None] = mapped_column(String(64), unique=True)
+    csat_score: Mapped[int | None] = mapped_column(Integer)
+    csat_comment: Mapped[str | None] = mapped_column(Text)
+    csat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class IncidentEvent(Base):
@@ -189,3 +227,78 @@ class PushSubscription(Base):
     user_agent: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ── ticketing ────────────────────────────────────────────────────────────────
+
+class TicketAttachment(Base):
+    __tablename__ = "ticket_attachments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(120), default="application/octet-stream")
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    uploaded_by: Mapped[int | None] = mapped_column(Integer)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TicketWatcher(Base):
+    __tablename__ = "ticket_watchers"
+
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class TicketLink(Base):
+    """incident_id <kind> other_id: related, duplicate (of), caused_by (a problem), parent_of (a subtask)."""
+    __tablename__ = "ticket_links"
+    __table_args__ = (UniqueConstraint("incident_id", "other_id", "kind", name="uq_ticket_links"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    other_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(15))
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TicketCategory(Base):
+    __tablename__ = "ticket_categories"
+    __table_args__ = (UniqueConstraint("name", "ticket_type", name="uq_ticket_categories"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    ticket_type: Mapped[str] = mapped_column(String(20), default="")       # "" = every type
+    default_assignee: Mapped[int | None] = mapped_column(Integer)
+
+
+class TicketSla(Base):
+    __tablename__ = "ticket_sla"
+
+    priority: Mapped[str] = mapped_column(String(10), primary_key=True)
+    response_minutes: Mapped[int | None] = mapped_column(Integer)          # NULL = no target
+    resolve_minutes: Mapped[int | None] = mapped_column(Integer)
+
+
+SLA_DEFAULTS = [("critical", 15, 240), ("high", 60, 480), ("medium", 240, 1440), ("low", 480, 4320)]
+
+
+class TicketCanned(Base):
+    __tablename__ = "ticket_canned"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(120), unique=True)
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+
+
+class TicketView(Base):
+    __tablename__ = "ticket_views"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    filters: Mapped[str] = mapped_column(Text)                              # JSON of the list's filters
+    shared: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -49,7 +49,8 @@ TIMEOUT = 10.0
 
 SEVERITY_ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "⚪"}
 KIND_LABEL = {"opened": "NEW INCIDENT", "resolved": "RESOLVED", "reminder": "STILL OPEN",
-              "escalation": "ESCALATED", "test": "TEST", "approval": "APPROVAL NEEDED"}
+              "escalation": "ESCALATED", "test": "TEST", "approval": "APPROVAL NEEDED", "sla_breach": "SLA BREACHED",
+              "ticket": "NEW TICKET"}
 
 
 class ChannelConfigError(ValueError):

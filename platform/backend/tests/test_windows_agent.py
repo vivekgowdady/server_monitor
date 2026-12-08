@@ -75,7 +75,7 @@ def test_refresh_never_raises_and_can_be_turned_off(gh, monkeypatch):
     monkeypatch.setattr(wa, "_can_build", lambda: False)
     monkeypatch.setenv("AGENT_WINDOWS_RELEASE", "")
     wa.refresh()
-    assert calls == [] and wa.state == {"activity": "", "error": ""}
+    assert calls == [] and "turned off" in wa.state["error"]          # says why, rather than nothing
     monkeypatch.setenv("AGENT_WINDOWS_RELEASE", "o/r@windows-agent")
     release.clear()
     wa.refresh()

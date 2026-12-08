@@ -127,6 +127,9 @@ def refresh() -> None:
                 build()
         elif (rel := _release()) is not None:
             download(*rel)
+        elif not EXE.exists():
+            raise RuntimeError("downloading is turned off: set AGENT_WINDOWS_RELEASE=vivekgowdady/server_monitor@windows-agent "
+                               "in .env (or remove the empty AGENT_WINDOWS_RELEASE= line) and restart")
         state.update(activity="", error="")
     except Exception as e:  # a failed fetch must never affect the platform
         state.update(activity="", error=str(e)[:300])

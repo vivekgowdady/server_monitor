@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api import (
     agents, alerts, auth, automation, backups, checks, cloud, dbmon, dvr, home, incidents, insights, inventory, logs, signin, overview, profile, reports, review, routing, servers,
-    assets, dbhealth, events, hooks, network_tools, oncall, push, report_schedules, slo, search, security_center, settings, terminal, traces, users, virtualization,
+    assets, dbhealth, events, hooks, network_tools, oncall, push, report_schedules, slo, search, security_center, settings, terminal, tickets, traces, users, virtualization,
 )
 from app.core.config import get_settings
 
@@ -230,6 +230,7 @@ def create_app() -> FastAPI:
     app.include_router(dvr.router, prefix="/api")
     app.include_router(reports.router, prefix="/api")
     app.include_router(incidents.router, prefix="/api")
+    app.include_router(tickets.router, prefix="/api")
     app.include_router(alerts.router, prefix="/api")
     app.include_router(profile.router, prefix="/api")
     app.include_router(home.router, prefix="/api")

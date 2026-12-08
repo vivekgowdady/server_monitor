@@ -2,7 +2,7 @@ export type Severity = "critical" | "high" | "medium" | "low" | "info";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
 
 export type Incident = {
-  id: number; key: string; rule: string; rule_label: string; source: "server" | "dvr" | "dbmon" | "check" | "cloud" | "backup" | "security" | "database" | "network" | "slo" | "asset" | "virtualization";
+  id: number; key: string; rule: string; rule_label: string; source: "ticket" | "server" | "dvr" | "dbmon" | "check" | "cloud" | "backup" | "security" | "database" | "network" | "slo" | "asset" | "virtualization";
   severity: Severity; status: "open" | "acknowledged" | "resolved"; title: string; detail: string;
   server_table: string | null; hospital_id: number | null; watch_id: number | null;
   opened_at: string; last_seen_at: string; acknowledged_at: string | null; acknowledged_by: string | null;
@@ -11,15 +11,74 @@ export type Incident = {
   escalated_at: string | null; peak_value: number | null;
   /** Related incidents share the first one's id. */
   group_id?: number | null;
+  // ── ticketing ──
+  ticket_type: TicketType; type_label: string; ticket_status: TicketStatus; status_label: string; stage: string | null;
+  closed_at: string | null; category: string; tags: string[]; requester_name: string; requester_email: string;
+  created_by: string | null; manual: boolean; due_at: string | null; first_response_at: string | null;
+  sla: Sla; merged_into: number | null;
+  approval: "" | "pending" | "approved" | "rejected"; approved_by: string | null; approved_at: string | null;
+  planned_start: string | null; planned_end: string | null; root_cause: string; workaround: string;
+  csat_score: number | null; csat_comment: string | null; csat_at: string | null;
+};
+
+export type TicketType = "incident" | "service_request" | "problem" | "change" | "task";
+export type TicketStatus = "new" | "open" | "in_progress" | "pending" | "on_hold" | "resolved" | "closed";
+export type SlaClock = { due: string; state: "met" | "breached" | "running" | "due_soon" | "paused"; minutes_left: number | null } | null;
+export type Sla = { response: SlaClock; resolve: SlaClock; breached: string[] };
+
+export const TYPES: { key: TicketType; label: string; hint: string }[] = [
+  { key: "incident", label: "Incident", hint: "Something is broken or down" },
+  { key: "service_request", label: "Service request", hint: "Someone needs something: access, a device, an install" },
+  { key: "problem", label: "Problem", hint: "The root cause behind one or more incidents" },
+  { key: "change", label: "Change", hint: "Planned work that needs approval first" },
+  { key: "task", label: "Task", hint: "A piece of work to do" },
+];
+export const TYPE_LABEL: Record<string, string> = Object.fromEntries(TYPES.map((t) => [t.key, t.label]));
+export const STATUSES: { key: TicketStatus; label: string }[] = [
+  { key: "new", label: "New" }, { key: "open", label: "Open" }, { key: "in_progress", label: "In progress" },
+  { key: "pending", label: "Pending" }, { key: "on_hold", label: "On hold" }, { key: "resolved", label: "Resolved" },
+  { key: "closed", label: "Closed" },
+];
+export const STATUS_LABEL: Record<string, string> = Object.fromEntries(STATUSES.map((s) => [s.key, s.label]));
+export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
+export const LINK_KINDS: { key: string; label: string }[] = [
+  { key: "related", label: "Related to" }, { key: "duplicate", label: "Duplicate of" },
+  { key: "caused_by", label: "Caused by (problem)" }, { key: "parent_of", label: "Parent of (subtask)" },
+];
+
+/** "2h 10m left", "45m late", "paused", "met". */
+export function slaText(c: SlaClock): string {
+  if (!c) return "—";
+  if (c.state === "met") return "met";
+  if (c.state === "paused") return `paused · ${fmtMinutes(Math.abs(c.minutes_left ?? 0))} left`;
+  if (c.minutes_left == null) return c.state === "breached" ? "missed" : "—";
+  return c.minutes_left < 0 ? `${fmtMinutes(-c.minutes_left)} late` : `${fmtMinutes(c.minutes_left)} left`;
+}
+
+/** The clock that matters now: response until answered, then resolution. */
+export function slaNow(s: Sla): SlaClock {
+  if (s.response && s.response.state !== "met" && s.response.state !== "breached") return s.response;
+  return s.resolve ?? s.response;
+}
+
+export type TicketMeta = {
+  types: { key: TicketType; label: string }[]; priorities: string[];
+  categories: { id: number; name: string; ticket_type: string; default_assignee: number | null }[];
+  sla: { priority: string; response_minutes: number | null; resolve_minutes: number | null }[];
+  canned: { id: number; title: string; body: string }[];
+  views: { id: number; name: string; filters: Record<string, string>; shared: boolean; mine: boolean }[];
+  autoclose_days: number; can_manage: boolean;
 };
 
 export type Summary = {
   open: number; acknowledged: number; by_severity: Record<Severity, number>;
   by_source: Record<"server" | "dvr" | "dbmon" | "check" | "cloud" | "backup" | "security" | "database" | "network" | "virtualization" | "slo" | "asset", number>; unassigned: number;
   resolved_24h: number; opened_30d: number; mtta_minutes: number | null; mttr_minutes: number | null;
+  by_type?: Record<TicketType, number>; by_status?: Record<string, number>; mine?: number;
+  sla_breached?: number; sla_due_soon?: number;
 };
 
-export const SOURCE_LABEL: Record<string, string> = { server: "Server", dvr: "DVR", dbmon: "DB feed", check: "Endpoint check", cloud: "Cloud", backup: "Backup", security: "Security", database: "Database", network: "Network device", slo: "SLO", asset: "Hardware", virtualization: "Virtualization" };
+export const SOURCE_LABEL: Record<string, string> = { ticket: "Raised by a person", server: "Server", dvr: "DVR", dbmon: "DB feed", check: "Endpoint check", cloud: "Cloud", backup: "Backup", security: "Security", database: "Database", network: "Network device", slo: "SLO", asset: "Hardware", virtualization: "Virtualization" };
 export const SUPPRESSED_LABEL: Record<string, string> = {
   muted: "Alerts muted for this item", maintenance: "Maintenance window", master_off: "All alerts switched off",
 };

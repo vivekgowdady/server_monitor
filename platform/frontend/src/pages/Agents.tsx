@@ -8,7 +8,8 @@ import { fmtAgo, fmtDateTime } from "../lib/format";
 type Agent = { table_name: string; system_name: string; location: string; os_type: string | null; hostname: string | null;
   public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string };
 type Data = { agents: Agent[]; ingest_url: string; ingest_url_saved: string; access_key: string; secret_key: string;
-  default_interval: number; intervals: number[]; lan_addresses: string[]; windows_build: boolean; windows_size_mb: number | null };
+  default_interval: number; intervals: number[]; lan_addresses: string[]; windows_build: boolean; windows_size_mb: number | null;
+  windows_activity?: string; windows_error?: string };
 
 export const intervalLabel = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
 const clean = (v: string) => v.trim().replace(/["'`$\\]/g, "");
@@ -147,7 +148,12 @@ export default function Agents() {
                 {d?.windows_build ? (
                   <a className="btn btn-primary" href="/api/agent/windows" download>⬇ Download InfraPulseAgent.exe ({d.windows_size_mb} MB)</a>
                 ) : (
-                  <div className="flash warning">The Windows app hasn't been built on this server yet. Run <code>python agent/build_windows.py</code> on a Windows machine with the repo.</div>
+                  d?.windows_activity ? (
+                  <div className="flash info">The Windows app is {d.windows_activity} now (it's fetched automatically). Reload this page in a minute.</div>
+                ) : (
+                  <div className="flash warning">The Windows app isn't on this server yet. It is downloaded automatically when the platform starts
+                    {d?.windows_error ? <>; the last try said: <code>{d.windows_error}</code></> : "."}</div>
+                )
                 )}
                 <ol style={{ margin: "14px 0 14px 18px", lineHeight: 1.8, fontSize: 14 }}>
                   <li>Run <b>InfraPulseAgent.exe</b>. A setup wizard opens.</li>

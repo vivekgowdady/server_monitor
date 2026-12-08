@@ -30,7 +30,18 @@ async def lifespan(app: FastAPI):
         from app.core.db import session_factory
         self_trace.start(session_factory)
     engine_thread = None
+    win_agent = None
     if os.getenv("PLATFORM_ENGINE", "1") == "1":
+        # InfraPulseAgent.exe for Settings → Agents: built here on Windows, else downloaded from the GitHub release.
+        from app.services.windows_agent import WindowsAgentFetcher
+        wa_log = logging.getLogger("windows_agent")
+        wa_log.setLevel(logging.INFO)
+        if not wa_log.handlers:
+            h = logging.StreamHandler()
+            h.setFormatter(logging.Formatter("%(levelname)s:     [windows-agent] %(message)s"))
+            wa_log.addHandler(h)
+        win_agent = WindowsAgentFetcher()
+        win_agent.start()
         from app.core.db import get_engine, session_factory
         from app.services.incident_engine import EngineThread
         engine_log = logging.getLogger("incident_engine")
@@ -127,6 +138,8 @@ async def lifespan(app: FastAPI):
         monitor_runner = MonitorRunner(get_engine(), session_factory)
         monitor_runner.start()
     yield
+    if win_agent:
+        win_agent.stop_event.set()
     if engine_thread:
         engine_thread.stop_event.set()
     if check_runner:

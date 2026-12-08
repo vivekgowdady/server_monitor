@@ -1,0 +1,44 @@
+name: Windows agent — build
+
+# Builds InfraPulseAgent.exe on a Windows runner whenever the agent changes, and
+# puts it on the "windows-agent" release. Platforms on Linux can't build a .exe
+# themselves, so they download it from there at startup (app/services/windows_agent.py).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agent/**"
+      - "static/logo.png"
+      - ".github/workflows/windows-agent.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write          # create / update the release
+
+concurrency:
+  group: windows-agent
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build InfraPulseAgent.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller pystray pillow psutil requests python-dotenv
+      - run: python agent/build_windows.py
+      - name: Publish to the windows-agent release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Platforms download this automatically."
+          if gh release view windows-agent >/dev/null 2>&1; then
+            gh release edit windows-agent --notes "$notes"
+          else
+            gh release create windows-agent --title "Windows agent (latest build)" --notes "$notes" --prerelease --target "$GITHUB_SHA"
+          fi
+          gh release upload windows-agent platform/backend/downloads/InfraPulseAgent.exe --clobber

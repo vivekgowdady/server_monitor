@@ -41,6 +41,7 @@ from app.core.config import REPO_ROOT
 from app.core.db import get_db
 from app.models.user import User
 from app.services import app_settings as settings_store
+from app.services import windows_agent
 from app.services.metrics import effective_status
 
 router = APIRouter(tags=["agents"])
@@ -53,7 +54,7 @@ LOGMON_SOURCE = REPO_ROOT / "agent" / "logmon.py"
 INVENTORY_SOURCE = REPO_ROOT / "agent" / "inventory.py"
 ACTIONS_SOURCE = REPO_ROOT / "agent" / "actions.py"
 PRIVACY = REPO_ROOT / "agent" / "PRIVACY.md"
-WINDOWS_EXE = Path(__file__).resolve().parents[2] / "downloads" / "InfraPulseAgent.exe"
+WINDOWS_EXE = windows_agent.EXE
 INGEST_KEY = "agent_ingest_url"
 INTERVAL_KEY = "agent_default_interval"
 INTERVALS = (5, 10, 15, 30, 60, 120, 300)      # seconds between reports, offered in the installers
@@ -134,6 +135,7 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
         "lan_addresses": lan_addresses(),
         "windows_build": WINDOWS_EXE.exists(),
         "windows_size_mb": round(WINDOWS_EXE.stat().st_size / 1e6, 1) if WINDOWS_EXE.exists() else None,
+        "windows_activity": windows_agent.state["activity"], "windows_error": windows_agent.state["error"],
     }
 
 
@@ -200,6 +202,8 @@ def connect_info(request: Request, db: Session = Depends(get_db)):
 @router.get("/agent/windows")
 def windows_download():
     if not WINDOWS_EXE.exists():
-        raise HTTPException(404, "The Windows agent hasn't been built on this server yet (python agent/build_windows.py).")
+        busy = windows_agent.state["activity"]
+        raise HTTPException(404, f"The Windows agent is {busy} now; try again in a minute." if busy else
+                            "The Windows agent isn't on this server yet: " + (windows_agent.state["error"] or "it is fetched at startup."))
     return FileResponse(WINDOWS_EXE, media_type="application/vnd.microsoft.portable-executable",
                         filename="InfraPulseAgent.exe")

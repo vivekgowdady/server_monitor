@@ -5,6 +5,7 @@ os.environ["SESSION_COOKIE_SECURE"] = "0"
 os.environ["PLATFORM_ENGINE"] = "0"
 os.environ["API_PORT"] = "8000"  # tests expect the default ingest port, whatever .env says
 os.environ["PLATFORM_SELF_TRACE"] = "0"  # tests that want tracing turn it on themselves
+os.environ["PLATFORM_AGENT_FETCH"] = "0"  # never build or download the Windows exe during tests
 
 import pyotp  # noqa: E402
 import pytest  # noqa: E402

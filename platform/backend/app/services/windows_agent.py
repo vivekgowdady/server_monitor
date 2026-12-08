@@ -9,7 +9,12 @@ without anyone running the build by hand.
   or a newer build exists. Checked at startup and every 6 hours.
 
 AGENT_WINDOWS_RELEASE=owner/repo@tag picks the release; set it empty to turn
-the download off (e.g. a server without internet access).
+the download off (e.g. a server without internet access). PLATFORM_AGENT_FETCH=0
+turns building and downloading off altogether (tests).
+
+Besides the startup thread, kick() starts a pass on demand (the Agents page, the
+download link) when the exe is missing, so it also arrives on deployments where
+the background runners are switched off (PLATFORM_ENGINE=0).
 """
 import importlib.util
 import json
@@ -18,6 +23,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import requests
@@ -31,8 +37,16 @@ STAMP = EXE.with_name(EXE.name + ".json")          # which release asset the loc
 DEFAULT_RELEASE = "vivekgowdady/server_monitor@windows-agent"
 EVERY_SECS = 6 * 3600
 
-# What the Agents page shows while there's no exe yet: "", "building", "downloading", or why it failed.
+# What the Agents page shows while there's no exe yet: activity "", "checking", "downloading" or "building";
+# error: why the last pass failed.
 state = {"activity": "", "error": ""}
+_busy = threading.Lock()
+_last_try = 0.0
+RETRY_SECS = 60
+
+
+def enabled() -> bool:
+    return os.getenv("PLATFORM_AGENT_FETCH", "1") != "0"
 
 
 def _release() -> tuple[str, str] | None:
@@ -101,7 +115,12 @@ def download(repo: str, tag: str) -> bool:
 
 
 def refresh() -> None:
-    """One pass: build or download if needed. Never raises."""
+    """One pass: build or download if needed. Never raises; one pass at a time."""
+    global _last_try
+    if not enabled() or not _busy.acquire(blocking=False):
+        return
+    _last_try = time.monotonic()
+    state.update(activity="checking", error="")
     try:
         if _can_build():
             if _sources_newer():
@@ -112,6 +131,15 @@ def refresh() -> None:
     except Exception as e:  # a failed fetch must never affect the platform
         state.update(activity="", error=str(e)[:300])
         log.warning("Windows agent not updated: %s", e)
+    finally:
+        _busy.release()
+
+
+def kick() -> None:
+    """Start a pass in the background when the exe is missing (at most once a minute)."""
+    if EXE.exists() or not enabled() or _busy.locked() or time.monotonic() - _last_try < RETRY_SECS and _last_try:
+        return
+    threading.Thread(target=refresh, name="windows-agent-kick", daemon=True).start()
 
 
 class WindowsAgentFetcher(threading.Thread):

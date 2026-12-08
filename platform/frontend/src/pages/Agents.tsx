@@ -149,10 +149,10 @@ export default function Agents() {
                   <a className="btn btn-primary" href="/api/agent/windows" download>⬇ Download InfraPulseAgent.exe ({d.windows_size_mb} MB)</a>
                 ) : (
                   d?.windows_activity ? (
-                  <div className="flash info">The Windows app is {d.windows_activity} now (it's fetched automatically). Reload this page in a minute.</div>
+                  <div className="flash info">The Windows app is {({ checking: "being fetched", downloading: "downloading", building: "being built" } as Record<string, string>)[d.windows_activity] ?? d.windows_activity} now (it's fetched automatically). Reload this page in a minute.</div>
                 ) : (
-                  <div className="flash warning">The Windows app isn't on this server yet. It is downloaded automatically when the platform starts
-                    {d?.windows_error ? <>; the last try said: <code>{d.windows_error}</code></> : "."}</div>
+                  <div className="flash warning">The Windows app isn't on this server yet. It is fetched automatically; reload this page in a minute
+                    {d?.windows_error ? <>. The last try said: <code>{d.windows_error}</code></> : "."}</div>
                 )
                 )}
                 <ol style={{ margin: "14px 0 14px 18px", lineHeight: 1.8, fontSize: 14 }}>

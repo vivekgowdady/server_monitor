@@ -55,6 +55,7 @@ INVENTORY_SOURCE = REPO_ROOT / "agent" / "inventory.py"
 ACTIONS_SOURCE = REPO_ROOT / "agent" / "actions.py"
 PRIVACY = REPO_ROOT / "agent" / "PRIVACY.md"
 WINDOWS_EXE = windows_agent.EXE
+ACTIVITY = {"checking": "being fetched", "downloading": "downloading", "building": "being built"}
 INGEST_KEY = "agent_ingest_url"
 INTERVAL_KEY = "agent_default_interval"
 INTERVALS = (5, 10, 15, 30, 60, 120, 300)      # seconds between reports, offered in the installers
@@ -122,6 +123,8 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
     rows = db.execute(text("""SELECT table_name, system_name, location, os_type, hostname, public_ip,
                                      registered_at, last_seen, status FROM machine_registry
                               ORDER BY system_name, location""")).mappings().all()
+    if not WINDOWS_EXE.exists():
+        windows_agent.kick()            # fetch it now if the startup pass never ran or failed
     return {
         "agents": [{**dict(r), "status": effective_status(r["last_seen"]),
                     "registered_at": r["registered_at"].isoformat() if r["registered_at"] else None,
@@ -202,8 +205,9 @@ def connect_info(request: Request, db: Session = Depends(get_db)):
 @router.get("/agent/windows")
 def windows_download():
     if not WINDOWS_EXE.exists():
+        windows_agent.kick()
         busy = windows_agent.state["activity"]
-        raise HTTPException(404, f"The Windows agent is {busy} now; try again in a minute." if busy else
+        raise HTTPException(404, f"The Windows agent is {ACTIVITY.get(busy, busy)} now; try again in a minute." if busy else
                             "The Windows agent isn't on this server yet: " + (windows_agent.state["error"] or "it is fetched at startup."))
     return FileResponse(WINDOWS_EXE, media_type="application/vnd.microsoft.portable-executable",
                         filename="InfraPulseAgent.exe")

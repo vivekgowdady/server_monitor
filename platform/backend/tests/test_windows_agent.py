@@ -29,6 +29,8 @@ class Resp:
 
 @pytest.fixture
 def gh(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLATFORM_AGENT_FETCH", "1")
+    monkeypatch.setattr(wa, "_last_try", 0.0)
     monkeypatch.setattr(wa, "EXE", tmp_path / "InfraPulseAgent.exe")
     monkeypatch.setattr(wa, "STAMP", tmp_path / "InfraPulseAgent.exe.json")
     release = {"assets": [{"id": 7, "name": "InfraPulseAgent.exe", "updated_at": "2026-12-08T10:00:00Z", "size": len(EXE_BYTES),
@@ -78,3 +80,23 @@ def test_refresh_never_raises_and_can_be_turned_off(gh, monkeypatch):
     release.clear()
     wa.refresh()
     assert "hasn't run" in wa.state["error"] and not wa.EXE.exists()
+
+
+def test_kick_fetches_a_missing_exe_in_the_background(gh, monkeypatch):
+    monkeypatch.setattr(wa, "_can_build", lambda: False)
+    monkeypatch.setenv("AGENT_WINDOWS_RELEASE", "o/r@windows-agent")
+    wa.kick()
+    for t in __import__("threading").enumerate():
+        if t.name == "windows-agent-kick":
+            t.join(5)
+    assert wa.EXE.read_bytes() == EXE_BYTES and wa.state == {"activity": "", "error": ""}
+    calls = len(gh[1])
+    wa.kick()                                                    # exe there now: nothing to do
+    assert len(gh[1]) == calls
+
+
+def test_off_switch(gh, monkeypatch):
+    monkeypatch.setenv("PLATFORM_AGENT_FETCH", "0")
+    wa.kick()
+    wa.refresh()
+    assert gh[1] == [] and not wa.EXE.exists()

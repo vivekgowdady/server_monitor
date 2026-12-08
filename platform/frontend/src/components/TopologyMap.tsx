@@ -7,6 +7,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import { busiestFlows, circularLayout, crowdScale, DEFAULT_LAYERS, LARGE_GRAPH, showsLabel, forceLayout, gridLayout, hierarchyLayout, metricLines, trafficFlows, type Flow, type Layer, overlayLevel, overlayText, overlayValue, type LayoutKind, type Metrics, type Overlay, type Pos } from "../lib/topology";
 import { fixZoomedPointer } from "../lib/zoomPointer";
 import { token } from "./EChart";
+import { nodeSymbol } from "./topologyIcons";
 
 echarts.use([GraphChart, LegendComponent, TooltipComponent, SVGRenderer, CanvasRenderer]);
 
@@ -14,15 +15,15 @@ export type TNode = { id: string; type: string; name: string; status: "up" | "do
 export type TEdge = { source: string; target: string; kind: string; status: string | null; label: string; metrics?: Metrics };
 
 /** Legend groups, in order; each node type belongs to one. Sizes are for the Medium node size. */
-export const CATEGORIES: { name: string; color: string; symbol: string; size: number; types: string[] }[] = [
-  { name: "Monitoring server", color: "--accent", symbol: "roundRect", size: 46, types: ["hub"] },
-  { name: "Sites & cloud regions", color: "--g-violet-b", symbol: "roundRect", size: 34, types: ["site", "cloud-region"] },
-  { name: "Servers", color: "--g-ocean-b", symbol: "rect", size: 26, types: ["server"] },
-  { name: "Networks", color: "--g-mint-b", symbol: "circle", size: 16, types: ["subnet"] },
-  { name: "Public IPs", color: "--g-sunset-b", symbol: "diamond", size: 18, types: ["public-ip"] },
-  { name: "Databases", color: "--g-pink-b", symbol: "pin", size: 24, types: ["database"] },
-  { name: "Cloud resources", color: "--g-violet-a", symbol: "rect", size: 22, types: ["ec2", "rds"] },
-  { name: "Devices & DVRs", color: "--yellow", symbol: "triangle", size: 20, types: [] },     // everything else
+export const CATEGORIES: { name: string; color: string; size: number; types: string[] }[] = [
+  { name: "Monitoring server", color: "--accent", size: 46, types: ["hub"] },
+  { name: "Sites & cloud regions", color: "--g-violet-b", size: 34, types: ["site", "cloud-region"] },
+  { name: "Servers", color: "--g-ocean-b", size: 26, types: ["server"] },
+  { name: "Networks", color: "--g-mint-b", size: 20, types: ["subnet"] },
+  { name: "Public IPs", color: "--g-sunset-b", size: 20, types: ["public-ip"] },
+  { name: "Databases", color: "--g-pink-b", size: 24, types: ["database"] },
+  { name: "Cloud resources", color: "--g-violet-a", size: 22, types: ["ec2", "rds"] },
+  { name: "Devices & DVRs", color: "--yellow", size: 22, types: [] },     // everything else
 ];
 const catOf = (type: string) => { const i = CATEGORIES.findIndex((c) => c.types.includes(type)); return i < 0 ? CATEGORIES.length - 1 : i; };
 const STATUS: Record<string, string> = { up: "--green", down: "--red", warning: "--yellow", unknown: "--text-muted" };
@@ -251,9 +252,10 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
       animation: !big, animationDurationUpdate: 300,
       tooltip: {
         backgroundColor: token("--tooltip-bg"), borderWidth: 0, textStyle: { color: token("--tooltip-text"), fontSize: 12 },
-        formatter: (p: { dataType: string; data: TNode & TEdge }) => {
+        formatter: (p: { dataType: string; data: TNode & TEdge & { caption?: string; flow?: Flow } }) => {
           const d = p.data;
-          if (p.dataType === "edge") return [d.label, ...metricLines(d.metrics)].filter(Boolean).map(esc).join("<br/>");
+          // A link's own `label` is replaced by ECharts label settings below; its text travels as `caption`.
+          if (p.dataType === "edge") return [d.caption, d.flow?.text, ...metricLines(d.metrics)].filter(Boolean).map((l) => esc(String(l))).join("<br/>");
           const lines = metricLines(d.metrics).map((l) => `<br/>${esc(l)}`).join("");
           return `<b>${esc(d.name)}</b><br/>${TYPE_NAME[d.type] ?? d.type}${d.status !== "unknown" ? ` · ${d.status}` : ""}${d.detail ? `<br/><span style="opacity:.8">${esc(d.detail)}</span>` : ""}${lines}`;
         },
@@ -262,7 +264,9 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
       series: [{
         type: "graph", layout: "none", roam: true, draggable: true, ...box,
         ...(refit ? { zoom: 1, center: null } : {}),
-        categories: CATEGORIES.map((x) => ({ name: x.name, itemStyle: { color: token(x.color) || x.color }, symbol: x.symbol })),
+        // Legend entries show the group's icon tile (its first type's icon; "device" for the catch-all group).
+        categories: CATEGORIES.map((x) => { const fill = token(x.color) || x.color;
+          return { name: x.name, itemStyle: { color: fill }, symbol: nodeSymbol(x.types[0] ?? "device", fill, fill, 0) }; }),
         label: { show: labels, position: "bottom", fontSize: scale < 0.8 ? 10 : scale > 1.2 ? 13 : 11, color: text, distance: 4, width: 130, overflow: "truncate",
                  formatter: (p: { data: { name: string; reading?: string; address?: string } }) =>
                    [p.data.name, p.data.address, p.data.reading].filter(Boolean).join("\n") },
@@ -281,13 +285,15 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
           const plain = !layers.status && overlay === "status";      // status borders switched off
           const borderColor = value != null ? token(LEVEL[overlayLevel(value, overlay)])
             : plain || unmeasured || n.type === "hub" || n.status === "unknown" ? bg : token(STATUS[n.status]);
+          const ring = value != null ? 4 : plain || unmeasured || n.status === "unknown" ? 1 : 3;
+          const fill = token(def.color) || def.color;
           return {
-            ...n, category: cat, symbol: def.symbol, symbolSize: n.id === selected ? size + 8 : size,
+            // The type's icon on a tile; the status / reading ring is part of the picture (images ignore borderColor).
+            ...n, category: cat, symbol: nodeSymbol(n.type, fill, borderColor, ring * 1.4), symbolSize: n.id === selected ? size + 8 : size,
             reading: value != null ? overlayText(value, overlay) : undefined,
             address: layers.addresses ? n.detail.match(IPV4)?.[0] : undefined,     // the first IPv4 in the node's detail
             x, y,
-            itemStyle: { color: token(def.color) || def.color, borderColor, borderWidth: value != null ? 4 : plain || unmeasured || n.status === "unknown" ? 1 : 3,
-                         opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
+            itemStyle: { color: fill, opacity: dim ? 0.25 : unmeasured && n.id !== selected ? 0.45 : 1, shadowBlur: n.id === selected ? 12 : 0, shadowColor: token("--accent") },
             label: { show: labels && showsLabel(n, nodes.length, n.id === selected || neighbours.has(n.id)), opacity: dim ? 0.3 : 1,
                      fontWeight: n.type === "hub" || n.type === "site" ? 700 : 400 },
           };
@@ -297,7 +303,7 @@ const TopologyMap = forwardRef<MapHandle, Props>(function TopologyMap(
           const on = selected && (e.source === selected || e.target === selected);
           const flow = flows.get(`${e.source}>${e.target}`);
           const moving = !!flow && layers.flow;
-          return { ...e, flow: moving ? flow : undefined,
+          return { ...e, caption: e.label, flow: moving ? flow : undefined,
                    label: { show: !!flow && layers.flowText, formatter: flow?.text ?? "", fontSize: 10, color: muted },
                    lineStyle: { color: e.status ? st : moving ? token("--accent") : on ? token("--accent") : border,
                                 width: moving ? (flow.kbs >= 1024 ? 3.2 : flow.kbs >= 64 ? 2.4 : 1.8) : e.kind === "uplink" ? 2.4 : on ? 2.4 : 1.4,

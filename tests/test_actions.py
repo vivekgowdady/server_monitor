@@ -53,8 +53,9 @@ def test_bad_targets_never_reach_a_command(monkeypatch, action, target):
     assert not ok and out.startswith("Refused")
 
 
-def test_pm2_restart_uses_rpc(monkeypatch):
-    calls = []
+def _fake_pm2(calls, slow=False, stuck=False):
+    """A PM2 daemon: restartProcessId bumps restart_time (unless stuck); slow = the reply times out anyway."""
+    procs = {0: ("cam", 3), 1: ("cam", 3), 2: ("api", 0)}
 
     class Core:
         _pm2_result_cache = {"ts": 1}
@@ -64,18 +65,42 @@ def test_pm2_restart_uses_rpc(monkeypatch):
             return [{"user": "ubuntu", "home": "/home/ubuntu/.pm2", "issues": []}]
 
         @staticmethod
-        def _pm2_rpc(sock, method, *args):
-            calls.append((sock, method, args))
+        def _pm2_rpc(sock, method, *args, timeout=None):
+            calls.append((sock, method, args, timeout))
             if method == "getMonitorData":
-                return [[{"name": "cam", "pm_id": 0}, {"name": "cam", "pm_id": 1}, {"name": "api", "pm_id": 2}]]
+                return [[{"name": n, "pm_id": i, "pm2_env": {"restart_time": r, "pm_uptime": 1, "status": "online"}}
+                         for i, (n, r) in procs.items()]]
+            if not stuck:
+                n, r = procs[args[0]["id"]]
+                procs[args[0]["id"]] = (n, r + 1)
+            if slow:
+                raise TimeoutError("timed out")
             return []
-    monkeypatch.setitem(sys.modules, "agent", Core)
+    return Core
+
+
+def test_pm2_restart_uses_rpc(monkeypatch):
+    calls = []
+    monkeypatch.setitem(sys.modules, "agent", _fake_pm2(calls))
     ok, out = actions.execute(item("pm2_restart", {"name": "cam", "user": "ubuntu"}))
-    assert ok and "2 processes" in out
-    assert [c[1] for c in calls] == ["getMonitorData", "restartProcessId", "restartProcessId"]
-    assert [c[2][0]["id"] for c in calls[1:]] == [0, 1]
+    assert ok and "2 processes" in out and "online" in out
+    restarts = [c for c in calls if c[1] == "restartProcessId"]
+    assert [c[2][0]["id"] for c in restarts] == [0, 1] and all(c[3] == actions.PM2_RESTART_TIMEOUT for c in restarts)
     ok, out = actions.execute(item("pm2_restart", {"name": "nope"}))
     assert not ok and "No PM2 app named 'nope'" in out
+
+
+def test_pm2_restart_slow_reply_still_counts_when_it_restarted(monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent", _fake_pm2([], slow=True))
+    ok, out = actions.execute(item("pm2_restart", {"name": "cam"}))
+    assert ok and "Restarted PM2 app 'cam'" in out
+
+
+def test_pm2_restart_that_did_not_happen_fails(monkeypatch):
+    monkeypatch.setattr(actions, "PM2_VERIFY_SECS", 0)
+    monkeypatch.setitem(sys.modules, "agent", _fake_pm2([], slow=True, stuck=True))
+    ok, out = actions.execute(item("pm2_restart", {"name": "cam"}))
+    assert not ok and "did not restart" in out
 
 
 def test_service_restart_checks_the_unit_exists(monkeypatch):
@@ -126,3 +151,32 @@ def test_poll_reports_results(monkeypatch):
     assert actions.poll("http://s", "machine_a", {}) == 1
     assert posts[0][1]["allowed"] == ["docker_restart", "pm2_restart", "service_restart"]
     assert posts[1][0].endswith("/actions/result") and posts[1][1]["id"] == 7 and posts[1][1]["ok"] is False
+
+
+def test_unsent_result_is_retried_next_poll(monkeypatch):
+    posts, down = [], {"on": True}
+
+    class Resp:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        posts.append(url)
+        if url.endswith("/actions/poll"):
+            return Resp(200, {"actions": [item("docker_restart", {"container": "x;y"}, id_=8)] if len(posts) == 1 else []})
+        if down["on"]:
+            raise actions.requests.ConnectionError("server restarting")
+        return Resp(200, {})
+    monkeypatch.setattr(actions._http, "post", fake_post)
+    monkeypatch.setattr(actions.time, "sleep", lambda s: None)
+    actions._unsent.clear()
+    actions._last.update(t=0.0, unsupported=False)
+    actions.poll("http://s", "machine_a", {})
+    assert len(actions._unsent) == 1                       # kept
+    down["on"] = False
+    actions._last.update(t=0.0)
+    actions.poll("http://s", "machine_a", {})
+    assert actions._unsent == [] and posts[-1].endswith("/actions/result")

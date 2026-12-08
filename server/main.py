@@ -507,6 +507,7 @@ async def logs(request: Request, x_api_key: str = Header(...), x_access_key: str
 # machine, and report the result. Nothing is ever pushed to an agent.
 ACTION_IDS = {"pm2_restart", "service_restart", "docker_restart"}
 ACTION_TTL_MINUTES = 10
+ACTION_RESULT_MINUTES = 15
 
 
 async def _action_event(conn, action_id: int, kind: str, message: str):
@@ -533,6 +534,14 @@ async def actions_poll(request: Request, x_api_key: str = Header(...), x_access_
                        RETURNING id""", table_name, str(ACTION_TTL_MINUTES), ACTION_TTL_MINUTES)
                 for r in expired:
                     await _action_event(conn, r["id"], "expired", "Not picked up in time.")
+                # Delivered but no result ever came back (agent restarted mid-action, network gone): don't show it running forever.
+                lost = await conn.fetch(
+                    """UPDATE automation_actions SET status = 'failed', finished_at = NOW(),
+                              output = 'The agent took it but never reported a result. Check the target on the server.'
+                       WHERE table_name = $1 AND status = 'sent' AND sent_at < NOW() - make_interval(mins => $2)
+                       RETURNING id""", table_name, ACTION_RESULT_MINUTES)
+                for r in lost:
+                    await _action_event(conn, r["id"], "failed", "No result from the agent.")
                 if not allowed:
                     return {"actions": []}
                 # Emergency stop (platform Settings → Security): deliver nothing.

@@ -464,13 +464,13 @@ def _axon_call(sock, method, *args, timeout=PM2_RPC_TIMEOUT):
     return body.get("args") or []
 
 
-def _pm2_rpc(sock_path, method, *args):
+def _pm2_rpc(sock_path, method, *args, timeout=None):
     """Connect-only: never starts a daemon. Fails if nothing is listening at sock_path."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(PM2_RPC_TIMEOUT)
         s.connect(sock_path)
-        return _axon_call(s, method, *args)
+        return _axon_call(s, method, *args, timeout=timeout or PM2_RPC_TIMEOUT)
     finally:
         s.close()
 

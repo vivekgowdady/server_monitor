@@ -58,6 +58,22 @@ class Refused(Exception):
 
 # ── the three actions ────────────────────────────────────────────────────────
 
+PM2_RESTART_TIMEOUT = 60      # PM2 answers only after the app stopped and started again
+PM2_VERIFY_SECS = 30
+
+
+def _pm2_procs(core, sock: str, name: str) -> dict:
+    """{pm_id: (restart_time, pm_uptime, status)} of the PM2 app `name`."""
+    procs = core._pm2_rpc(sock, "getMonitorData", {})
+    procs = procs[0] if procs and isinstance(procs[0], list) else []
+    out = {}
+    for p in procs:
+        if isinstance(p, dict) and p.get("name") == name:
+            env = p.get("pm2_env") or {}
+            out[p.get("pm_id")] = (env.get("restart_time"), env.get("pm_uptime"), env.get("status"))
+    return out
+
+
 def pm2_restart(target: dict) -> str:
     import agent as core  # noqa: PLC0415  (PM2 discovery and RPC live in agent.py)
     name, user = str(target.get("name") or ""), str(target.get("user") or "")
@@ -66,15 +82,38 @@ def pm2_restart(target: dict) -> str:
     homes = [h for h in core._pm2_homes(force=True) if not h["issues"] and (not user or h["user"] == user)]
     for h in homes:
         sock = os.path.join(h["home"], "rpc.sock")
-        procs = core._pm2_rpc(sock, "getMonitorData", {})
-        procs = procs[0] if procs and isinstance(procs[0], list) else []
-        ids = [p.get("pm_id") for p in procs if isinstance(p, dict) and p.get("name") == name]
-        if not ids:
+        before = _pm2_procs(core, sock, name)
+        if not before:
             continue
-        for pm_id in ids:                     # every instance of a cluster app, like `pm2 restart <name>`
-            core._pm2_rpc(sock, "restartProcessId", {"id": pm_id, "env": {}})
+        errors = []
+        for pm_id in before:                   # every instance of a cluster app, like `pm2 restart <name>`
+            try:
+                core._pm2_rpc(sock, "restartProcessId", {"id": pm_id, "env": {}}, timeout=PM2_RESTART_TIMEOUT)
+            except Exception as e:             # slow app / PM2 busy: the restart may still have happened
+                errors.append(f"{pm_id}: {e or type(e).__name__}")
         core._pm2_result_cache["ts"] = 0       # next report shows the new state
-        return f"Restarted PM2 app '{name}' ({len(ids)} process{'es' if len(ids) > 1 else ''}) for user {h['user']}."
+        # Judge by what PM2 shows now, not by the RPC reply: restart counter or start time changed = restarted.
+        deadline = time.monotonic() + PM2_VERIFY_SECS
+        while True:
+            try:
+                now = _pm2_procs(core, sock, name)
+            except Exception:
+                now = {}
+            restarted = [i for i, b in before.items() if i in now and (now[i][0], now[i][1]) != (b[0], b[1])]
+            online = [i for i in restarted if now[i][2] == "online"]
+            if len(online) == len(before) or time.monotonic() > deadline:
+                break
+            time.sleep(1)
+        n, who = len(before), h["user"]
+        if restarted:
+            states = ", ".join(sorted({str(now[i][2]) for i in restarted}))
+            msg = f"Restarted PM2 app '{name}' ({n} process{'es' if n > 1 else ''}) for user {who}; now {states}."
+            if len(online) < n:
+                raise RuntimeError(msg + " It did not come back online; check its logs (pm2 logs " + name + ").")
+            return msg
+        if errors:
+            raise RuntimeError(f"PM2 did not restart '{name}': " + "; ".join(errors))
+        raise RuntimeError(f"PM2 accepted the restart of '{name}' but its restart counter didn't change.")
     raise Refused(f"No PM2 app named '{name}'" + (f" for user {user}" if user else "") + " on this machine.")
 
 
@@ -217,16 +256,32 @@ def poll(api_url: str, table_name: str, headers: dict) -> int:
     if r.status_code != 200:
         log.debug("actions poll: HTTP %s", r.status_code)
         return 0
+    _send_results(api_url, headers)          # results that couldn't be sent last time
     ran = 0
     for item in (r.json().get("actions") or [])[:5]:
         ok, output = execute(item)
         ran += 1
-        try:
-            _http.post(f"{api_url}/actions/result", json={"table_name": table_name, "id": item.get("id"),
-                                                             "ok": ok, "output": output}, headers=headers, timeout=10)
-        except requests.RequestException as e:
-            log.warning("Couldn't report recovery action #%s: %s", item.get("id"), e)
+        _unsent.append({"table_name": table_name, "id": item.get("id"), "ok": ok, "output": output})
+        _send_results(api_url, headers)
     return ran
+
+
+_unsent: list[dict] = []
+
+
+def _send_results(api_url: str, headers: dict) -> None:
+    """Report results; keep the ones that fail (e.g. the server itself was the app being restarted) for the next poll."""
+    for res in list(_unsent):
+        for attempt in range(3):
+            try:
+                r = _http.post(f"{api_url}/actions/result", json=res, headers=headers, timeout=10)
+                if r.status_code < 500:          # 200 saved, 404 already closed on the server: either way done
+                    _unsent.remove(res)
+                    break
+            except requests.RequestException as e:
+                log.warning("Couldn't report recovery action #%s (try %s): %s", res["id"], attempt + 1, e)
+            time.sleep(2)
+    del _unsent[:-20]                            # never grow without bound
 
 
 def describe() -> str:

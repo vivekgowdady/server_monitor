@@ -15,7 +15,8 @@ from psycopg2.extras import RealDictCursor
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.models.automation import ACTIONS, OPEN_STATUSES, TARGET_KEY, AutomationAction, AutomationEvent, AutomationRule
+from app.models.automation import (ACTIONS, OPEN_STATUSES, REPEATS, TARGET_KEY, AutomationAction, AutomationEvent,
+                                   AutomationRule, AutomationSchedule)
 from app.models.incident import SEVERITY_RANK, NotificationChannel, NotificationLog
 from app.services import app_settings as settings_store
 from app.services import metrics as m
@@ -48,7 +49,7 @@ def event(db: Session, act: AutomationAction, kind: str, user_id: int | None = N
     db.add(AutomationEvent(action_id=act.id, at=utcnow(), kind=kind, user_id=user_id, message=message[:2000]))
 
 
-def describe(act_or_rule) -> str:
+def describe(act_or_rule) -> str:  # action, rule or schedule
     t = act_or_rule.target or {}
     what = t.get(TARGET_KEY.get(act_or_rule.action, ""), "?")
     user = f" (PM2 user {t['user']})" if act_or_rule.action == "pm2_restart" and t.get("user") else ""
@@ -132,7 +133,7 @@ def clean_target(action: str, target: dict) -> dict:
 # ── requests and decisions ───────────────────────────────────────────────────
 
 def request(db: Session, table: str, action: str, target: dict, reason: str, user_id: int | None,
-            source: str = "manual", rule_id: int | None = None) -> AutomationAction:
+            source: str = "manual", rule_id: int | None = None, schedule_id: int | None = None) -> AutomationAction:
     if not m.TABLE_RE.match(table or ""):
         raise AutomationError("Server not found", 404)
     target = clean_target(action, target)
@@ -145,17 +146,19 @@ def request(db: Session, table: str, action: str, target: dict, reason: str, use
         if a.target == target:
             raise AutomationError(f"The same action is already {a.status} (#{a.id}).", 409)
     act = AutomationAction(table_name=table, action=action, target=target, reason=(reason or "").strip()[:2000], source=source,
-                           rule_id=rule_id, status="pending", requested_by=user_id, requested_at=utcnow(), output="")
+                           rule_id=rule_id, schedule_id=schedule_id, status="pending", requested_by=user_id, requested_at=utcnow(), output="")
     db.add(act)
     db.flush()
-    event(db, act, "requested", user_id, act.reason or ("Proposed by a recovery rule." if source == "rule" else ""))
+    event(db, act, "requested", user_id, act.reason or {"rule": "Proposed by a recovery rule.",
+                                                         "schedule": "Started by a schedule."}.get(source, ""))
     return act
 
 
-def approve(db: Session, act: AutomationAction, admin_id: int) -> None:
+def approve(db: Session, act: AutomationAction, admin_id: int | None,
+            note: str = "Approved; the agent picks it up within about 15 seconds.") -> None:
     if act.status != "pending":
         raise AutomationError(f"This action is {act.status}, not waiting for approval.", 409)
-    if two_person(db) and act.requested_by == admin_id:
+    if two_person(db) and admin_id is not None and act.requested_by == admin_id:
         raise AutomationError("Two-person rule is on: another admin has to approve an action you requested.", 403)
     allowed, _ = allowed_actions(db, act.table_name)
     if act.action not in allowed:
@@ -171,7 +174,18 @@ def approve(db: Session, act: AutomationAction, admin_id: int) -> None:
             raise AutomationError(f"This server already had {recent} recovery action(s) approved in the last hour "
                                   f"(limit {cap}). Wait, or raise the limit in Settings → Security.", 429)
     act.status, act.approved_by, act.approved_at = "approved", admin_id, utcnow()
-    event(db, act, "approved", admin_id, "Approved; the agent picks it up within about 15 seconds.")
+    event(db, act, "approved", admin_id, note)
+
+
+def auto_approve(db: Session, act: AutomationAction, by: int | None, why: str) -> bool:
+    """Approve on behalf of the admin who set up the rule / schedule. False (left pending) if a safeguard says no."""
+    try:
+        with db.begin_nested():
+            approve(db, act, by, f"Approved automatically ({why}); the agent runs it within about 15 seconds.")
+        return True
+    except AutomationError as e:
+        event(db, act, "held", None, f"Could not run automatically: {e} An admin has to approve it.")
+        return False
 
 
 def decide(db: Session, act: AutomationAction, user_id: int, kind: str, note: str = "") -> None:
@@ -237,8 +251,71 @@ def evaluate_rules(db: Session, now: datetime | None = None, snapshot_of=None) -
             log.info("rule %s: %s", r.name, e)
             continue
         r.last_proposed_at = now
+        if r.auto_run:
+            auto_approve(db, act, r.created_by, f"rule '{r.name}'")
         proposed.append(act.id)
     return proposed
+
+
+# ── schedules ────────────────────────────────────────────────────────────────
+
+def _add_months(v: datetime, n: int) -> datetime:
+    import calendar  # noqa: PLC0415
+    y, mth = divmod(v.month - 1 + n, 12)
+    y, mth = v.year + y, mth + 1
+    return v.replace(year=y, month=mth, day=min(v.day, calendar.monthrange(y, mth)[1]))
+
+
+def next_run(sc: AutomationSchedule, after: datetime) -> datetime | None:
+    """First run time strictly after `after` (or run_at itself if that is still ahead). None when a one-off is done."""
+    first = _aware(sc.run_at)
+    if first > after:
+        return first
+    if sc.repeat not in REPEATS or sc.repeat == "once":
+        return None
+    if sc.repeat == "monthly":
+        n = (after.year - first.year) * 12 + after.month - first.month
+        t = _add_months(first, max(n, 0))
+        while t <= after:
+            n += 1
+            t = _add_months(first, n)
+        return t
+    step = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(weeks=1)}[sc.repeat]
+    k = int((after - first) / step) + 1
+    return first + step * k
+
+
+def run_schedule(db: Session, sc: AutomationSchedule, now: datetime, manual_by: int | None = None) -> AutomationAction | None:
+    """Start one run of a schedule. Records the outcome on the schedule; never raises AutomationError."""
+    try:
+        with db.begin_nested():
+            act = request(db, sc.table_name, sc.action, sc.target or {},
+                          f"Schedule '{sc.name}'" + (" (run now)" if manual_by else f" ({sc.repeat})") + f": {describe(sc)}.",
+                          manual_by, source="schedule", schedule_id=sc.id)
+    except AutomationError as e:
+        sc.last_run_at, sc.last_result = now, f"Not started: {e}"[:2000]
+        return None
+    ran = bool(sc.auto_run or manual_by) and auto_approve(db, act, manual_by or sc.created_by, f"schedule '{sc.name}'")
+    sc.last_run_at, sc.last_action_id = now, act.id
+    sc.last_result = f"#{act.id} " + ("sent to the agent" if ran else "waiting for approval")
+    return act
+
+
+def run_schedules(db: Session, now: datetime | None = None) -> list[int]:
+    """Run every schedule that is due. Returns ids of actions left waiting for approval (to notify)."""
+    now = now or utcnow()
+    due = db.scalars(select(AutomationSchedule).where(AutomationSchedule.enabled.is_(True),
+                                                      AutomationSchedule.next_run_at.is_not(None),
+                                                      AutomationSchedule.next_run_at <= now)).all()
+    waiting = []
+    for sc in due:
+        act = run_schedule(db, sc, now)
+        if act is not None and act.status == "pending":
+            waiting.append(act.id)
+        sc.next_run_at = next_run(sc, now)          # missed runs (engine was down) are not replayed
+        if sc.next_run_at is None:
+            sc.enabled = False
+    return waiting
 
 
 # ── approval notifications ───────────────────────────────────────────────────

@@ -146,3 +146,72 @@ def test_rules_admin_only_and_validated(client, db_session):
     assert r.status_code == 201 and r.json()["server_allows"] is False
     assert client.post("/api/automation/rules", json={**body, "target": {"container": "a;b"}}, headers=HDR).status_code == 422
     assert client.post("/api/automation/rules", json={**body, "name": "x", "table_name": "machine_nope"}, headers=HDR).status_code == 404
+
+
+def test_auto_run_rule_approves_by_itself(db_session):
+    _opt_in(db_session)
+    _rule(db_session, auto_run=True)
+    now = datetime.now(timezone.utc)
+    down = {"fresh": True, "pm2": [{"name": "cam-proc", "user": "ubuntu", "status": "errored"}], "services": [], "containers": []}
+    with db_session() as s:
+        svc.evaluate_rules(s, now, lambda t: down)
+        ids = svc.evaluate_rules(s, now + timedelta(minutes=6), lambda t: down)
+        act = s.get(AutomationAction, ids[0])
+        assert act.status == "approved" and act.approved_at is not None
+        s.commit()
+    assert _kinds(db_session, ids[0]) == ["requested", "approved"]
+
+
+def test_schedule_next_run_and_due_run(client, db_session):
+    from app.models.automation import AutomationSchedule
+    _opt_in(db_session)
+    login(client, "admin", "Admin@123")
+    base = {"name": "Nightly", "table_name": T, "action": "pm2_restart", "target": {"name": "cam-proc"}}
+    past = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    assert client.post("/api/automation/schedules", json={**base, "run_at": past}, headers=HDR).status_code == 422  # once, in the past
+    sc = client.post("/api/automation/schedules", json={**base, "run_at": past, "repeat": "daily"}, headers=HDR).json()
+    nxt = datetime.fromisoformat(sc["next_run_at"])
+    assert datetime.now(timezone.utc) - timedelta(minutes=1) < nxt <= datetime.now(timezone.utc) + timedelta(days=1)
+    with db_session() as s:
+        waiting = svc.run_schedules(s, nxt + timedelta(seconds=5))
+        x = s.get(AutomationSchedule, sc["id"])
+        act = s.get(AutomationAction, x.last_action_id)
+        assert waiting == [] and act.status == "approved" and act.source == "schedule" and act.schedule_id == x.id
+        assert svc._aware(x.next_run_at) == nxt + timedelta(days=1) and x.enabled
+        assert svc.run_schedules(s, nxt + timedelta(seconds=10)) == []                 # not due again yet
+        s.commit()
+    # one-off: runs once then switches off; "run now" while one is open says why
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    one = client.post("/api/automation/schedules", json={**base, "name": "Once", "run_at": soon,
+                                                         "target": {"name": "other"}, "auto_run": False}, headers=HDR).json()
+    with db_session() as s:
+        assert len(svc.run_schedules(s, datetime.now(timezone.utc) + timedelta(minutes=6))) == 1   # waits for approval
+        x = s.get(AutomationSchedule, one["id"])
+        assert x.enabled is False and x.next_run_at is None
+        s.commit()
+    r = client.post(f"/api/automation/schedules/{sc['id']}/run", headers=HDR)
+    assert r.status_code == 409 and "already" in r.text
+    assert client.delete(f"/api/automation/schedules/{one['id']}", headers=HDR).status_code == 204
+
+
+def test_monthly_next_run_clamps_day():
+    from app.models.automation import AutomationSchedule
+    sc = AutomationSchedule(run_at=datetime(2026, 1, 31, 2, 0, tzinfo=timezone.utc), repeat="monthly")
+    assert svc.next_run(sc, datetime(2026, 2, 1, tzinfo=timezone.utc)) == datetime(2026, 2, 28, 2, 0, tzinfo=timezone.utc)
+    sc.repeat = "weekly"
+    assert svc.next_run(sc, datetime(2026, 1, 31, 2, 0, tzinfo=timezone.utc)) == datetime(2026, 2, 7, 2, 0, tzinfo=timezone.utc)
+
+
+def test_delete_finished_actions_only(client, db_session):
+    _opt_in(db_session)
+    login(client, "admin", "Admin@123")
+    a = client.post("/api/automation/actions", json=REQ, headers=HDR).json()
+    assert a["can_delete"] is False
+    assert client.delete(f"/api/automation/actions/{a['id']}", headers=HDR).status_code == 409
+    client.post(f"/api/automation/actions/{a['id']}/reject", json={"note": ""}, headers=HDR)
+    b = client.post("/api/automation/actions", json=REQ, headers=HDR).json()            # still open: kept
+    assert client.delete("/api/automation/actions?scope=finished", headers=HDR).json() == {"deleted": 1}
+    ids = [x["id"] for x in client.get("/api/automation").json()["actions"]]
+    assert ids == [b["id"]] and _kinds(db_session, a["id"]) == []
+    login(client, "viewer", "Viewer@123")
+    assert client.delete(f"/api/automation/actions/{b['id']}", headers=HDR).status_code == 403

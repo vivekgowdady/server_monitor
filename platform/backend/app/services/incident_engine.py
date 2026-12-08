@@ -1006,9 +1006,13 @@ def _collect_virtualization(cur, rules, open_keys):
 
 # ═══════════════════════ runner ═══════════════════════
 
+LAST_TICK: dict = {"at": None}      # shown on Automation, so "rules never fire" is visible
+
+
 def tick(session_factory) -> int:
     """One full cycle. Returns how many notifications were scheduled."""
     now = utcnow()
+    LAST_TICK["at"] = now
     with session_factory() as db:
         conds, ok = collect(db)
         s = load_settings(db, now)
@@ -1021,15 +1025,19 @@ def tick(session_factory) -> int:
 
 
 def _recovery_rules(session_factory, public_url: str) -> None:
-    """Automation: propose restarts for recovery rules whose target stayed down (an admin still approves)."""
+    """Automation: recovery rules whose target stayed down, and due schedules. Asks admins about what still needs approval."""
     from app.services import automation  # noqa: PLC0415
     try:
         with session_factory() as db:
             new_ids = automation.evaluate_rules(db)
             db.commit()
+            new_ids += automation.run_schedules(db)
+            db.commit()
             for aid in new_ids:
                 from app.models.automation import AutomationAction  # noqa: PLC0415
                 act = db.get(AutomationAction, aid)
+                if act is None or act.status != "pending":       # ran automatically: nobody to ask
+                    continue
                 cur = _cursor(db)
                 cur.execute("SELECT system_name FROM machine_registry WHERE table_name = %s", (act.table_name,))
                 row = cur.fetchone()

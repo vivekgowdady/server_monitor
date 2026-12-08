@@ -4,7 +4,8 @@ Automation (Operations → Automation): admin-approved recovery actions.
   automation_actions  one requested action: what, on which machine, its approval and result
   automation_events   audit trail: requested, approved, rejected, cancelled, sent, succeeded, failed, expired
   automation_rules    recovery rules: when a PM2 app / service / container is down for N minutes,
-                      PROPOSE a restart (an admin still approves every one)
+                      propose a restart (an admin approves it), or run it at once (auto_run)
+  automation_schedules  run an action at a date/time, once or repeating (hourly / daily / weekly / monthly)
 
 Which actions a machine allows is decided on the machine (agent opt-in) and
 reported in machine_registry.actions_allowed.
@@ -34,6 +35,7 @@ class AutomationAction(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(10), default="manual")     # manual | rule
     rule_id: Mapped[int | None] = mapped_column(Integer)
+    schedule_id: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(12), default="pending")
     requested_by: Mapped[int | None] = mapped_column(Integer)            # NULL = proposed by a rule
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -68,8 +70,33 @@ class AutomationRule(Base):
     for_minutes: Mapped[int] = mapped_column(Integer, default=5)          # down this long before proposing
     cooldown_minutes: Mapped[int] = mapped_column(Integer, default=60)    # at most one proposal per cooldown
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_run: Mapped[bool] = mapped_column(Boolean, default=False)          # run at once, no approval wait
     created_by: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     down_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_state: Mapped[str] = mapped_column(String(80), default="")
+
+
+REPEATS = ("once", "hourly", "daily", "weekly", "monthly")
+
+
+class AutomationSchedule(Base):
+    __tablename__ = "automation_schedules"
+    __table_args__ = (Index("ix_automation_schedules_next", "enabled", "next_run_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    table_name: Mapped[str] = mapped_column(String(80))
+    action: Mapped[str] = mapped_column(String(30))
+    target: Mapped[dict] = mapped_column(JSON, default=dict)
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))          # first run
+    repeat: Mapped[str] = mapped_column(String(10), default="once")
+    auto_run: Mapped[bool] = mapped_column(Boolean, default=True)             # False = ask an admin at run time
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_action_id: Mapped[int | None] = mapped_column(Integer)
+    last_result: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

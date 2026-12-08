@@ -62,7 +62,25 @@ function RequireAuth({ children }: { children: JSX.Element }) {
 
 /** Hide a page from users without the matching permission (the API enforces it too). */
 function Gate({ allow, children }: { allow: boolean; children: JSX.Element }) {
-  return allow ? children : <Navigate to="/" replace />;
+  return allow ? children : <NoAccess />;
+}
+
+/** Signed in but this page needs a permission the account lacks: say so (instead of silently showing Home). */
+function NoAccess() {
+  const loc = useLocation();
+  const { user } = useAuth();
+  return (
+    <div className="panel" style={{ maxWidth: 560, margin: "48px auto" }}>
+      <div className="empty-chart" style={{ minHeight: 180 }}>
+        <b>You don't have access to this page</b>
+        <span><code>{loc.pathname}</code> needs a permission your account ({user?.username}, role {user?.role}) doesn't have. Ask an administrator.</span>
+        <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 14 }}>
+          <Link to="/" className="btn btn-primary btn-sm">Go to Home</Link>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.history.back()}>Back</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Unknown address inside the app: say so (instead of silently showing Home) and offer a way on. */

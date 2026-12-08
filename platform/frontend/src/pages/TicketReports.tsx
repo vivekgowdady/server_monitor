@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import Chart, { type Series } from "../components/Chart";
+import { Donut, FlowChart, HBars, PRIORITY_COLOR, SlaTrendChart, STATUS_COLOR, TYPE_COLOR, useTicketStats } from "../components/TicketCharts";
 import { api } from "../lib/api";
 import { fmtAgo } from "../lib/format";
 import { fmtMinutes, TYPES } from "../lib/incidents";
-import { SevBadge } from "./Incidents";
 
 type Report = {
   days: number; total: number; resolved: number; open_now: number;
@@ -44,10 +43,7 @@ export default function TicketReports() {
     api<Report>(`/tickets/report?${p}`).then((x) => { setR(x); setError(""); }).catch((e) => setError(e.message));
   }, [days, type, source]);
 
-  const series: Series[] = r ? [
-    { name: "Opened", color: "--series-1", area: true, data: r.series.map((s) => [new Date(`${s.day}T12:00:00`).getTime(), s.opened]) },
-    { name: "Resolved", color: "--series-2", data: r.series.map((s) => [new Date(`${s.day}T12:00:00`).getTime(), s.resolved]) },
-  ] : [];
+  const st = useTicketStats(days, new URLSearchParams({ ...(type ? { type } : {}), ...(source ? { source } : {}) }).toString());
   return (
     <>
       <Link to="/incidents" className="sd-back">← All incidents &amp; tickets</Link>
@@ -84,13 +80,31 @@ export default function TicketReports() {
             <div className="kpi-sub">{r.csat.count} of {r.csat.sent} requesters rated</div></div>
         </div>
 
-        <div className="panel" style={{ marginBottom: 16 }}>
-          <div className="panel-head"><div className="panel-title">Opened and resolved per day</div></div>
-          <Chart height={220} series={series} valueFormat={(v) => `${Math.round(v)}`} />
-        </div>
-
-        <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))" }}>
+        <div className="rep-grid">
+          <div className="panel wide">
+            <div className="panel-head"><div><div className="panel-title">Flow per day</div>
+              <div className="panel-sub">Opened by type (bars), resolved, and how many were open at the end of each day</div></div></div>
+            {st ? <FlowChart st={st} height={250} /> : <div className="text-muted">Loading…</div>}
+          </div>
           <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">SLA and speed per day</div>
+              <div className="panel-sub">Share resolved within target (bars) and median hours to resolve (line)</div></div></div>
+            {st ? <SlaTrendChart st={st} height={230} /> : <div className="text-muted">Loading…</div>}
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Open right now</div><div className="panel-sub">By status, all open tickets of this filter</div></div></div>
+            {st && <Donut data={st.active.by_status} colors={STATUS_COLOR} size={170} />}
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Opened by type</div><div className="panel-sub">In the period</div></div></div>
+            <Donut data={Object.fromEntries(r.by_type.map((t) => [t.type, t.opened]))} colors={TYPE_COLOR} sub="opened" size={170} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Opened by priority</div><div className="panel-sub">In the period</div></div></div>
+            <Donut data={Object.fromEntries(r.by_priority.map((p) => [p.priority, p.count]))} colors={PRIORITY_COLOR} sub="opened" size={170} />
+          </div>
+
+          <div className="panel wide">
             <div className="panel-head"><div className="panel-title">By type</div></div>
             <div className="table-wrap"><table>
               <thead><tr><th>Type</th><th>Opened</th><th>Resolved</th><th>Median response</th><th>Median resolve</th></tr></thead>
@@ -99,46 +113,46 @@ export default function TicketReports() {
                   <td className="mono">{t.resolved}</td><td className="mono">{fmtMinutes(t.median_response_minutes)}</td><td className="mono">{fmtMinutes(t.median_resolve_minutes)}</td></tr>))}</tbody>
             </table></div>
           </div>
-          <div className="panel">
-            <div className="panel-head"><div className="panel-title">By priority</div></div>
-            <Bars rows={r.by_priority.filter((p) => p.count).map((p) => ({ label: <SevBadge s={p.priority} />, value: p.count }))} />
-            <div className="panel-head" style={{ marginTop: 14 }}><div className="panel-title">By status now</div></div>
-            <Bars rows={r.by_status.map((s) => ({ label: s.label, value: s.count }))} />
-          </div>
-          <div className="panel">
-            <div className="panel-head"><div className="panel-title">By category</div></div>
-            <Bars rows={r.by_category.map((c) => ({ label: c.category, value: c.count }))} />
-          </div>
-          <div className="panel">
+          <div className="panel wide">
             <div className="panel-head"><div className="panel-title">Workload by owner</div></div>
             <div className="table-wrap"><table>
-              <thead><tr><th>Owner</th><th>Assigned</th><th>Resolved</th><th>Open</th><th>Median resolve</th></tr></thead>
+              <thead><tr><th>Owner</th><th>Assigned</th><th>Resolved</th><th>Open</th><th>Median resolve</th><th style={{ width: "30%" }}>Share of tickets</th></tr></thead>
               <tbody>{r.by_assignee.map((a) => (
                 <tr key={a.assignee}><td>{a.assignee}</td><td className="mono">{a.assigned}</td><td className="mono">{a.resolved}</td>
-                  <td className="mono">{a.open}</td><td className="mono">{fmtMinutes(a.median_resolve_minutes)}</td></tr>))}</tbody>
+                  <td className="mono">{a.open}</td><td className="mono">{fmtMinutes(a.median_resolve_minutes)}</td>
+                  <td><div className="tc-track"><i style={{ width: `${(a.assigned * 100) / Math.max(1, r.total)}%`, background: "var(--accent)" }} /></div></td></tr>))}</tbody>
             </table></div>
           </div>
           {!!r.by_team?.length && r.by_team.some((t) => t.team !== "No team") && (
-            <div className="panel">
+            <div className="panel wide">
               <div className="panel-head"><div className="panel-title">By team</div></div>
               <div className="table-wrap"><table>
-                <thead><tr><th>Team</th><th>Tickets</th><th>Resolved</th><th>Open</th><th>SLA missed</th></tr></thead>
+                <thead><tr><th>Team</th><th>Tickets</th><th>Resolved</th><th>Open</th><th>SLA missed</th><th style={{ width: "30%" }}>Resolved share</th></tr></thead>
                 <tbody>{r.by_team.map((t) => (
                   <tr key={t.team}><td>{t.team}</td><td className="mono">{t.assigned}</td><td className="mono">{t.resolved}</td>
-                    <td className="mono">{t.open}</td><td className="mono">{t.breached}</td></tr>))}</tbody>
+                    <td className="mono">{t.open}</td><td className="mono">{t.breached}</td>
+                    <td><div className="tc-track"><i style={{ width: `${(t.resolved * 100) / Math.max(1, t.assigned)}%`, background: "var(--green)" }} /></div></td></tr>))}</tbody>
               </table></div>
             </div>)}
+
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">By category</div><div className="panel-sub">Top categories in the period</div></div></div>
+            <HBars data={Object.fromEntries(r.by_category.map((c) => [c.category || "Uncategorised", c.count]))} max={10} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Open by team</div><div className="panel-sub">Right now</div></div></div>
+            {st && <HBars data={st.active.by_team} color="--violet" />}
+          </div>
           {!!r.time?.total_minutes && (
             <div className="panel">
               <div className="panel-head"><div><div className="panel-title">Time logged · {fmtMinutes(r.time.total_minutes)}</div>
-                <div className="panel-sub">Work logged on these tickets, by ticket owner.</div></div></div>
-              <Bars rows={r.time.by_assignee.map((a) => ({ label: a.assignee, value: Math.round(a.minutes / 6) / 10 }))} />
-              <div className="field-hint">Hours.</div>
+                <div className="panel-sub">Hours logged on these tickets, by ticket owner</div></div></div>
+              <HBars data={Object.fromEntries(r.time.by_assignee.map((a) => [a.assignee, Math.round(a.minutes / 6) / 10]))} color="--orange" />
             </div>)}
-          <div className="panel">
+          <div className={`panel${r.time?.total_minutes ? "" : " wide"}`}>
             <div className="panel-head"><div><div className="panel-title">Satisfaction</div>
               <div className="panel-sub">Requesters get a one-click rating link when their ticket is resolved.</div></div></div>
-            {r.csat.count === 0 ? <div className="text-muted" style={{ fontSize: 13 }}>No ratings yet.</div> : (<>
+            {r.csat.count === 0 ? <div className="empty-chart" style={{ minHeight: 100 }}>No ratings yet.</div> : (<>
               <Bars rows={[5, 4, 3, 2, 1].map((s) => ({ label: "★".repeat(s), value: r.csat.distribution[s - 1] }))} />
               <div className="info-list" style={{ marginTop: 10 }}>{r.csat.recent.map((c) => (
                 <Link key={c.id} to={`/incidents/${c.id}`} className="info-item" style={{ textDecoration: "none", color: "inherit" }}>

@@ -138,7 +138,8 @@ export function subjectLink(i: Incident): string | null {
 
 export function fmtMinutes(m: number | null | undefined): string {
   if (m == null) return "—";
-  if (m < 60) return `${Math.round(m)}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h ${Math.round(m % 60)}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
+  const t = Math.round(m);
+  if (t < 60) return `${t}m`;
+  const h = Math.floor(t / 60);
+  return h < 24 ? `${h}h ${t % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
 }

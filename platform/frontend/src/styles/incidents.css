@@ -99,3 +99,41 @@
 .stars{display:flex;gap:8px;justify-content:center;margin:16px 0;}
 .stars button{width:48px;height:48px;border-radius:14px;font-size:22px;border:1px solid var(--border);background:var(--bg3);cursor:pointer;}
 .stars button.on{background:var(--accent-soft);border-color:var(--accent);}
+
+/* ── ticket charts ── */
+.tc-strip{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(0,1fr);gap:16px;margin-bottom:16px;}
+@media(max-width:1280px){.tc-strip{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}.tc-strip>:first-child{grid-column:1/-1;}}
+@media(max-width:760px){.tc-strip{grid-template-columns:1fr;}}
+.tc-donut{display:flex;align-items:center;gap:16px;min-width:0;}
+@media(max-width:420px){.tc-donut{flex-direction:column;}}
+.tc-legend{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;}
+.tc-leg{display:grid;grid-template-columns:10px minmax(0,1fr) auto 36px;align-items:center;gap:8px;padding:4px 6px;border:0;background:none;color:inherit;font:inherit;font-size:13px;text-align:left;border-radius:8px;cursor:pointer;}
+.tc-leg:disabled{cursor:default;}
+.tc-leg:not(:disabled):hover{background:var(--accent-soft);}
+.tc-leg i{width:10px;height:10px;border-radius:3px;}
+.tc-leg span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tc-leg small{color:var(--text-muted);text-align:right;}
+.tc-hbars{display:flex;flex-direction:column;gap:8px;}
+.tc-hbar{display:grid;grid-template-columns:minmax(80px,30%) minmax(0,1fr) 40px;align-items:center;gap:10px;font-size:13px;}
+.tc-hbar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tc-hbar b{text-align:right;}
+.tc-track{height:8px;border-radius:6px;background:var(--chart-track,var(--bg3));overflow:hidden;}
+.tc-track i{display:block;height:100%;border-radius:6px;}
+.tc-toggle{display:flex;justify-content:flex-end;margin:-4px 0 8px;}
+/* Reports / settings: two even columns, panels stretch to the row so nothing floats. */
+.rep-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px;}
+.rep-grid>.panel{display:flex;flex-direction:column;}
+.rep-grid>.wide{grid-column:1/-1;}
+@media(max-width:1000px){.rep-grid{grid-template-columns:1fr;}}
+/* Panels whose empty state should fill the space instead of leaving a gap. */
+.fill-panel{display:flex;flex-direction:column;}
+.fill-panel>.empty-chart{flex:1;}
+/* SLA progress on the ticket page. */
+.sla-bar{margin:6px 0 2px;}
+.sla-bar .tc-track{height:10px;}
+.sla-bar-top{display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);margin-bottom:4px;}
+.st-time{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--chart-track,var(--bg3));margin:6px 0 8px;}
+.st-time i{display:block;height:100%;}
+.st-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;}
+.st-legend span{display:inline-flex;align-items:center;gap:6px;}
+.st-legend i{width:9px;height:9px;border-radius:3px;display:inline-block;}

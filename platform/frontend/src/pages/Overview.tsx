@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import EChart, { token } from "../components/EChart";
+import { Donut, FlowChart, SLA_COLOR, SLA_LABEL, STATUS_COLOR, useTicketStats } from "../components/TicketCharts";
 import Icon from "../components/Icon";
 import { api } from "../lib/api";
 import { every } from "../lib/poll";
@@ -64,6 +65,8 @@ export default function OverviewPage() {
   }, []);
 
   const s = d?.servers;
+  const st = useTicketStats(14);
+  const nav = useNavigate();
   const inc = d?.incidents;
   const urgent = inc ? (inc.by_severity.critical ?? 0) + (inc.by_severity.high ?? 0) : 0;
   const hour = new Date().getHours();
@@ -129,8 +132,30 @@ export default function OverviewPage() {
         </div>
       </div>
 
+      {st && (st.active.total > 0 || Object.values(st.opened_by_type).some((v) => v.some((n) => n > 0))) && (
+        <div className="tc-strip">
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Tickets, last 14 days</div>
+              <div className="panel-sub">Opened by type, resolved, and open each day</div></div>
+              <Link to="/incidents/reports" className="btn btn-ghost btn-sm">Reports</Link></div>
+            <FlowChart st={st} height={210} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Open tickets</div>
+              <div className="panel-sub">{st.active.unassigned} unassigned · {st.active.people} raised by people</div></div></div>
+            <Donut data={st.active.by_status} colors={STATUS_COLOR} sub="open"
+                   onPick={(k) => nav(`/incidents?status=${k === "open" || k === "in_progress" ? "working" : k}`)} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">SLA right now</div><div className="panel-sub">Open tickets against their targets</div></div></div>
+            <Donut data={st.active.by_sla} colors={SLA_COLOR} labels={SLA_LABEL} sub="open"
+                   onPick={(k) => { if (k === "breached" || k === "due_soon") nav(`/incidents?sla=${k}`); }} />
+          </div>
+        </div>
+      )}
+
       <div className="sd-grid">
-        <div className="panel">
+        <div className="panel fill-panel">
           <div className="panel-head"><div><div className="panel-title">Active incidents</div><div className="panel-sub">Most urgent first</div></div>
             <Link to="/incidents" className="btn btn-ghost btn-sm">All</Link></div>
           {active.length === 0 ? <div className="empty-chart" style={{ minHeight: 120 }}><b>All clear</b>No active incidents.</div> : (
@@ -142,7 +167,7 @@ export default function OverviewPage() {
           )}
         </div>
         {s && (
-          <div className="panel">
+          <div className="panel fill-panel">
             <div className="panel-head"><div><div className="panel-title">Needs attention</div><div className="panel-sub">Offline or over the alert limits</div></div></div>
             {s.attention.length === 0 ? <div className="empty-chart" style={{ minHeight: 120 }}><b>Nothing to worry about</b>Every server is online and within limits.</div> : (
               <div className="table-wrap"><table><tbody>{s.attention.map((a) => (

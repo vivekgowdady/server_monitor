@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import NewTicket from "../components/NewTicket";
+import { Donut, FlowChart, PRIORITY_COLOR, SLA_LABEL, STATUS_COLOR, useTicketStats } from "../components/TicketCharts";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { usePoll } from "../lib/poll";
@@ -120,6 +121,9 @@ export default function Incidents() {
   const activeView = meta?.views.find((v) => FILTER_KEYS.every((k) => (v.filters[k] ?? DEFAULTS[k]) === filters[k]));
 
   const active = (sum?.open ?? 0) + (sum?.acknowledged ?? 0);
+  const [showCharts, setShowCharts] = useState(() => localStorage.getItem("inc.charts") !== "0");
+  const toggleCharts = () => setShowCharts((v) => { localStorage.setItem("inc.charts", v ? "0" : "1"); return !v; });
+  const st = useTicketStats(14, filters.type ? `type=${filters.type}` : "");
   const cats = [...new Set((meta?.categories ?? []).map((c) => c.name))];
   return (
     <>
@@ -154,6 +158,28 @@ export default function Incidents() {
           <div className="kpi-value" style={{ fontSize: "1.4em" }}>{fmtMinutes(sum?.mtta_minutes)} / {fmtMinutes(sum?.mttr_minutes)}</div>
           <div className="kpi-sub">to respond / resolve, 30d</div></div>
       </div>
+
+      <div className="tc-toggle">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={toggleCharts} aria-expanded={showCharts}>{showCharts ? "Hide charts" : "Show charts"}</button>
+      </div>
+      {showCharts && st && (
+        <div className="tc-strip">
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Last 14 days</div>
+              <div className="panel-sub">Opened per day by type, resolved, and how many were open each day{filters.type ? ` · ${TYPES.find((t) => t.key === filters.type)?.label}` : ""}</div></div></div>
+            <FlowChart st={st} height={210} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Open by status</div><div className="panel-sub">Click to filter the list</div></div></div>
+            <Donut data={st.active.by_status} colors={STATUS_COLOR} sub="open"
+                   onPick={(k) => setFilter("status", k === "open" || k === "in_progress" ? "working" : k)} />
+          </div>
+          <div className="panel">
+            <div className="panel-head"><div><div className="panel-title">Open by priority</div><div className="panel-sub">SLA: {Object.entries(st.active.by_sla).filter(([, v]) => v).map(([k, v]) => `${v} ${SLA_LABEL[k]?.toLowerCase()}`).join(" · ") || "none"}</div></div></div>
+            <Donut data={st.active.by_priority} colors={PRIORITY_COLOR} sub="open" onPick={(k) => setFilter("severity", k)} />
+          </div>
+        </div>
+      )}
 
       <div className="panel">
         <div className="filter-chips" style={{ marginBottom: 10 }} role="tablist" aria-label="Ticket type">

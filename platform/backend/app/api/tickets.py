@@ -18,6 +18,8 @@ Ticket settings, saved views, reports and the satisfaction (CSAT) page.
   POST   /api/tickets/templates/{id}/run  open a ticket from a template now                       (admin)
   POST/PUT/DELETE /api/tickets/fields[/{id}]         custom fields                             (admin)
   GET    /api/tickets/report?days=30      volumes, SLA compliance, response / resolution times, satisfaction
+  GET    /api/tickets/stats?days=14       charts: per day opened by type, resolved, backlog, SLA met %, median resolve;
+                                          now: active by status / priority / team / SLA state
   GET    /api/tickets/csat/{token}        public: the ticket being rated (no login)
   POST   /api/tickets/csat/{token}        public: {score 1-5, comment}
 """
@@ -758,6 +760,85 @@ def report(days: int = Query(30, ge=1, le=365), type: str | None = Query(None, a
                  "distribution": [sum(1 for i in rated if i.csat_score == s) for s in range(1, 6)],
                  "recent": [{"id": i.id, "title": i.title, "score": i.csat_score, "comment": i.csat_comment or "",
                              "at": _iso(i.csat_at)} for i in sorted(rated, key=lambda x: tk.aware(x.csat_at), reverse=True)[:10]]},
+    }
+
+
+# ── chart data ───────────────────────────────────────────────────────────────
+
+@router.get("/stats")
+def stats(days: int = Query(14, ge=1, le=365), type: str | None = Query(None, alias="type"), source: str | None = None,
+          db: Session = Depends(get_db), user: User = Depends(current_user)):
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    q = _scoped(db, user, select(Incident.id, Incident.opened_at, Incident.resolved_at, Incident.ticket_type, Incident.severity,
+                                 Incident.status, Incident.stage, Incident.team_id, Incident.sla_breached, Incident.sla_resolve_due,
+                                 Incident.sla_response_due, Incident.sla_paused_at, Incident.first_response_at,
+                                 Incident.acknowledged_at, Incident.source, Incident.assigned_to)
+                .where(or_(Incident.resolved_at.is_(None), Incident.resolved_at >= start)))
+    if type in TICKET_TYPES:
+        q = q.where(Incident.ticket_type == type)
+    if source == "people":
+        q = q.where(Incident.source == "ticket")
+    elif source == "monitoring":
+        q = q.where(Incident.source != "ticket")
+    rows = db.execute(q).all()
+    day_list = [(start + timedelta(days=d)).date() for d in range(days)]
+    idx = {d: n for n, d in enumerate(day_list)}
+    opened = {t: [0] * days for t in TICKET_TYPES}
+    resolved = [0] * days
+    met, judged = [0] * days, [0] * days
+    res_minutes: list[list[float]] = [[] for _ in range(days)]
+    for r in rows:
+        o, c = tk.aware(r.opened_at), tk.aware(r.resolved_at)
+        if o and o.date() in idx:
+            opened[r.ticket_type if r.ticket_type in opened else "incident"][idx[o.date()]] += 1
+        if c and c.date() in idx:
+            n = idx[c.date()]
+            resolved[n] += 1
+            res_minutes[n].append((c - o).total_seconds() / 60)
+            if r.sla_resolve_due:
+                judged[n] += 1
+                met[n] += 0 if "resolve" in (r.sla_breached or "") else 1
+    backlog = []
+    for d in day_list:
+        end = datetime.combine(d, datetime.max.time(), timezone.utc)
+        end = min(end, now)
+        backlog.append(sum(1 for r in rows if tk.aware(r.opened_at) <= end and (r.resolved_at is None or tk.aware(r.resolved_at) > end)))
+    active = [r for r in rows if r.status != "resolved"]
+    teams = _teams(db)
+    soon = now + tk.DUE_SOON
+
+    def sla_now(r):
+        if r.sla_breached:
+            return "breached"
+        if r.sla_paused_at is not None:
+            return "paused"
+        due = [x for x in (tk.aware(r.sla_response_due) if not (r.first_response_at or r.acknowledged_at) else None,
+                           tk.aware(r.sla_resolve_due)) if x]
+        if not due:
+            return "none"
+        return "due_soon" if min(due) <= soon else "on_track"
+
+    def status_of(r):
+        return "new" if r.status == "open" else (r.stage or "open")
+
+    return {
+        "days": [d.isoformat() for d in day_list],
+        "opened_by_type": {t: v for t, v in opened.items() if any(v)},
+        "resolved": resolved,
+        "backlog": backlog,
+        "sla_met_pct": [round(m * 100 / j, 1) if j else None for m, j in zip(met, judged)],
+        "median_resolve_hours": [round(_median(v) / 60, 1) if v else None for v in res_minutes],
+        "active": {
+            "total": len(active),
+            "by_status": dict(Counter(status_of(r) for r in active)),
+            "by_priority": dict(Counter(r.severity for r in active)),
+            "by_type": dict(Counter(r.ticket_type or "incident" for r in active)),
+            "by_team": dict(Counter(teams.get(r.team_id, "No team") if r.team_id else "No team" for r in active)),
+            "by_sla": dict(Counter(sla_now(r) for r in active)),
+            "unassigned": sum(1 for r in active if r.assigned_to is None),
+            "people": sum(1 for r in active if r.source == "ticket"),
+        },
     }
 
 

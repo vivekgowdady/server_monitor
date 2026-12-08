@@ -60,8 +60,8 @@ export default function TicketSettings() {
       {tab === "escalations" && <Escalations key={ver} meta={meta} run={run} />}
       {tab === "templates" && <Templates key={ver} meta={meta} run={run} />}
       {tab === "fields" && <Fields key={ver} meta={meta} run={run} />}
-      {tab === "general" && <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(360px,1fr))" }}>
-        <form className="panel" onSubmit={saveSla}>
+      {tab === "general" && <div className="rep-grid">
+        <form className="panel wide" onSubmit={saveSla}>
           <div className="panel-head"><div><div className="panel-title">SLA targets</div>
             <div className="panel-sub">Counted from when a ticket opens: around the clock, or only within business hours if ticked. Response = acknowledged or first reply. Leave empty for no target.
               Breaches show on the ticket and notify your escalation channels (or the usual ones if there are none).</div></div></div>
@@ -90,7 +90,7 @@ export default function TicketSettings() {
         </form>
       </div>}
 
-      {tab === "lists" && <div className="inc-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(360px,1fr))" }}>
+      {tab === "lists" && <div className="rep-grid">
         <div className="panel">
           <div className="panel-head"><div><div className="panel-title">Categories</div>
             <div className="panel-sub">Offered when creating a ticket. A default owner gets new tickets in that category automatically.</div></div></div>

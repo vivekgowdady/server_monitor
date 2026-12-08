@@ -7,12 +7,13 @@ import { useAuth } from "../lib/auth";
 import { useLive } from "../lib/live";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 import {
-  fmtMinutes, LINK_KINDS, PRIORITIES, slaText, SOURCE_LABEL, SUPPRESSED_LABEL, subjectLink, TYPES,
+  fmtMinutes, LINK_KINDS, PRIORITIES, slaText, SOURCE_LABEL, STATUSES, SUPPRESSED_LABEL, subjectLink, TYPES,
   type Incident, type SlaClock, type TicketMeta,
 } from "../lib/incidents";
 import { SevBadge, StatusBadge, TypeBadge } from "./Incidents";
 import { CustomFieldInputs, customText, type CustomValues } from "../components/CustomFields";
 import type { FieldDef } from "../lib/incidents";
+import { STATUS_COLOR } from "../components/TicketCharts";
 
 type LinkRow = { id: number; kind: string; forward: boolean; label: string;
   ticket: { id: number; title: string; severity: string; status: string; ticket_status: string; ticket_type: string } };
@@ -40,6 +41,62 @@ function Clock({ label, c }: { label: string; c: SlaClock }) {
   if (!c) return <><dt>{label}</dt><dd className="text-muted">no target</dd></>;
   return <><dt>{label}</dt><dd><span className={`sla sla-${c.state}`}>{c.state === "breached" ? "⚠ " : ""}{c.state === "met" ? "✓ met" : slaText(c)}</span>
     <div className="inc-sub">due {fmtDateTime(c.due)}</div></dd></>;
+}
+
+/** How much of the target is used up, as a bar (green → orange → red). */
+function SlaBar({ label, c, from }: { label: string; c: SlaClock; from: string }) {
+  if (!c) return null;
+  const start = new Date(from).getTime(), due = new Date(c.due).getTime();
+  const span = Math.max(1, due - start);
+  const used = c.state === "met" ? null
+    : c.state === "breached" ? 100
+    : c.minutes_left != null ? Math.min(100, Math.max(0, 100 - (c.minutes_left * 60000 * 100) / span))
+    : Math.min(100, ((Date.now() - start) * 100) / span);
+  const color = used == null ? "--green" : used >= 100 ? "--red" : used >= 75 ? "--orange" : c.state === "paused" ? "--violet" : "--accent";
+  return (
+    <div className="sla-bar">
+      <div className="sla-bar-top"><span>{label}</span><span>{used == null ? "met" : `${Math.round(used)}% of target used`}</span></div>
+      <div className="tc-track"><i style={{ width: `${used ?? 100}%`, background: `var(${color})` }} /></div>
+    </div>
+  );
+}
+
+const STATUS_BY_LABEL: Record<string, string> = Object.fromEntries(STATUSES.map((s) => [s.label, s.key]));
+/** Time spent in each status, from the timeline ("Status: Open → Pending.", acknowledged, resolved, closed). */
+function statusTimes(i: Incident, events: Detail["events"]): [string, number][] {
+  const marks: [number, string][] = [[new Date(i.opened_at).getTime(), "new"]];
+  for (const e of [...events].sort((a, b) => a.at.localeCompare(b.at))) {
+    const t = new Date(e.at).getTime();
+    const m = e.kind === "status" ? /→\s*([^.]+)\./.exec(e.message) : null;
+    const k = m ? STATUS_BY_LABEL[m[1].trim()] : e.kind === "acknowledged" ? "open" : e.kind === "resolved" ? "resolved" : e.kind === "closed" ? "closed" : null;
+    if (k && k !== marks[marks.length - 1][1]) marks.push([t, k]);
+  }
+  const end = i.closed_at ? new Date(i.closed_at).getTime() : Date.now();
+  const out: Record<string, number> = {};
+  marks.forEach(([t, k], n) => {
+    if (k === "closed") return;
+    const until = n + 1 < marks.length ? marks[n + 1][0] : end;
+    out[k] = (out[k] ?? 0) + Math.max(0, until - t) / 60000;
+  });
+  return STATUSES.map((s) => [s.key, out[s.key] ?? 0] as [string, number]).filter(([, v]) => v > 0);
+}
+
+function StatusTime({ i, events }: { i: Incident; events: Detail["events"] }) {
+  const rows = statusTimes(i, events);
+  const total = rows.reduce((n, [, v]) => n + v, 0);
+  if (!total) return null;
+  const label = Object.fromEntries(STATUSES.map((s) => [s.key, s.label]));
+  return (
+    <div className="panel">
+      <div className="panel-head"><div><div className="panel-title">Time in each status · {fmtMinutes(total)}</div>
+        <div className="panel-sub">From the timeline, since the ticket opened{i.closed_at ? " until it closed" : ""}.</div></div></div>
+      <div className="st-time">{rows.map(([k, v]) => <i key={k} title={`${label[k]}: ${fmtMinutes(v)}`}
+        style={{ width: `${(v * 100) / total}%`, background: `var(${STATUS_COLOR[k] ?? "--series-6"})` }} />)}</div>
+      <div className="st-legend">{rows.map(([k, v]) => (
+        <span key={k}><i style={{ background: `var(${STATUS_COLOR[k] ?? "--series-6"})` }} />{label[k]} <b>{fmtMinutes(v)}</b>
+          <span className="text-muted">({Math.round((v * 100) / total)}%)</span></span>))}</div>
+    </div>
+  );
 }
 
 export default function IncidentDetail() {
@@ -182,6 +239,8 @@ export default function IncidentDetail() {
               </div>
             )}
           </div>
+
+          <StatusTime i={i} events={d.events} />
 
           {(!!d.tasks?.length || (canAct && !closed)) && (() => {
             const tasks = d.tasks ?? [];
@@ -342,6 +401,8 @@ export default function IncidentDetail() {
               <div className="panel-head"><div><div className="panel-title">SLA</div>
                 <div className="panel-sub">Targets for {i.severity} priority. Pending and on hold pause the resolution clock.</div></div></div>
               <dl className="inc-facts"><Clock label="First response" c={i.sla.response} /><Clock label="Resolution" c={i.sla.resolve} /></dl>
+              <SlaBar label="First response" c={i.sla.response} from={i.opened_at} />
+              <SlaBar label="Resolution" c={i.sla.resolve} from={i.opened_at} />
             </div>)}
 
           <div className="panel">

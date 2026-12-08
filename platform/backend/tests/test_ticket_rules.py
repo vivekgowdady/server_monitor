@@ -197,3 +197,16 @@ def test_settings_are_admin_only(client):
                        ("/api/tickets/templates", {"name": "x"}), ("/api/tickets/fields", {"key": "x", "label": "x"})]:
         assert client.post(path, json=body, headers=HDR).status_code == 403
     assert client.put("/api/tickets/notify", json={}, headers=HDR).status_code == 403
+
+
+def test_stats_for_charts(client, db_session):
+    login(client, "admin", "Admin@123")
+    a, b = new(client), new(client, ticket_type="service_request", severity="high")
+    client.post(f"/api/incidents/{a['id']}/resolve", json={"note": "ok"}, headers=HDR)
+    st = client.get("/api/tickets/stats?days=7").json()
+    assert len(st["days"]) == 7 and st["days"][-1] == datetime.now(UTC).date().isoformat()
+    assert st["opened_by_type"]["incident"][-1] == 1 and st["opened_by_type"]["service_request"][-1] == 1
+    assert st["resolved"][-1] == 1 and st["backlog"][-1] == 1
+    assert st["active"]["total"] == 1 and st["active"]["by_priority"] == {"high": 1} and st["active"]["by_status"] == {"new": 1}
+    login(client, "viewer", "Viewer@123")
+    assert client.get("/api/tickets/stats").status_code == 200

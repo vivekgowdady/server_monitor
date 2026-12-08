@@ -25,6 +25,10 @@ async def lifespan(app: FastAPI):
     """Start the incident engine and the endpoint-check runner (one each per
     deployment, via advisory locks). PLATFORM_ENGINE=0 turns both off (tests,
     extra API-only workers); PLATFORM_CHECKS=0/1 overrides it for the checks."""
+    from app.core import self_trace
+    if self_trace.enabled():  # PLATFORM_SELF_TRACE=1: InfraPulse's own requests on Traces
+        from app.core.db import session_factory
+        self_trace.start(session_factory)
     engine_thread = None
     if os.getenv("PLATFORM_ENGINE", "1") == "1":
         from app.core.db import get_engine, session_factory
@@ -145,6 +149,7 @@ async def lifespan(app: FastAPI):
         netflow_collector.stop()
     if trace_runner:
         trace_runner.stop_event.set()
+    self_trace.stop()
 
 
 def create_app() -> FastAPI:
@@ -240,6 +245,9 @@ def create_app() -> FastAPI:
     app.include_router(assets.router, prefix="/api")
     app.include_router(virtualization.router, prefix="/api")
     app.include_router(traces.router, prefix="/api")
+    from app.core import self_trace
+    if self_trace.enabled():  # added last, so it wraps everything and times the whole request
+        self_trace.install(app)
     return app
 
 

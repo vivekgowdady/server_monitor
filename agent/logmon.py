@@ -37,7 +37,7 @@ MAX_PENDING = 2000           # kept for retry while the server is unreachable
 
 
 def _env(name, default):
-    return os.getenv(f"INFRAPULSE_{name}") or os.getenv(f"REFORMMED_{name}") or default
+    return os.getenv(f"INFRAPULSE_{name}") or default
 
 
 ENABLED = _env("LOGS", "1") != "0"

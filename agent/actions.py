@@ -44,7 +44,7 @@ _UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:\\-]{1,200}$")
 
 
 def _env_allowed() -> set[str]:
-    raw = os.getenv("INFRAPULSE_ACTIONS") or os.getenv("REFORMMED_ACTIONS") or ""
+    raw = os.getenv("INFRAPULSE_ACTIONS") or ""
     return {a.strip() for a in raw.split(",") if a.strip() in ACTIONS}
 
 

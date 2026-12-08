@@ -1,0 +1,134 @@
+# InfraPulse only: its agent ingest API, its backend and its web app. Nothing from the old
+# ReformMed app (docker-compose.yml is that app's stack: reformmed_api / _webapp / _checker),
+# so it runs on the same machine as the old app without touching it:
+#
+#   docker compose -f docker-compose.infrapulse.yml up -d --build
+#   docker compose -f docker-compose.infrapulse.yml down        # stops only these containers
+#
+# Own project name, container names and data volume; it uses the database named in .env
+# (POSTGRES_DB, e.g. monitor_machine_server), never the old app's.
+# Use this OR `python platform/run_dev.py` (pm2), not both: they listen on the same ports.
+#
+# Ports (host network) come from .env:
+#   API_PORT               agents send here           (8000 if unset; the old app's ingest may already use it)
+#   PLATFORM_BACKEND_PORT  backend, behind nginx      (8100)
+#   PLATFORM_HTTP_PORT     the web app                (8080 if unset; pick a free one)
+name: infrapulse
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-db: &db
+  POSTGRES_HOST:     ${POSTGRES_HOST}
+  POSTGRES_USER:     ${POSTGRES_USER}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  POSTGRES_DB:       ${POSTGRES_DB}
+  POSTGRES_PORT:     ${POSTGRES_PORT:-5432}
+  TZ:                Asia/Kolkata
+
+services:
+
+  # One-off: on a new database, creates the tables InfraPulse shares in layout with the old
+  # app (users, settings, machines, DB Monitor, DVR), as run_dev.py does. Does nothing when
+  # they exist. Runs from the repo image only; no old-app service is started.
+  setup:
+    build:
+      context: .
+    container_name: infrapulse_setup
+    command: python platform/shared_tables.py
+    network_mode: "host"
+    environment:
+      <<: *db
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      API_SECRET:        ${API_SECRET}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+    logging: *default-logging
+    restart: "no"
+
+  ingest:
+    build:
+      context: ./server
+    container_name: infrapulse_ingest
+    command: sh -c "uvicorn main:app --host 0.0.0.0 --port $${API_PORT:-8000} --workers 2"
+    network_mode: "host"
+    environment:
+      <<: *db
+      API_SECRET:        ${API_SECRET}
+      API_PORT:          ${API_PORT:-8000}
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.getenv('API_PORT', '8000'), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging: *default-logging
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: platform/backend/Dockerfile
+    container_name: infrapulse_api
+    network_mode: "host"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    environment:
+      <<: *db
+      PLATFORM_SECRET:   ${PLATFORM_SECRET:-}
+      FLASK_SECRET:      ${FLASK_SECRET}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}
+      PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
+      PLATFORM_BACKEND_PORT: ${PLATFORM_BACKEND_PORT:-8100}
+      PLATFORM_AGENT_URL: ${PLATFORM_AGENT_URL:-}
+      API_PORT:          ${API_PORT:-8000}
+      PLATFORM_NETFLOW:  ${PLATFORM_NETFLOW:-0}
+      PLATFORM_NETFLOW_PORT: ${PLATFORM_NETFLOW_PORT:-2055}
+      PLATFORM_NETFLOW_ALLOW: ${PLATFORM_NETFLOW_ALLOW:-}
+      OFFLINE_AFTER_SECS: ${OFFLINE_AFTER_SECS:-60}
+      AGENT_WINDOWS_RELEASE: ${AGENT_WINDOWS_RELEASE-vivekgowdady/server_monitor@windows-agent}
+      GEMINI_MODEL:      ${GEMINI_MODEL:-gemini-flash-latest}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-flash-lite-latest}
+      GEMINI_API_KEY:    ${GEMINI_API_KEY}
+    volumes:
+      # The Windows agent exe, downloaded at startup; a volume so it survives rebuilds.
+      - downloads:/srv/platform/backend/downloads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.getenv('PLATFORM_BACKEND_PORT', '8100'), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *default-logging
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: platform/frontend/Dockerfile
+    container_name: infrapulse_web
+    network_mode: "host"
+    environment:
+      PLATFORM_HTTP_PORT:    ${PLATFORM_HTTP_PORT:-8080}
+      PLATFORM_BACKEND_PORT: ${PLATFORM_BACKEND_PORT:-8100}
+    volumes:
+      - ./platform/frontend/public/docs:/usr/share/nginx/html/docs:ro
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${PLATFORM_HTTP_PORT:-8080}/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging: *default-logging
+    restart: unless-stopped
+
+volumes:
+  downloads:

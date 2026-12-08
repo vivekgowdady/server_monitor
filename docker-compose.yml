@@ -1,3 +1,6 @@
+# The old ReformMed app's stack (reformmed_api / reformmed_webapp / reformmed_checker), as deployed
+# at /opt/reformmed.webapp.com. To run only InfraPulse on a machine that also runs the old app, use
+# docker-compose.infrapulse.yml instead: this file would start a second copy of the old app.
 x-logging: &default-logging
   driver: json-file
   options:

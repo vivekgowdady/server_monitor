@@ -53,7 +53,7 @@ import psutil
 
 log = logging.getLogger("agent")
 IS_WIN = sys.platform == "win32"
-INTERVAL = int(os.getenv("INFRAPULSE_INVENTORY_INTERVAL") or os.getenv("REFORMMED_INVENTORY_INTERVAL") or 6 * 3600)
+INTERVAL = int(os.getenv("INFRAPULSE_INVENTORY_INTERVAL") or 6 * 3600)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Ports that should rarely face every network: flagged when bound to all addresses.
 RISKY_PORTS = {21: "FTP", 23: "Telnet", 445: "SMB", 1433: "SQL Server", 2375: "Docker API", 3306: "MySQL",

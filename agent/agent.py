@@ -4,17 +4,16 @@ import re, shutil, struct, itertools
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 
-# Load .env: the InfraPulse install path, or the folder older installs used.
-for _env_file in ('/opt/infrapulse-agent/.env', '/opt/reformmed-agent/.env'):
-    if os.path.exists(_env_file):
-        load_dotenv(_env_file)
-        break
+# Load .env from the InfraPulse install folder only. The old ReformMed agent
+# (/opt/reformmed-agent, REFORMMED_* settings) is a separate program that may run
+# on the same machine; this agent never reads its settings or reports for it.
+if os.path.exists('/opt/infrapulse-agent/.env'):
+    load_dotenv('/opt/infrapulse-agent/.env')
 
 
 def _setting(name, default):
-    """INFRAPULSE_<name>, or REFORMMED_<name> as set on agents installed
-    before the rename, so existing machines keep reporting unchanged."""
-    return os.getenv(f"INFRAPULSE_{name}") or os.getenv(f"REFORMMED_{name}") or default
+    """INFRAPULSE_<name>."""
+    return os.getenv(f"INFRAPULSE_{name}") or default
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [AGENT] %(message)s")
 log = logging.getLogger("agent")

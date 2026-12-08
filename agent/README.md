@@ -71,4 +71,4 @@ print(json.dumps(a.get_pm2_processes(), indent=1, ensure_ascii=False)[:3000])"
 | `INFRAPULSE_LOCATION` | Location shown in the dashboard |
 | `INFRAPULSE_INTERVAL` | Seconds between reports (default 15) |
 
-Agents installed before the rename used `REFORMMED_*` names and `/opt/reformmed-agent/.env`; the agent still reads those, so existing machines keep working without changes.
+The InfraPulse agent reads only `/opt/infrapulse-agent/.env` and `INFRAPULSE_*` settings. The old ReformMed agent (`/opt/reformmed-agent`, `REFORMMED_*`) is a separate program: both can run on the same machine, each reporting to its own server, and neither reads the other's settings.

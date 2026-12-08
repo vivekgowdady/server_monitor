@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { usePoll } from "../lib/poll";
 import { fmtAgo, fmtDateTime, fmtDuration } from "../lib/format";
 
-type Kind = "tcp" | "rtsp" | "http" | "ssl" | "ping";
+type Kind = "tcp" | "rtsp" | "http" | "ssl" | "ping" | "dns";
 /** One page, three uses: Network → Endpoints, Network devices and VPN. */
 export type Mode = "endpoint" | "device" | "vpn";
 type Check = {
@@ -15,7 +15,7 @@ type Check = {
   last_checked_at: string | null; last_latency_ms: number | null; last_message: string; last_change_at: string | null;
   consecutive_failures: number; cert_expires_at: string | null; cert_days_left: number | null;
   uptime_24h: number | null; avg_latency_24h: number | null; samples_24h: number;
-  category: Mode; device_type: string; packet_loss: number | null;
+  category: Mode; device_type: string; packet_loss: number | null; dns_record_type: string; dns_server: string;
 };
 type Summary = { up: number; warning: number; down: number; pending: number; paused: number; total: number;
   certs_expiring_30d: number; avg_latency_ms: number | null };
@@ -25,16 +25,18 @@ type Hist = { check: Check; hours: number; points: { t: string; ok: boolean; sta
   avg_latency_ms: number | null; p95_latency_ms: number | null };
 type TestOut = { ok: boolean; latency_ms: number | null; message: string; cert_warning: string; cert_expires_at: string | null; packet_loss?: number | null };
 
-const KIND_LABEL: Record<Kind, string> = { tcp: "TCP port", rtsp: "RTSP (NVR / camera)", http: "HTTP / HTTPS", ssl: "SSL certificate", ping: "Ping (ICMP)" };
-const KIND_SHORT: Record<Kind, string> = { tcp: "TCP", rtsp: "RTSP", http: "HTTP", ssl: "SSL", ping: "Ping" };
+const KIND_LABEL: Record<Kind, string> = { tcp: "TCP port", rtsp: "RTSP (NVR / camera)", http: "HTTP / HTTPS", ssl: "SSL certificate", ping: "Ping (ICMP)", dns: "DNS lookup" };
+const KIND_SHORT: Record<Kind, string> = { tcp: "TCP", rtsp: "RTSP", http: "HTTP", ssl: "SSL", ping: "Ping", dns: "DNS" };
 const PLACEHOLDER: Record<Kind, string> = { tcp: "10.0.0.5:5432", rtsp: "192.168.1.20  (port 554 by default)",
-  http: "https://api.example.com/health", ssl: "example.com  (port 443 by default)", ping: "192.168.1.1" };
+  http: "https://api.example.com/health", ssl: "example.com  (port 443 by default)", ping: "192.168.1.1", dns: "example.com" };
+const kindShort = (c: { kind: Kind; dns_record_type?: string }) => (c.kind === "dns" ? `DNS ${c.dns_record_type || "A"}` : KIND_SHORT[c.kind]);
+const DNS_TYPES = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "PTR", "SOA", "SRV", "CAA"];
 const DEVICE_LABEL: Record<string, string> = { router: "Router", switch: "Switch", firewall: "Firewall", access_point: "Access point",
   nvr: "NVR", camera: "Camera", printer: "Printer", ups: "UPS", server: "Server", other: "Other" };
 const MODE: Record<Mode, { title: string; sub: string; add: string; noun: string; kinds: Kind[]; group: string; groupHint: string; empty: string }> = {
-  endpoint: { title: "Endpoints", sub: "Port, RTSP, HTTP and certificate checks, run from this server on a schedule", add: "+ Add check",
-    noun: "check", kinds: ["http", "tcp", "rtsp", "ssl", "ping"], group: "Group (optional)", groupHint: "e.g. Kangaroo Care NVRs",
-    empty: "Add one to watch a port, an NVR's RTSP service, a website or API, or a certificate." },
+  endpoint: { title: "Endpoints", sub: "Port, RTSP, HTTP, certificate and DNS checks, run from this server on a schedule", add: "+ Add check",
+    noun: "check", kinds: ["http", "tcp", "rtsp", "ssl", "ping", "dns"], group: "Group (optional)", groupHint: "e.g. Kangaroo Care NVRs",
+    empty: "Add one to watch a port, an NVR's RTSP service, a website or API, a certificate or a DNS record." },
   device: { title: "Network devices", sub: "Routers, switches, firewalls, access points and other devices, watched by ping or port", add: "+ Add device",
     noun: "device", kinds: ["ping", "tcp", "http"], group: "Site", groupHint: "e.g. Vatika hospital",
     empty: "Add your routers, switches, firewalls and access points. Each is pinged on a schedule; packet loss and response time are recorded." },
@@ -60,7 +62,7 @@ function Modal({ title, onClose, children, width }: { title: string; onClose: ()
 
 const BLANK = { name: "", kind: "http" as Kind, target: "", group_name: "", interval_secs: 60, timeout_secs: 10, fail_threshold: 2,
   expected_status: "200-399", keyword: "", verify_tls: true, cert_warn_days: 14, enabled: true, alerts_enabled: true,
-  category: "endpoint" as Mode, device_type: "" };
+  category: "endpoint" as Mode, device_type: "", dns_record_type: "A", dns_server: "" };
 
 function CheckForm({ initial, intervals, onClose, onSaved, mode = "endpoint", deviceTypes = [] }: { initial: Check | null; intervals: number[];
   onClose: () => void; onSaved: (m: string) => void; mode?: Mode; deviceTypes?: string[] }) {
@@ -73,9 +75,9 @@ function CheckForm({ initial, intervals, onClose, onSaved, mode = "endpoint", de
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => { setF((p) => ({ ...p, [k]: v })); setTest(null); };
   const body = () => {
     const { name, kind, target, group_name, interval_secs, timeout_secs, fail_threshold, expected_status, keyword, verify_tls,
-      cert_warn_days, enabled, alerts_enabled, category, device_type } = f;
+      cert_warn_days, enabled, alerts_enabled, category, device_type, dns_record_type, dns_server } = f;
     return { name, kind, target, group_name, interval_secs, timeout_secs, fail_threshold, expected_status, keyword, verify_tls,
-      cert_warn_days, enabled, alerts_enabled, category, device_type };
+      cert_warn_days, enabled, alerts_enabled, category, device_type, dns_record_type, dns_server };
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -111,9 +113,10 @@ function CheckForm({ initial, intervals, onClose, onSaved, mode = "endpoint", de
               {deviceTypes.map((t) => <option key={t} value={t}>{DEVICE_LABEL[t] ?? t}</option>)}
             </select></div>
         )}
-        <div className="form-group"><label htmlFor="k-target">{f.kind === "http" ? "URL" : f.kind === "ping" ? (mode === "vpn" ? "Address on the far side of the tunnel" : "Host name or IP") : "Host and port"}</label>
+        <div className="form-group"><label htmlFor="k-target">{f.kind === "http" ? "URL" : f.kind === "dns" ? (f.dns_record_type === "PTR" ? "IP address to look up" : "Domain name") : f.kind === "ping" ? (mode === "vpn" ? "Address on the far side of the tunnel" : "Host name or IP") : "Host and port"}</label>
           <input id="k-target" type="text" required className="mono" value={f.target} onChange={(e) => set("target", e.target.value)} placeholder={PLACEHOLDER[f.kind]} />
           {f.kind === "rtsp" && <div className="field-hint">Sends an RTSP OPTIONS request. A camera asking for a login still counts as up.</div>}
+          {f.kind === "dns" && <div className="field-hint">Looks the name up on a schedule. Down when it doesn't resolve, the DNS server doesn't answer, or no answer matches the expected value.</div>}
           {f.kind === "ping" && <div className="field-hint">Sends 4 pings. Up when any reply comes back; 50% or more loss shows as a warning.</div>}</div>
         <div className="grid-3">
           <div className="form-group"><label htmlFor="k-int">Check every</label>
@@ -132,6 +135,21 @@ function CheckForm({ initial, intervals, onClose, onSaved, mode = "endpoint", de
               <div className="field-hint">Codes, ranges or classes: 200-399, 200,204 or 2xx</div></div>
             <div className="form-group"><label htmlFor="k-kw">Page must contain (optional)</label>
               <input id="k-kw" type="text" maxLength={200} value={f.keyword} onChange={(e) => set("keyword", e.target.value)} placeholder='"status":"ok"' /></div>
+          </div>
+        )}
+        {f.kind === "dns" && (
+          <div className="grid-3">
+            <div className="form-group"><label htmlFor="k-rt">Record type</label>
+              <select id="k-rt" value={f.dns_record_type} onChange={(e) => set("dns_record_type", e.target.value)}>
+                {DNS_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select></div>
+            <div className="form-group"><label htmlFor="k-ns">DNS server (optional)</label>
+              <input id="k-ns" type="text" className="mono" maxLength={255} value={f.dns_server} onChange={(e) => set("dns_server", e.target.value)} placeholder="8.8.8.8" />
+              <div className="field-hint">Blank: this server's own resolver</div></div>
+            <div className="form-group"><label htmlFor="k-dkw">Expected answer (optional)</label>
+              <input id="k-dkw" type="text" className="mono" maxLength={200} value={f.keyword} onChange={(e) => set("keyword", e.target.value)}
+                     placeholder={f.dns_record_type === "MX" ? "mail.example.com" : f.dns_record_type === "TXT" ? "v=spf1" : "203.0.113.10"} />
+              <div className="field-hint">One answer must contain this</div></div>
           </div>
         )}
         {tls && (
@@ -187,7 +205,7 @@ function HistoryModal({ check, onClose }: { check: Check; onClose: () => void })
     <Modal title={check.name} onClose={onClose} width={900}>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
         <span className={`badge ${STATUS_BADGE[check.status]}`}>{check.status}</span>
-        <span className="mono" style={{ fontSize: 13 }}>{KIND_SHORT[check.kind]} · {check.target}</span>
+        <span className="mono" style={{ fontSize: 13 }}>{kindShort(check)} · {check.target}</span>
         <div className="filter-chips" style={{ marginLeft: "auto" }}>
           {[[1, "1H"], [6, "6H"], [24, "24H"], [168, "7D"], [720, "30D"]].map(([v, l]) => (
             <button key={v} type="button" className={`fchip${hours === v ? " active" : ""}`} onClick={() => setHours(v as number)}>{l}</button>))}
@@ -294,7 +312,7 @@ export default function Endpoints({ mode = "endpoint" }: { mode?: Mode }) {
               <tr key={c.id} style={{ cursor: "pointer" }} onClick={() => setView(c)}>
                 <td><div style={{ fontWeight: 600 }}>{c.name}</div>
                   {(c.group_name || c.device_type) && <div className="text-muted" style={{ fontSize: 12 }}>{[c.device_type && (DEVICE_LABEL[c.device_type] ?? c.device_type), c.group_name].filter(Boolean).join(" · ")}</div>}</td>
-                <td><span className="meta-chip">{KIND_SHORT[c.kind]}</span></td>
+                <td><span className="meta-chip">{kindShort(c)}</span></td>
                 <td className="mono" style={{ fontSize: 12, maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={c.target}>{c.target}</td>
                 <td><span className={`badge ${STATUS_BADGE[c.status]}`}>{c.status}</span>
                   {c.last_message && c.status !== "up" && <div style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: 280 }}>{c.last_message}</div>}

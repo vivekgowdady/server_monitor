@@ -22,7 +22,7 @@ from app.api.deps import require_admin
 from app.api.servers import servers_user
 from app.core.access import require_page
 from app.core.db import get_db
-from app.models.check import CATEGORIES, DEVICE_TYPES, INTERVALS, KINDS, EndpointCheck, EndpointCheckResult
+from app.models.check import CATEGORIES, DEVICE_TYPES, DNS_RECORD_TYPES, INTERVALS, KINDS, EndpointCheck, EndpointCheckResult
 from app.models.user import User
 from app.services import checks as runner
 
@@ -55,8 +55,10 @@ class CheckIn(BaseModel):
     alerts_enabled: bool = True
     category: str = "endpoint"
     device_type: str = ""
+    dns_record_type: str = "A"
+    dns_server: str = Field(default="", max_length=255)
 
-    @field_validator("name", "target", "group_name", "keyword", "expected_status")
+    @field_validator("name", "target", "group_name", "keyword", "expected_status", "dns_server")
     @classmethod
     def _strip(cls, v: str) -> str:
         return v.strip()
@@ -66,6 +68,14 @@ class CheckIn(BaseModel):
     def _kind(cls, v: str) -> str:
         if v not in KINDS:
             raise ValueError(f"Type must be one of {', '.join(KINDS)}")
+        return v
+
+    @field_validator("dns_record_type")
+    @classmethod
+    def _rtype(cls, v: str) -> str:
+        v = (v or "A").strip().upper()
+        if v not in DNS_RECORD_TYPES:
+            raise ValueError(f"Record type must be one of {', '.join(DNS_RECORD_TYPES)}")
         return v
 
     @field_validator("category")
@@ -97,6 +107,11 @@ class CheckIn(BaseModel):
                 raise ValueError("Enter a full URL starting with http:// or https://")
             if not runner.validate_expected(self.expected_status):
                 raise ValueError("Expected status: use codes, ranges or classes, e.g. 200-399, 200,204 or 2xx")
+        elif self.kind == "dns":
+            if not runner.valid_dns_name(t):
+                raise ValueError("Target: enter a domain name, e.g. example.com")
+            if not runner.valid_dns_server(self.dns_server):
+                raise ValueError("DNS server: enter an IP address, e.g. 8.8.8.8 or 1.1.1.1:53 (or leave it blank)")
         elif self.kind == "ping":
             if not runner.valid_ping_host(t):
                 raise ValueError("Target: enter a host name or IP address (no port)")
@@ -136,6 +151,7 @@ def _out(c: EndpointCheck, stats: dict | None = None) -> dict:
         "last_message": c.last_message, "last_change_at": _iso(c.last_change_at),
         "consecutive_failures": c.consecutive_failures, "cert_expires_at": _iso(exp), "cert_days_left": days,
         "category": c.category or "endpoint", "device_type": c.device_type or "", "packet_loss": c.packet_loss,
+        "dns_record_type": c.dns_record_type or "A", "dns_server": c.dns_server or "",
         **(stats or {"uptime_24h": None, "avg_latency_24h": None, "samples_24h": 0}),
     }
 
@@ -159,7 +175,8 @@ def list_checks(category: str | None = None, db: Session = Depends(get_db), user
     return {"checks": items, "summary": {**counts, "total": len(items),
                                          "certs_expiring_30d": sum(1 for c in items if c["cert_days_left"] is not None and c["cert_days_left"] <= 30),
                                          "avg_latency_ms": round(sum(lat) / len(lat), 1) if lat else None},
-            "can_manage": user.is_admin, "kinds": list(KINDS), "intervals": list(INTERVALS), "device_types": list(DEVICE_TYPES)}
+            "can_manage": user.is_admin, "kinds": list(KINDS), "intervals": list(INTERVALS), "device_types": list(DEVICE_TYPES),
+            "dns_record_types": list(DNS_RECORD_TYPES)}
 
 
 @router.get("/{check_id}/history")

@@ -14,6 +14,7 @@ cryptography>=42.0.0
 boto3>=1.35,<2
 pymysql>=1.1
 pymongo>=4.6
+dnspython>=2.6             # DNS checks
 redis>=5.0
 pywebpush>=2.5,<3
 python-tds==1.17.1          # SQL Server health (untested on a real server)

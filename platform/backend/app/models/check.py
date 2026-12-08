@@ -1,7 +1,7 @@
 """
 Endpoint checks (Network → Endpoints), run centrally by the backend.
 
-  endpoint_checks         what to probe: TCP port, RTSP, HTTP(S) or SSL certificate
+  endpoint_checks         what to probe: TCP port, RTSP, HTTP(S), SSL certificate, ping or DNS
   endpoint_check_results  one row per probe (latency, status, message), purged
                           with the same retention as metrics
 """
@@ -12,7 +12,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-KINDS = ("tcp", "rtsp", "http", "ssl", "ping")
+KINDS = ("tcp", "rtsp", "http", "ssl", "ping", "dns")
+DNS_RECORD_TYPES = ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "PTR", "SOA", "SRV", "CAA")
 CATEGORIES = ("endpoint", "device", "vpn")   # Network → Endpoints / Network devices / VPN
 DEVICE_TYPES = ("router", "switch", "firewall", "access_point", "nvr", "camera", "printer", "ups", "server", "other")
 INTERVALS = (30, 60, 120, 300, 600, 900, 1800, 3600)
@@ -30,7 +31,7 @@ class EndpointCheck(Base):
     timeout_secs: Mapped[int] = mapped_column(Integer, default=10)
     fail_threshold: Mapped[int] = mapped_column(Integer, default=2)    # failures in a row before "down"
     expected_status: Mapped[str] = mapped_column(String(60), default="200-399")
-    keyword: Mapped[str] = mapped_column(String(200), default="")
+    keyword: Mapped[str] = mapped_column(String(200), default="")     # http: text the page must contain; dns: expected answer
     verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
     cert_warn_days: Mapped[int] = mapped_column(Integer, default=14)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -47,6 +48,8 @@ class EndpointCheck(Base):
     category: Mapped[str] = mapped_column(String(10), default="endpoint")
     device_type: Mapped[str] = mapped_column(String(20), default="")
     packet_loss: Mapped[float | None] = mapped_column(Float)          # last ping, %
+    dns_record_type: Mapped[str] = mapped_column(String(10), default="A")
+    dns_server: Mapped[str] = mapped_column(String(255), default="")   # blank: the platform server's own resolver
 
 
 class EndpointCheckResult(Base):

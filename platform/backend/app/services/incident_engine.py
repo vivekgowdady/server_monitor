@@ -626,7 +626,7 @@ def _collect_dbmon(cur, rules, open_keys):
                                 active=active, muted=not (w["alerts_enabled"] and loc["alerts_enabled"]), **base)
 
 
-_KIND_LABEL = {"tcp": "TCP", "rtsp": "RTSP", "http": "HTTP", "ssl": "SSL", "ping": "Ping"}
+_KIND_LABEL = {"tcp": "TCP", "rtsp": "RTSP", "http": "HTTP", "ssl": "SSL", "ping": "Ping", "dns": "DNS"}
 
 
 def _collect_checks(cur, rules, open_keys):

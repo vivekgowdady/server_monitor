@@ -8,6 +8,9 @@ Endpoint checks: probes and the background runner.
   ssl    TLS handshake to host[:port]: trusted? expired? expiring soon?
   ping   ICMP echo (the system ping command, no extra privileges): replies,
          average round trip and packet loss; 50 %+ loss shows as a warning
+  dns    look up a name (A, AAAA, MX, TXT …), from the server's own resolver or
+         a chosen DNS server; optionally one of the answers must contain the
+         expected value
 
 A check is "down" only after `fail_threshold` failures in a row (one failure
 shows as "warning" while it is being confirmed), so a blip never pages anyone.
@@ -317,6 +320,100 @@ def probe_ping(host: str, timeout: float) -> Probe:
     return Probe(True, avg, msg, packet_loss=loss, cert_warning=f"{loss:g}% packet loss" if loss >= 50 else "")
 
 
+DNS_NAME_RE = re.compile(r"^(?=.{1,253}$)(\*\.)?([A-Za-z0-9_](?:[A-Za-z0-9_\-]{0,61}[A-Za-z0-9_])?\.)*[A-Za-z0-9_](?:[A-Za-z0-9_\-]{0,61}[A-Za-z0-9_])?\.?$")
+
+
+def valid_dns_name(name: str) -> bool:
+    """A host / domain name, or an IP address (for PTR lookups)."""
+    import ipaddress  # noqa: PLC0415
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(DNS_NAME_RE.match(name or ""))
+
+
+def valid_dns_server(server: str) -> bool:
+    """Blank (the system resolver), or an IP address with an optional port: 8.8.8.8, 1.1.1.1:53, [2606:4700::1]:53."""
+    if not server:
+        return True
+    try:
+        _dns_server(server)
+        return True
+    except ValueError:
+        return False
+
+
+def _dns_server(server: str) -> tuple[str, int]:
+    import ipaddress  # noqa: PLC0415
+    s = server.strip()
+    m = re.fullmatch(r"\[([0-9a-fA-F:.]+)\](?::(\d+))?", s)
+    if m:
+        host, port = m.group(1), m.group(2)
+    elif s.count(":") == 1:
+        host, port = s.split(":")
+    else:
+        host, port = s, None
+    ipaddress.ip_address(host)                                   # raises ValueError
+    p = int(port) if port else 53
+    if not 0 < p < 65536:
+        raise ValueError("bad port")
+    return host, p
+
+
+def _dns_text(rr) -> str:
+    """One answer as people write it: MX "10 mail.example.com", TXT without quotes, names without the final dot."""
+    rt = rr.rdtype.name if hasattr(rr.rdtype, "name") else str(rr.rdtype)
+    if rt == "TXT":
+        return b"".join(rr.strings).decode("utf-8", "replace")
+    return rr.to_text().rstrip(".")
+
+
+def probe_dns(c: dict) -> Probe:
+    import dns.exception  # noqa: PLC0415
+    import dns.resolver  # noqa: PLC0415
+    import dns.reversename  # noqa: PLC0415
+    name, rtype = c["target"].strip(), (c.get("dns_record_type") or "A").upper()
+    if not valid_dns_name(name):
+        return Probe(False, None, "Enter a domain name, e.g. example.com")
+    server = (c.get("dns_server") or "").strip()
+    timeout = float(c["timeout_secs"])
+    if rtype == "PTR":
+        try:
+            name = dns.reversename.from_address(name).to_text()
+        except (ValueError, dns.exception.SyntaxError):
+            pass                                                 # already a reverse name
+    res = dns.resolver.Resolver(configure=not server)
+    if server:
+        try:
+            host, port = _dns_server(server)
+        except ValueError:
+            return Probe(False, None, "DNS server: enter an IP address, e.g. 8.8.8.8")
+        res.nameservers, res.port = [host], port
+    res.timeout = res.lifetime = timeout
+    via = f" (from {server})" if server else ""
+    t0 = time.perf_counter()
+    try:
+        ans = res.resolve(name, rtype, raise_on_no_answer=True, search=False)
+    except dns.resolver.NXDOMAIN:
+        return Probe(False, _ms(t0), f"{name} does not exist (NXDOMAIN){via}")
+    except dns.resolver.NoAnswer:
+        return Probe(False, _ms(t0), f"No {rtype} record for {name}{via}")
+    except dns.resolver.NoNameservers as e:
+        return Probe(False, None, f"DNS server refused or failed the query (SERVFAIL){via}" if server else f"No DNS server answered: {str(e)[:150]}")
+    except dns.resolver.LifetimeTimeout:
+        return Probe(False, None, f"No answer within {c['timeout_secs']} s{via}")
+    except dns.exception.DNSException as e:
+        return Probe(False, None, f"DNS error: {str(e)[:180] or e.__class__.__name__}")
+    ms = _ms(t0)
+    answers = [_dns_text(rr) for rr in ans]
+    shown = ", ".join(answers[:5]) + (f" +{len(answers) - 5} more" if len(answers) > 5 else "")
+    expect = (c.get("keyword") or "").strip()
+    if expect and not any(expect.lower().rstrip(".") in a.lower() for a in answers):
+        return Probe(False, ms, f"{rtype} answers are {shown}, but none is \"{expect}\"{via}")
+    return Probe(True, ms, f"{rtype} {shown}{via}")
+
+
 def probe(c: dict, now: datetime | None = None) -> Probe:
     """Run one check (a plain dict of its settings). Never raises."""
     now = now or utcnow()
@@ -332,6 +429,8 @@ def probe(c: dict, now: datetime | None = None) -> Probe:
             return probe_http(c, now)
         if c["kind"] == "ping":
             return probe_ping(c["target"].strip(), c["timeout_secs"])
+        if c["kind"] == "dns":
+            return probe_dns(c)
         return Probe(False, None, f"Unknown check type {c['kind']}")
     except ValueError as e:
         return Probe(False, None, str(e))
@@ -344,7 +443,7 @@ def probe(c: dict, now: datetime | None = None) -> Probe:
 
 def as_dict(c: EndpointCheck) -> dict:
     return {k: getattr(c, k) for k in ("id", "name", "kind", "target", "timeout_secs", "expected_status", "keyword",
-                                        "verify_tls", "cert_warn_days")}
+                                        "verify_tls", "cert_warn_days", "dns_record_type", "dns_server")}
 
 
 def apply(db: Session, c: EndpointCheck, p: Probe, now: datetime) -> None:

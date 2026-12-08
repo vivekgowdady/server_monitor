@@ -30,7 +30,7 @@ from app.api.deps import require_admin
 from app.api.servers import allowed_tables, raw_cursor, servers_user
 from app.core.access import require_actor, require_page
 from app.core.db import get_db
-from app.models.automation import (ACTIONS, OPEN_STATUSES, REPEATS, TARGET_KEY, AutomationAction, AutomationEvent,
+from app.models.automation import (ACTION_LABELS, ACTIONS, OPEN_STATUSES, REPEATS, TARGET_KEY, AutomationAction, AutomationEvent,
                                    AutomationRule, AutomationSchedule)
 from app.models.user import User
 from app.services import app_settings as settings_store
@@ -73,7 +73,7 @@ def _check_server(db: Session, user: User, table: str) -> None:
 def _action_out(a: AutomationAction, names: dict, servers: dict, user: User | None = None, two_person: bool = False) -> dict:
     s = servers.get(a.table_name, {})
     out = {"id": a.id, "table_name": a.table_name, "server": s.get("system_name") or a.table_name, "location": s.get("location"),
-           "action": a.action, "action_label": ACTIONS.get(a.action, a.action), "target": a.target or {},
+           "action": a.action, "action_label": ACTION_LABELS.get(a.action, a.action), "target": a.target or {},
            "description": svc.describe(a), "reason": a.reason, "source": a.source, "rule_id": a.rule_id, "schedule_id": a.schedule_id, "status": a.status,
            "requested_by": names.get(a.requested_by) if a.requested_by else None, "requested_at": _iso(a.requested_at),
            "approved_by": names.get(a.approved_by) if a.approved_by else None, "approved_at": _iso(a.approved_at),
@@ -99,7 +99,7 @@ def _deletable(a: AutomationAction) -> bool:
 def _rule_out(r: AutomationRule, servers: dict) -> dict:
     s = servers.get(r.table_name, {})
     return {"id": r.id, "name": r.name, "table_name": r.table_name, "server": s.get("system_name") or r.table_name,
-            "action": r.action, "action_label": ACTIONS.get(r.action, r.action), "target": r.target or {},
+            "action": r.action, "action_label": ACTION_LABELS.get(r.action, r.action), "target": r.target or {},
             "description": svc.describe(r), "for_minutes": r.for_minutes, "cooldown_minutes": r.cooldown_minutes,
             "enabled": r.enabled, "auto_run": bool(r.auto_run), "down_since": _iso(r.down_since), "last_proposed_at": _iso(r.last_proposed_at),
             "last_state": r.last_state, "server_allows": r.action in s.get("allowed", [])}
@@ -108,7 +108,7 @@ def _rule_out(r: AutomationRule, servers: dict) -> dict:
 def _schedule_out(sc: AutomationSchedule, servers: dict) -> dict:
     s = servers.get(sc.table_name, {})
     return {"id": sc.id, "name": sc.name, "table_name": sc.table_name, "server": s.get("system_name") or sc.table_name,
-            "action": sc.action, "action_label": ACTIONS.get(sc.action, sc.action), "target": sc.target or {},
+            "action": sc.action, "action_label": ACTION_LABELS.get(sc.action, sc.action), "target": sc.target or {},
             "description": svc.describe(sc), "run_at": _iso(sc.run_at), "repeat": sc.repeat, "auto_run": bool(sc.auto_run),
             "enabled": sc.enabled, "next_run_at": _iso(sc.next_run_at), "last_run_at": _iso(sc.last_run_at),
             "last_action_id": sc.last_action_id, "last_result": sc.last_result, "server_allows": sc.action in s.get("allowed", [])}

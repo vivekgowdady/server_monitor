@@ -137,3 +137,5 @@
 .st-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;}
 .st-legend span{display:inline-flex;align-items:center;gap:6px;}
 .st-legend i{width:9px;height:9px;border-radius:3px;display:inline-block;}
+.linkish{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font:inherit;font-weight:600;}
+.linkish:hover{text-decoration:underline;}

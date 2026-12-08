@@ -26,6 +26,11 @@ health of this computer. This notice explains what it does and does not do.
   of security-critical files, such as user accounts, sudoers, SSH settings and
   authorized keys, scheduled tasks and startup scripts. Never their contents.
   Your administrator can turn this off (`INFRAPULSE_FIM=0`).
+- **Network connections** (every minute): for each open TCP connection, the
+  remote address, the ports, whether it was opened from outside or by this
+  computer, the program's name and how many connections; on Linux also how
+  many bytes were sent and received. Never the contents of any traffic.
+  Your administrator can turn this off (`INFRAPULSE_FLOWS=0`).
 - **Containers and services:** names and state of Docker containers and
   system services (read-only).
 - **Warning and error log messages:** from the system log (journald or
@@ -45,6 +50,16 @@ minutes old, and is recorded with who requested and approved it and what
 happened. Turn it off by reinstalling without it (Linux: remove
 `INFRAPULSE_ACTIONS` from `/opt/infrapulse-agent/.env`; Windows: run the
 setup again and untick the options).
+
+## Agent updates (only if switched on when installing, Linux)
+
+If the person installing the agent allows it, InfraPulse administrators can
+push a newer version of the agent itself to this computer. The agent installs
+it only if it is signed with the key of the InfraPulse server it was installed
+from, is meant for this computer, and every file matches the signed list. It
+test-starts the new version first, keeps the old one, and puts it back if the
+new one fails to start. Each update is recorded with who sent it. Turn it off
+with `INFRAPULSE_UPDATES=0` in `/opt/infrapulse-agent/.env`.
 
 ## What the agent never collects
 

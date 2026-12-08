@@ -7,6 +7,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import TopologyMap, { TYPE_NAME, type MapHandle, type MapView, type TEdge, type TNode } from "../components/TopologyMap";
 import TopologyWidgets from "../components/TopologyWidgets";
+import TrafficTab from "../components/TrafficMap";
 import { api } from "../lib/api";
 import type { Summary } from "../lib/incidents";
 import { fmtAgo } from "../lib/format";
@@ -104,7 +105,10 @@ function Details({ id, topo, onSelect }: { id: string; topo: Topo; onSelect: (id
             <span className="text-muted" style={{ fontSize: 11 }}>{e.label || e.kind}</span>
           </button>))}
       </div>
-      {n.link && <Link to={n.link} className="btn btn-sm" style={{ marginTop: 12, display: "inline-block" }}>Open {TYPE_NAME[n.type]?.toLowerCase() ?? "page"} →</Link>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        {n.link && <Link to={n.link} className="btn btn-sm">Open {TYPE_NAME[n.type]?.toLowerCase() ?? "page"} →</Link>}
+        {srv && <Link to={`/network/topology?tab=traffic&server=${srv.table_name}`} className="btn btn-sm btn-ghost">Traffic map →</Link>}
+      </div>
     </div>
   );
 }
@@ -375,7 +379,7 @@ function Health({ m, stale }: { m?: Metrics; stale: boolean }) {
 
 const STATUS_LABEL: Record<Status, string> = { up: "Online", down: "Offline", warning: "Warning", unknown: "Unknown" };
 
-const TABS = [["map", "Map"], ["servers", "Servers"], ["sites", "Sites"]] as const;
+const TABS = [["map", "Map"], ["traffic", "Traffic"], ["servers", "Servers"], ["sites", "Sites"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 export default function Topology() {
@@ -463,8 +467,9 @@ export default function Topology() {
         <p>Every server with its networks, public IP, databases, devices and cloud resources, linked to this monitoring server</p></div></div>
       <div className="tabs" style={{ marginBottom: 14 }}>
         {TABS.map(([k, l]) => <button key={k} className={`tab-btn${tab === k ? " active" : ""}`} onClick={() => go(k)}>{l}
-          {topo && <span className="text-muted" style={{ marginLeft: 6, fontSize: 12 }}>{k === "map" ? topo.graph.nodes.length - 1 : k === "servers" ? topo.servers.length : all.length}</span>}</button>)}
+          {topo && k !== "traffic" && <span className="text-muted" style={{ marginLeft: 6, fontSize: 12 }}>{k === "map" ? topo.graph.nodes.length - 1 : k === "servers" ? topo.servers.length : all.length}</span>}</button>)}
       </div>
+      {tab === "traffic" ? <TrafficTab server={sp.get("server") ?? ""} onServer={(t) => setSp(t ? { tab: "traffic", server: t } : { tab: "traffic" }, { replace: true })} /> : <>
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head" style={{ marginBottom: 0, flexWrap: "wrap", gap: 10 }}>
           {tab === "sites" ? (
@@ -531,6 +536,7 @@ export default function Topology() {
           </div>
         </>
       )}
+      </>}
     </>
   );
 }

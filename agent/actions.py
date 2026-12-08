@@ -16,6 +16,10 @@ here on the machine (the server cannot widen them):
     approved more than MAX_AGE_SECS ago is refused.
   * Every result (success or refusal, with output) is reported back and kept
     in the server's audit log; each run is also written to this agent's log.
+
+Agent updates (agent_update, Linux) are a separate opt-in, INFRAPULSE_UPDATES=1
+with the server's public key pinned in INFRAPULSE_UPDATE_KEY: only files whose
+SHA-256 is in a manifest signed for this machine are installed (see below).
 """
 import json
 import logging
@@ -202,7 +206,186 @@ def docker_restart(target: dict) -> str:
     return f"Restarted container '{want}' ({match['Id'][:12]})."
 
 
-RUNNERS = {"pm2_restart": pm2_restart, "service_restart": service_restart, "docker_restart": docker_restart}
+# ── agent update (pushed from InfraPulse, Linux, opt-in) ─────────────────────
+#
+# INFRAPULSE_UPDATES=1 and INFRAPULSE_UPDATE_KEY (the server's Ed25519 public key,
+# pinned by the installer) switch it on. The server sends a manifest
+# {version, files: {name: sha256}, table_name, issued_at} signed with its key;
+# this agent checks the signature, that it is for this machine and fresh,
+# downloads each file and checks its hash, test-imports the new code, keeps a
+# backup, swaps the files and restarts itself. If the new agent can't start
+# and report within a few tries, the backup is put back (boot_check).
+
+AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
+AGENT_FILES = ("agent.py", "hwinfo.py", "appmon.py", "logmon.py", "inventory.py", "actions.py")
+BACKUP_DIR = os.path.join(AGENT_DIR, ".backup")
+STATE_FILE = os.path.join(AGENT_DIR, ".update_state.json")
+UPDATE_MAX_AGE_SECS = 30 * 60
+MAX_BOOTS = 3
+UPDATE_KEY = (os.getenv("INFRAPULSE_UPDATE_KEY") or "").strip()
+UPDATES_ON = (os.getenv("INFRAPULSE_UPDATES") or "").strip().lower() in ("1", "true", "yes", "on")
+_ctx = {"api_url": "", "headers": {}, "table_name": "", "restart": False}
+
+
+def _file_hash(path: str) -> str:
+    import hashlib  # noqa: PLC0415
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read().replace(bytes([13, 10]), bytes([10]))).hexdigest()
+
+
+def version_of(hashes: dict) -> str:
+    """Same formula as the server (platform/backend/app/services/agent_release.py)."""
+    import hashlib  # noqa: PLC0415
+    return hashlib.sha256(chr(10).join(f"{k}:{hashes[k]}" for k in sorted(hashes)).encode()).hexdigest()[:12]
+
+
+def current_version() -> str | None:
+    if getattr(sys, "frozen", False):
+        return None                                   # Windows exe: updated by reinstalling for now
+    try:
+        return version_of({n: _file_hash(os.path.join(AGENT_DIR, n)) for n in AGENT_FILES})
+    except OSError:
+        return None
+
+
+def _verifier():
+    """Ed25519 public key object, or None when updates can't be verified here."""
+    if not UPDATE_KEY:
+        return None
+    try:
+        import base64  # noqa: PLC0415
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: PLC0415
+        return Ed25519PublicKey.from_public_bytes(base64.b64decode(UPDATE_KEY))
+    except Exception:
+        return None
+
+
+def updates_supported() -> bool:
+    return UPDATES_ON and not IS_WIN and not getattr(sys, "frozen", False) and _verifier() is not None
+
+
+def check_manifest(target: dict, table_name: str, now: float, key=None) -> dict:
+    """The signed manifest, or Refused. Pure, so it can be tested."""
+    import base64  # noqa: PLC0415
+    key = key or _verifier()
+    if key is None:
+        raise Refused("this machine has no update key or the cryptography package (re-run the installer).")
+    manifest, sig = target.get("manifest"), target.get("signature")
+    if not isinstance(manifest, dict) or not isinstance(sig, str):
+        raise Refused("the update has no signed manifest.")
+    body = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    try:
+        key.verify(base64.b64decode(sig), body)
+    except Exception:
+        raise Refused("the update's signature doesn't match this machine's InfraPulse key.") from None
+    if manifest.get("table_name") != table_name:
+        raise Refused("the update was signed for another machine.")
+    try:
+        issued = datetime.fromisoformat(str(manifest.get("issued_at"))).timestamp()
+    except ValueError:
+        raise Refused("the update has no issue time.") from None
+    if now - issued > UPDATE_MAX_AGE_SECS or issued - now > 300:
+        raise Refused("the update is too old (or from the future); push it again.")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != set(AGENT_FILES) or \
+            not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in files.values()):
+        raise Refused("the update's file list isn't what this agent expects.")
+    if version_of(files) != manifest.get("version"):
+        raise Refused("the update's version doesn't match its files.")
+    return manifest
+
+
+def _write_state(state: dict | None) -> None:
+    if state is None:
+        try:
+            os.remove(STATE_FILE)
+        except FileNotFoundError:
+            pass
+        return
+    with open(STATE_FILE + ".new", "w") as f:
+        json.dump(state, f)
+    os.replace(STATE_FILE + ".new", STATE_FILE)
+
+
+def _restore_backup() -> None:
+    for n in AGENT_FILES:
+        b = os.path.join(BACKUP_DIR, n)
+        if os.path.exists(b):
+            os.replace(b, os.path.join(AGENT_DIR, n))
+
+
+def agent_update(target: dict) -> str:
+    import hashlib  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    if not updates_supported():
+        raise Refused("pushed updates are off on this machine (INFRAPULSE_UPDATES / INFRAPULSE_UPDATE_KEY).")
+    manifest = check_manifest(target, _ctx["table_name"], time.time())
+    if manifest["version"] == current_version():
+        return f"Already on version {manifest['version']}."
+    stage = tempfile.mkdtemp(prefix="update-", dir=AGENT_DIR)
+    try:
+        for n, want in manifest["files"].items():
+            r = _http.get(f"{_ctx['api_url']}/agent/files/{n}", headers=_ctx["headers"], timeout=60)
+            if r.status_code != 200:
+                raise RuntimeError(f"could not download {n} (HTTP {r.status_code})")
+            if hashlib.sha256(r.content).hexdigest() != want:
+                raise Refused(f"{n} doesn't match the signed manifest; nothing was changed.")
+            with open(os.path.join(stage, n), "wb") as f:
+                f.write(r.content)
+        # The new code must at least import cleanly before it replaces anything.
+        smoke = subprocess.run([sys.executable, "-c", "import agent, actions, inventory, appmon, logmon, hwinfo"],
+                               cwd=stage, capture_output=True, text=True, timeout=120,
+                               env={**os.environ, "PYTHONPATH": stage, "PYTHONDONTWRITEBYTECODE": "1"})
+        if smoke.returncode != 0:
+            raise RuntimeError("the new agent didn't start in a test run: " + (smoke.stderr or smoke.stdout)[-1500:])
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        old = current_version()
+        for n in AGENT_FILES:
+            shutil.copy2(os.path.join(AGENT_DIR, n), os.path.join(BACKUP_DIR, n))
+        _write_state({"version": manifest["version"], "from": old, "boots": 0, "at": time.time()})
+        for n in AGENT_FILES:
+            os.chmod(os.path.join(stage, n), 0o644)
+            os.replace(os.path.join(stage, n), os.path.join(AGENT_DIR, n))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    _ctx["restart"] = True
+    return f"Updated from {old or 'unknown'} to {manifest['version']}; the agent is restarting."
+
+
+def restart_self() -> None:
+    """Replace this process with the new agent (same PID: systemd, OpenRC and the cron fallback all keep it)."""
+    log.info("🔄 Restarting with the updated agent…")
+    logging.shutdown()
+    os.execv(sys.executable, [sys.executable, os.path.join(AGENT_DIR, "agent.py"), *sys.argv[1:]])
+
+
+def boot_check() -> None:
+    """At start-up after an update: count the start; after MAX_BOOTS without a successful report, roll back."""
+    try:
+        with open(STATE_FILE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return
+    st["boots"] = int(st.get("boots") or 0) + 1
+    if st["boots"] > MAX_BOOTS:
+        log.error("🔄 Update to %s never reported in %s starts: restoring %s.", st.get("version"), MAX_BOOTS, st.get("from"))
+        _restore_backup()
+        _write_state(None)
+        restart_self()
+        return
+    _write_state(st)
+
+
+def update_confirmed() -> None:
+    """The updated agent sent a report: the update stays."""
+    if os.path.exists(STATE_FILE):
+        _write_state(None)
+        log.info("🔄 Agent update confirmed (version %s).", current_version())
+
+
+RUNNERS = {"pm2_restart": pm2_restart, "service_restart": service_restart, "docker_restart": docker_restart,
+           "agent_update": agent_update}
 
 
 def execute(item: dict, now: float | None = None) -> tuple[bool, str]:
@@ -244,8 +427,10 @@ def poll(api_url: str, table_name: str, headers: dict) -> int:
     if _last["unsupported"] or now - _last["t"] < (POLL_SECS_ENABLED if ALLOWED else POLL_SECS_DISABLED):
         return 0
     _last["t"] = now
+    _ctx.update(api_url=api_url, headers=headers, table_name=table_name)
     try:
-        r = _http.post(f"{api_url}/actions/poll", json={"table_name": table_name, "allowed": sorted(ALLOWED)},
+        r = _http.post(f"{api_url}/actions/poll", json={"table_name": table_name, "allowed": sorted(ALLOWED),
+                                                        "version": current_version()},
                           headers=headers, timeout=10)
     except requests.RequestException as e:
         log.debug("actions poll: %s", e)
@@ -263,6 +448,8 @@ def poll(api_url: str, table_name: str, headers: dict) -> int:
         ran += 1
         _unsent.append({"table_name": table_name, "id": item.get("id"), "ok": ok, "output": output})
         _send_results(api_url, headers)
+        if _ctx["restart"]:
+            restart_self()                       # the new files are in place and the result is reported
     return ran
 
 
@@ -290,3 +477,8 @@ def describe() -> str:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# Pushed updates are their own opt-in (INFRAPULSE_UPDATES=1 + the pinned key), not part of INFRAPULSE_ACTIONS.
+if updates_supported():
+    ALLOWED.add("agent_update")

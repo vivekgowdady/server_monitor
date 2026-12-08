@@ -25,6 +25,7 @@ def test_listening_ports_shape():
 def test_collect_runs_in_background(monkeypatch):
     monkeypatch.setattr(inventory, "snapshot", lambda: {"collected_at": "now", "cpu": {"threads": 4}})
     monkeypatch.setattr(inventory, "FIM_ON", False)
+    monkeypatch.setattr(inventory, "FLOWS_ON", False)
     inventory._state.update(t=0.0, ready=None, running=False)
     assert inventory.collect() == {}                      # started, not finished yet
     for _ in range(50):

@@ -155,3 +155,50 @@ def test_ingest_url_from_env_port_and_domain(client, monkeypatch):
 
 def test_home_requires_login(client):
     assert client.get("/api/home").status_code == 401
+
+
+def test_push_agent_update_signed_and_opt_in(client, db_session, tmp_path, monkeypatch):
+    import base64
+    import importlib.util
+    import json
+    import pathlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from app.models.automation import AutomationAction
+    from app.services import agent_release
+    monkeypatch.setattr(agent_release, "KEY_FILE", tmp_path / "key")
+    # Server and agent compute the version the same way.
+    spec = importlib.util.spec_from_file_location("agent_actions", pathlib.Path(agent_release.REPO_ROOT) / "agent" / "actions.py")
+    agent_actions = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent_actions)
+    rel = agent_release.release()
+    assert agent_actions.version_of(rel["files"]) == rel["version"]
+
+    login(client, "admin", "Admin@123")
+    pub = client.get("/api/agent/update-key").text
+    assert len(base64.b64decode(pub)) == 32 and (tmp_path / "key").exists()
+    d = client.get("/api/agents").json()
+    assert d["agent_version"] == rel["version"]
+    row = next(a for a in d["agents"] if a["table_name"] == "machine_allowed_one")
+    assert row["updates"] is False and "actions_allowed" not in row
+    r = client.post("/api/agents/machine_allowed_one/update", headers=HDR)
+    assert r.status_code == 409 and "install" in r.json()["detail"]
+
+    with db_session() as s:
+        s.execute(text("UPDATE machine_registry SET actions_allowed = 'agent_update', agent_version = 'aaaaaaaaaaaa', "
+                       "last_seen = :t WHERE table_name = 'machine_allowed_one'"), {"t": datetime.now(timezone.utc)})
+        s.commit()
+    row = next(a for a in client.get("/api/agents").json()["agents"] if a["table_name"] == "machine_allowed_one")
+    assert row["updates"] and row["outdated"] and not row["updating"]
+    r = client.post("/api/agents/machine_allowed_one/update", headers=HDR)
+    assert r.status_code == 200 and r.json()["version"] == rel["version"]
+    assert client.post("/api/agents/machine_allowed_one/update", headers=HDR).status_code == 409   # already on its way
+    with db_session() as s:
+        act = s.query(AutomationAction).filter_by(action="agent_update").one()
+        assert act.status == "approved" and act.approved_by is not None
+        t = act.target
+    key = Ed25519PublicKey.from_public_bytes(base64.b64decode(pub))
+    key.verify(base64.b64decode(t["signature"]), json.dumps(t["manifest"], sort_keys=True, separators=(",", ":")).encode())
+    assert agent_actions.check_manifest(t, "machine_allowed_one", datetime.now(timezone.utc).timestamp(), key)["version"] == rel["version"]
+    assert client.post("/api/agents/update-all", headers=HDR).json()["sent"] == []          # the one server is already updating
+    login(client, "viewer", "Viewer@123")
+    assert client.post("/api/agents/update-all", headers=HDR).status_code == 403

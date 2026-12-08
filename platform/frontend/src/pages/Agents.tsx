@@ -6,10 +6,11 @@ import { every } from "../lib/poll";
 import { fmtAgo, fmtDateTime } from "../lib/format";
 
 type Agent = { table_name: string; system_name: string; location: string; os_type: string | null; hostname: string | null;
-  public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string };
+  public_ip: string | null; registered_at: string | null; last_seen: string | null; status: string;
+  agent_version?: string | null; updates?: boolean; outdated?: boolean; updating?: boolean };
 type Data = { agents: Agent[]; ingest_url: string; ingest_url_saved: string; access_key: string; secret_key: string;
   default_interval: number; intervals: number[]; lan_addresses: string[]; windows_build: boolean; windows_size_mb: number | null;
-  windows_activity?: string; windows_error?: string };
+  windows_activity?: string; windows_error?: string; agent_version?: string };
 
 export const intervalLabel = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
 const clean = (v: string) => v.trim().replace(/["'`$\\]/g, "");
@@ -21,7 +22,8 @@ export default function Agents() {
   const [os, setOs] = useState<"linux" | "windows">("linux");
   const [ingest, setIngest] = useState("");
   const [defInterval, setDefInterval] = useState(10);
-  const [form, setForm] = useState({ name: "", location: "", interval: 10, withSecret: false, accept: true });
+  const [form, setForm] = useState({ name: "", location: "", interval: 10, withSecret: false, accept: true, updates: true });
+  const [busy, setBusy] = useState("");
   const [privacy, setPrivacy] = useState("");
   const [host, setHost] = useState("");
 
@@ -59,11 +61,30 @@ export default function Agents() {
     `--interval ${form.interval}`,
     form.accept && "--accept-privacy",
   ].filter(Boolean).join(" ");
+  const linuxExtra = `${extra} --allow-updates ${form.updates ? "yes" : "no"}`;
   const linux = `curl -fsSL ${origin}/api/agent/install.sh | sudo bash -s -- --url ${origin} --server ${server} --access-key ${access}`
-    + `${form.withSecret ? ` --secret-key ${secret}` : ""} ${extra}`;
+    + `${form.withSecret ? ` --secret-key ${secret}` : ""} ${linuxExtra}`;
   const linuxRemove = `curl -fsSL ${origin}/api/agent/install.sh | sudo bash -s -- --uninstall`;
   const winSilent = `InfraPulseAgent.exe --setup --server ${server} --access-key ${access} --secret-key ${secret} --dashboard ${origin} ${extra} --server-mode`;
   const online = d?.agents.filter((a) => a.status === "online").length ?? 0;
+  const outdated = d?.agents.filter((a) => a.updates && a.outdated && a.status === "online" && !a.updating) ?? [];
+
+  async function pushUpdate(a: Agent | null) {
+    const what = a ? a.system_name : `${outdated.length} server${outdated.length === 1 ? "" : "s"}`;
+    if (!window.confirm(`Push agent version ${d?.agent_version} to ${what}? The agent checks the signature, swaps its files, restarts, and rolls back if it fails.`)) return;
+    setBusy(a?.table_name ?? "all");
+    try {
+      if (a) {
+        await api(`/agents/${a.table_name}/update`, { method: "POST" });
+        setFlash({ kind: "success", msg: `Update sent to ${a.system_name}. It installs within about 15 seconds; see Automation → History for the result.` });
+      } else {
+        const r = await api<{ sent: string[]; skipped: string[] }>("/agents/update-all", { method: "POST" });
+        setFlash({ kind: "success", msg: `Update sent to ${r.sent.length} server(s)${r.skipped.length ? `; skipped: ${r.skipped.join(", ")}` : ""}.` });
+      }
+      load();
+    } catch (e) { setFlash({ kind: "danger", msg: e instanceof Error ? e.message : "Could not send the update" }); }
+    setBusy("");
+  }
   const intervals = d?.intervals ?? [5, 10, 15, 30, 60, 120, 300];
 
   return (
@@ -131,6 +152,9 @@ export default function Agents() {
             <label className="checkbox-row" style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14 }}>
               <input type="checkbox" checked={form.withSecret} onChange={(e) => setForm({ ...form, withSecret: e.target.checked })} />
               Put the secret access key in the command (for unattended installs)</label>
+            {os === "linux" && <label className="checkbox-row" style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14, marginTop: -8 }}>
+              <input type="checkbox" checked={form.updates} onChange={(e) => setForm({ ...form, updates: e.target.checked })} />
+              Allow agent updates pushed from here (signed by this server; no need to log in to the machine again)</label>}
 
             {os === "linux" ? (
               <>
@@ -188,9 +212,12 @@ export default function Agents() {
       </div>
 
       <div className="panel">
-        <div className="panel-head"><div><div className="panel-title">Installed agents</div><div className="panel-sub">{online} of {d?.agents.length ?? 0} online</div></div></div>
+        <div className="panel-head"><div><div className="panel-title">Installed agents</div>
+          <div className="panel-sub">{online} of {d?.agents.length ?? 0} online · current agent version <span className="mono">{d?.agent_version ?? "—"}</span></div></div>
+          {outdated.length > 0 && <button type="button" className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => pushUpdate(null)}>
+            Update all ({outdated.length})</button>}</div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Machine</th><th>Status</th><th className="hide-mobile">OS</th><th className="hide-mobile">Host / IP</th><th className="hide-mobile">Installed</th><th>Last seen</th></tr></thead>
+          <thead><tr><th>Machine</th><th>Status</th><th className="hide-mobile">OS</th><th className="hide-mobile">Host / IP</th><th className="hide-mobile">Installed</th><th>Last seen</th><th>Agent version</th></tr></thead>
           <tbody>{d?.agents.map((a) => (
             <tr key={a.table_name}>
               <td><Link to={`/servers/${a.table_name}`} style={{ fontWeight: 600, textDecoration: "none" }}>{a.system_name}</Link><div className="text-muted" style={{ fontSize: 12 }}>{a.location}</div></td>
@@ -199,10 +226,22 @@ export default function Agents() {
               <td className="hide-mobile mono" style={{ fontSize: 12 }}>{a.hostname ?? "—"}<div className="text-muted">{a.public_ip ?? ""}</div></td>
               <td className="hide-mobile text-muted">{a.registered_at ? fmtDateTime(a.registered_at) : "—"}</td>
               <td className="text-muted">{fmtAgo(a.last_seen)}</td>
+              <td><AgentVersion a={a} busy={busy === a.table_name} onUpdate={() => pushUpdate(a)} /></td>
             </tr>))}
-            {d && d.agents.length === 0 && <tr><td colSpan={6} className="text-muted">No agents yet. Follow the steps above.</td></tr>}</tbody>
+            {d && d.agents.length === 0 && <tr><td colSpan={7} className="text-muted">No agents yet. Follow the steps above.</td></tr>}</tbody>
         </table></div>
       </div>
     </>
   );
+}
+
+/** Version, and Update when this machine accepts pushed updates and runs older code. */
+function AgentVersion({ a, busy, onUpdate }: { a: Agent; busy: boolean; onUpdate: () => void }) {
+  const v = <span className="mono" style={{ fontSize: 12 }}>{a.agent_version ?? "—"}</span>;
+  if (a.updating) return <>{v}<div className="text-muted" style={{ fontSize: 12 }}>updating…</div></>;
+  if (!a.updates) return <>{v}<div className="text-muted" style={{ fontSize: 11 }} title="Re-run the install command on this machine once and allow pushed updates">
+    {a.os_type?.toLowerCase().includes("windows") ? "update by reinstalling" : "push updates off"}</div></>;
+  if (!a.outdated) return <>{v}<div style={{ fontSize: 11, color: "var(--green)" }}>up to date</div></>;
+  return <>{v} <button type="button" className="btn btn-sm btn-primary" style={{ marginLeft: 6 }} disabled={busy || a.status !== "online"}
+    title={a.status !== "online" ? "The machine is offline" : "Push the current agent to this machine"} onClick={onUpdate}>{busy ? "Sending…" : "Update"}</button></>;
 }

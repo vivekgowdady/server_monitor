@@ -19,6 +19,8 @@
 #   --interval        Seconds between reports: 5, 10, 15, 30, 60, 120 or 300 (default 10)
 #   --allow-actions   Opt in to admin-approved recovery actions, comma separated:
 #                     pm2_restart,service_restart,docker_restart ("" or omitted = none)
+#   --allow-updates   yes|no: accept agent updates an admin pushes from InfraPulse
+#                     (signed by the server; asked when omitted, default no)
 #   --accept-privacy  Accept the agent privacy policy without being asked
 #
 # Supports apt (Debian/Ubuntu), dnf/yum (RHEL, CentOS, Rocky, Alma, Fedora,
@@ -30,7 +32,7 @@
 set -euo pipefail
 
 URL="" SERVER="" ACCESS_KEY="" SECRET_KEY="${INFRAPULSE_SECRET_KEY:-}" ACCEPT=0
-NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=10 UNINSTALL=0 ACTIONS="" ACTIONS_SET=0
+NAME="$(hostname -s 2>/dev/null || hostname)" LOCATION="default" INTERVAL=10 UNINSTALL=0 ACTIONS="" ACTIONS_SET=0 UPDATES="" 
 INSTALL_DIR=/opt/infrapulse-agent
 SERVICE=infrapulse-agent
 LOG_FILE=/var/log/infrapulse-agent.log
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
     --location)  LOCATION="${2:-}"; shift 2 ;;
     --interval)  INTERVAL="${2:-10}"; shift 2 ;;
     --allow-actions) ACTIONS="${2:-}"; ACTIONS_SET=1; shift 2 ;;
+    --allow-updates) UPDATES="${2:-}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help)   sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "Unknown option: $1" ;;
@@ -136,6 +139,15 @@ if [ "$ACTIONS_SET" != 1 ] && has_tty; then
 fi
 export INFRAPULSE_ACTIONS_CHOICE="$ACTIONS"
 
+# Pushed agent updates: off unless chosen here or with --allow-updates yes.
+if [ -z "$UPDATES" ] && has_tty; then
+  printf '\nAllow InfraPulse admins to push agent updates to this server (no need to log in here again)?\n' >/dev/tty
+  printf 'Only code signed by your InfraPulse server is installed, and it rolls back if it fails. [y/N] ' >/dev/tty
+  read -r answer </dev/tty || answer=""
+  UPDATES="$answer"
+fi
+case "$UPDATES" in y|Y|yes|YES|Yes|1|true) UPDATES=1 ;; *) UPDATES=0 ;; esac
+
 # ── 1. Python and tools ─────────────────────────────────────────────────────
 # A failing package manager (offline mirror, broken repo) is not fatal: what
 # matters is whether Python, venv and curl end up usable, checked below.
@@ -209,6 +221,18 @@ if ! limit 600 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 
   fi
   limit 900 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 psutil requests python-dotenv || die "Could not install the agent's Python packages (psutil, requests, python-dotenv). Is PyPI reachable from this server?"
 fi
+UPDATE_KEY=""
+if [ "$UPDATES" = 1 ]; then
+  # Checks the signature of pushed updates; the server's public key is pinned now, at install.
+  if limit 600 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 cryptography >/dev/null 2>&1; then
+    UPDATE_KEY="$(curl -fsSL --max-time 30 "$URL/api/agent/update-key" 2>/dev/null | tr -d '[:space:]')" || UPDATE_KEY=""
+    case "$UPDATE_KEY" in *[!A-Za-z0-9+/=]*|"") warn "Couldn't get the update key from $URL; pushed updates stay off."; UPDATES=0; UPDATE_KEY="" ;; esac
+  else
+    warn "Couldn't install the 'cryptography' package; pushed updates stay off (re-run later to enable)."
+    UPDATES=0
+  fi
+fi
+export INFRAPULSE_UPDATES_CHOICE="$UPDATES" INFRAPULSE_UPDATE_KEY_CHOICE="$UPDATE_KEY"
 if [ -e /proc/driver/nvidia/version ] || has nvidia-smi; then
   limit 300 "$PY" -m pip install -q --disable-pip-version-check --timeout 30 nvidia-ml-py >/dev/null 2>&1 \
     || warn "Couldn't install nvidia-ml-py; NVIDIA data will come from nvidia-smi instead."
@@ -233,7 +257,9 @@ server, name, location, interval, env_path = sys.argv[1:6]
 lines = {"INFRAPULSE_API_URL": server, "INFRAPULSE_ACCESS_KEY": os.environ["INFRAPULSE_ACCESS_KEY"],
          "INFRAPULSE_API_SECRET": os.environ["INFRAPULSE_SECRET_KEY"],
          "INFRAPULSE_SYSTEM_NAME": name, "INFRAPULSE_LOCATION": location, "INFRAPULSE_INTERVAL": interval,
-         "INFRAPULSE_ACTIONS": os.environ.get("INFRAPULSE_ACTIONS_CHOICE", "")}
+         "INFRAPULSE_ACTIONS": os.environ.get("INFRAPULSE_ACTIONS_CHOICE", ""),
+         "INFRAPULSE_UPDATES": os.environ.get("INFRAPULSE_UPDATES_CHOICE", "0"),
+         "INFRAPULSE_UPDATE_KEY": os.environ.get("INFRAPULSE_UPDATE_KEY_CHOICE", "")}
 fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     f.write("# Written by the InfraPulse installer\n")

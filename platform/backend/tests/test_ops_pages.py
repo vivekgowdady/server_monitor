@@ -284,3 +284,33 @@ def _compose(c) -> str:
     if isinstance(c, psql.SQL):
         return c.string
     return str(c)
+
+
+def test_traffic_peer_view_labels_fleet_and_services():
+    from app.api.insights import peer_view
+    a = {"table_name": "machine_a", "name": "A"}
+    b = {"table_name": "machine_b", "name": "B"}
+    c = {"table_name": "machine_c", "name": "C"}
+    idx = {"10.0.0.8": [b], "203.0.113.50": [b, c], "10.0.0.5": [a]}
+    flows = {"collected_at": "now", "interval_s": 60, "metered": True, "connections": 4, "peers": [
+        {"ip": "10.0.0.8", "dir": "out", "kind": "private", "ports": [5432], "procs": ["node"], "conns": 2, "tx_bytes": 61440, "rx_bytes": 122880},
+        {"ip": "8.8.4.4", "dir": "in", "kind": "public", "ports": [22], "procs": ["sshd"], "conns": 1, "tx_bytes": None, "rx_bytes": None},
+        {"ip": "203.0.113.50", "dir": "out", "kind": "public", "ports": [443], "conns": 1},
+        {"ip": "10.0.0.5", "dir": "out", "kind": "private", "ports": [80], "conns": 1}]}
+    v = peer_view(flows, idx, "machine_a")
+    p = {x["ip"]: x for x in v["peers"]}
+    assert p["10.0.0.8"]["server"] == {"table_name": "machine_b", "name": "B"} and p["10.0.0.8"]["services"] == ["PostgreSQL"]
+    assert p["10.0.0.8"]["tx_kbs"] == 1.0 and p["10.0.0.8"]["rx_kbs"] == 2.0
+    assert p["8.8.4.4"]["dir"] == "in" and p["8.8.4.4"]["services"] == ["SSH"] and p["8.8.4.4"]["tx_kbs"] is None
+    assert p["203.0.113.50"]["server"] is None and p["203.0.113.50"]["servers"] == ["B", "C"]
+    assert p["10.0.0.5"]["server"] is None                         # its own address is not "another server"
+
+
+def test_traffic_endpoint(client, db_session):
+    login(client, "admin", "Admin@123")
+    fleet = client.get("/api/topology/traffic").json()
+    assert fleet["servers"] and fleet["links"] == [] and fleet["outside"] == []
+    t = fleet["servers"][0]["table_name"]
+    one = client.get(f"/api/topology/traffic?server=srv:{t}").json()
+    assert one["server"]["table_name"] == t and one["flows"] is None
+    assert client.get("/api/topology/traffic?server=machine_nope").status_code == 404

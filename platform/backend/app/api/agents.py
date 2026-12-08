@@ -19,6 +19,9 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/inventory.py     its hardware inventory / security posture module
   GET  /api/agent/actions.py       its opt-in recovery actions module
   GET  /api/agent/windows          InfraPulseAgent.exe, when built
+  GET  /api/agent/update-key       public key agents pin at install to check pushed updates
+  POST /api/agents/{table}/update  admin: push the current agent code to one server (opted-in Linux agents)
+  POST /api/agents/update-all      admin: push it to every opted-in, online server that runs older code
   GET  /api/agent/privacy          the agent privacy policy (Markdown; a browser is sent to the /privacy page)
   GET  /api/agent/connect-info     the server address, so an installer given the
                                    dashboard address can find where to send data
@@ -40,7 +43,11 @@ from app.api.deps import require_admin
 from app.core.config import REPO_ROOT
 from app.core.db import get_db
 from app.models.user import User
+from app.models.automation import AutomationAction
+from app.services import agent_release
 from app.services import app_settings as settings_store
+from app.services import automation as auto
+from app.services import policy
 from app.services import windows_agent
 from app.services.metrics import effective_status
 
@@ -120,15 +127,17 @@ class AgentSettingsIn(BaseModel):
 
 @router.get("/agents")
 def agents_overview(request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    rows = db.execute(text("""SELECT table_name, system_name, location, os_type, hostname, public_ip,
-                                     registered_at, last_seen, status FROM machine_registry
-                              ORDER BY system_name, location""")).mappings().all()
+    rows = _agent_rows(db)
+    rel = agent_release.release()
     if not WINDOWS_EXE.exists():
         windows_agent.kick()            # fetch it now if the startup pass never ran or failed
     return {
-        "agents": [{**dict(r), "status": effective_status(r["last_seen"]),
-                    "registered_at": r["registered_at"].isoformat() if r["registered_at"] else None,
-                    "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None} for r in rows],
+        "agents": [{**{k: v for k, v in r.items() if k != "actions_allowed"}, "status": effective_status(r["last_seen"]),
+                    "registered_at": _iso(r["registered_at"]), "last_seen": _iso(r["last_seen"]),
+                    "updates": "agent_update" in (r.get("actions_allowed") or "").split(","),
+                    "outdated": bool(r.get("agent_version")) and r.get("agent_version") != rel["version"],
+                    "updating": r["table_name"] in _updating(db)} for r in rows],
+        "agent_version": rel["version"],
         "ingest_url": ingest_url(db, request),
         "ingest_url_saved": settings_store.get(db, INGEST_KEY, ""),
         "access_key": settings_store.agent_access_key(db),
@@ -140,6 +149,78 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
         "windows_size_mb": round(WINDOWS_EXE.stat().st_size / 1e6, 1) if WINDOWS_EXE.exists() else None,
         "windows_activity": windows_agent.state["activity"], "windows_error": windows_agent.state["error"],
     }
+
+
+def _iso(v):
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
+def _agent_rows(db: Session) -> list[dict]:
+    base = "table_name, system_name, location, os_type, hostname, public_ip, registered_at, last_seen, status"
+    try:
+        with db.begin_nested():
+            return [dict(r) for r in db.execute(text(f"SELECT {base}, actions_allowed, agent_version FROM machine_registry "
+                                                     "ORDER BY system_name, location")).mappings()]
+    except Exception:                 # migration 0034 not applied yet
+        return [{**dict(r), "actions_allowed": None, "agent_version": None}
+                for r in db.execute(text(f"SELECT {base} FROM machine_registry ORDER BY system_name, location")).mappings()]
+
+
+def _updating(db: Session) -> set[str]:
+    from sqlalchemy import select  # noqa: PLC0415
+    return set(db.scalars(select(AutomationAction.table_name).where(
+        AutomationAction.action == "agent_update", AutomationAction.status.in_(("approved", "sent")))))
+
+
+def push_update(db: Session, row: dict, admin: User) -> AutomationAction:
+    """One approved agent_update action carrying a signed manifest (the admin's click is the approval)."""
+    t = row["table_name"]
+    if "agent_update" not in (row.get("actions_allowed") or "").split(","):
+        raise HTTPException(409, f"{row['system_name']} doesn't accept pushed updates. Re-run the install command on it once and "
+                                 "answer yes to 'Allow updates pushed from InfraPulse'.")
+    if t in _updating(db):
+        raise HTTPException(409, f"An update for {row['system_name']} is already on its way.")
+    if not policy.flag(db, "automation_enabled", True):
+        raise HTTPException(423, "Automation is stopped (Settings → Security → emergency stop): nothing is sent to agents.")
+    signed = agent_release.signed_manifest(t)
+    now = auto.utcnow()
+    act = AutomationAction(table_name=t, action="agent_update", target={"version": signed["manifest"]["version"], **signed},
+                           reason=f"Agent update to {signed['manifest']['version']}", source="manual", status="approved",
+                           requested_by=admin.id, requested_at=now, approved_by=admin.id, approved_at=now)
+    db.add(act)
+    db.flush()
+    auto.event(db, act, "requested", admin.id, f"Agent update to {signed['manifest']['version']} (from {row.get('agent_version') or 'unknown'}).")
+    auto.event(db, act, "approved", admin.id, "Pushed from Agents; the agent picks it up within about 15 seconds.")
+    return act
+
+
+@router.post("/agents/{table_name}/update")
+def update_agent(table_name: str, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    row = next((r for r in _agent_rows(db) if r["table_name"] == table_name), None)
+    if row is None:
+        raise HTTPException(404, "Server not found")
+    act = push_update(db, row, admin)
+    db.commit()
+    return {"id": act.id, "version": act.target["version"]}
+
+
+@router.post("/agents/update-all")
+def update_all_agents(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    version = agent_release.release()["version"]
+    busy = _updating(db)
+    sent, skipped = [], []
+    for r in _agent_rows(db):
+        if "agent_update" not in (r.get("actions_allowed") or "").split(","):
+            continue
+        if r.get("agent_version") == version or r["table_name"] in busy:
+            continue
+        if effective_status(r["last_seen"]) != "online":
+            skipped.append(f"{r['system_name']} is offline")
+            continue
+        push_update(db, r, admin)
+        sent.append(r["system_name"])
+    db.commit()
+    return {"version": version, "sent": sent, "skipped": skipped}
 
 
 @router.put("/agents/settings")
@@ -186,6 +267,12 @@ def inventory_source():
 @router.get("/agent/actions.py", response_class=PlainTextResponse)
 def actions_source():
     return PlainTextResponse(ACTIONS_SOURCE.read_text(encoding="utf-8").replace("\r\n", "\n"), media_type="text/x-python")
+
+
+@router.get("/agent/update-key", response_class=PlainTextResponse)
+def update_key():
+    # Public half only: agents pin it at install and accept only updates signed with the matching private key.
+    return PlainTextResponse(agent_release.public_key())
 
 
 @router.get("/agent/privacy", response_class=PlainTextResponse)

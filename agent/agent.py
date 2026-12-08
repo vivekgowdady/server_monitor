@@ -906,6 +906,8 @@ def startup_banner():
 
 
 def main():
+    if actions:
+        actions.boot_check()                  # after a pushed update: roll back if this version keeps failing
     startup_banner()
     table_name = register()
     count = 0
@@ -932,6 +934,8 @@ def main():
                 continue
             if resp.status_code == 200:
                 count += 1
+                if count == 1 and actions:
+                    actions.update_confirmed()
                 gpu_count = len(data['gpu_info'])
                 gpu_usage = data['gpu_info'][0]['gpu_percent'] if gpu_count > 0 else 0
                 pm2_count = len(data['pm2_processes'])

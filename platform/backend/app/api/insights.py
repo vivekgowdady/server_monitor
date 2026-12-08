@@ -4,6 +4,9 @@ Network topology and fleet analytics.
   GET /api/topology              sites with their servers, DVRs, network devices, VPN tunnels and cloud regions,
                                  a graph of how they connect (subnets, public IPs, databases, LLDP links between
                                  devices) and every server's network facts
+  GET /api/topology/traffic      per-server connection map from the agents (net_flows): inbound / outbound peers
+                                 with public / private / fleet-server labels, ports, programs and bytes;
+                                 without ?server= the fleet view (which servers talk to each other and to the internet)
   GET /api/analytics?days=7|30   per-server averages / peaks / uptime, fleet daily trend, incident statistics
 """
 import ipaddress
@@ -12,7 +15,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2 import sql
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -376,6 +379,111 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     out.sort(key=lambda s: (s["kind"] == "cloud", {"down": 0, "warning": 1, "up": 2, "unknown": 3}[s["health"]], s["name"].lower()))
     servers.sort(key=lambda x: (x["site"].lower(), x["name"].lower()))
     return {"sites": out, "graph": {"nodes": list(nodes.values()), "edges": edges}, "servers": servers}
+
+
+# ── traffic (agent connection lists) ─────────────────────────────────────────
+
+FLOWS_FRESH_MIN = 15
+WELL_KNOWN = {20: "FTP data", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS", 80: "HTTP", 110: "POP3",
+              123: "NTP", 143: "IMAP", 389: "LDAP", 443: "HTTPS", 445: "SMB", 465: "SMTPS", 587: "SMTP", 636: "LDAPS",
+              993: "IMAPS", 995: "POP3S", 1433: "SQL Server", 1521: "Oracle", 2049: "NFS", 3306: "MySQL",
+              3389: "RDP", 5000: "App", 5432: "PostgreSQL", 5671: "AMQPS", 5672: "AMQP", 5900: "VNC", 6379: "Redis",
+              6443: "Kubernetes", 8000: "HTTP alt", 8080: "HTTP alt", 8443: "HTTPS alt", 9000: "App", 9090: "Prometheus",
+              9200: "Elasticsearch", 11211: "Memcached", 27017: "MongoDB", 554: "RTSP", 37777: "DVR", 8554: "RTSP"}
+
+
+def _latest_flows(cur, table: str) -> dict | None:
+    cur.execute("SAVEPOINT flows")
+    try:
+        if "net_flows" not in _columns(cur, table):
+            cur.execute("RELEASE SAVEPOINT flows")
+            return None
+        cur.execute(sql.SQL("""SELECT ts, net_flows FROM {} WHERE net_flows IS NOT NULL
+                               AND ts > NOW() - make_interval(mins => %s) ORDER BY ts DESC LIMIT 1""").format(sql.Identifier(table)),
+                    (FLOWS_FRESH_MIN,))
+        r = cur.fetchone()
+        cur.execute("RELEASE SAVEPOINT flows")
+    except Exception:
+        cur.execute("ROLLBACK TO SAVEPOINT flows")
+        return None
+    f = m.as_json(r["net_flows"]) if r else None
+    return f if isinstance(f, dict) else None
+
+
+def peer_view(flows: dict, ip_index: dict[str, list[dict]], self_table: str) -> dict:
+    """Agent net_flows → peers labelled for the map: which fleet server an address is (if any), service names, rates."""
+    secs = flows.get("interval_s") or 60
+    peers = []
+    for p in flows.get("peers") or []:
+        if not isinstance(p, dict) or not p.get("ip"):
+            continue
+        hits = [x for x in ip_index.get(str(p["ip"]).lower(), []) if x["table_name"] != self_table]
+        tx, rx = p.get("tx_bytes"), p.get("rx_bytes")
+        ports = [int(x) for x in p.get("ports") or [] if isinstance(x, int)]
+        peers.append({
+            "ip": p["ip"], "dir": "in" if p.get("dir") == "in" else "out", "kind": p.get("kind") or "other",
+            "ports": ports, "services": sorted({WELL_KNOWN[x] for x in ports if x in WELL_KNOWN}),
+            "procs": [str(x) for x in p.get("procs") or []][:6], "conns": int(p.get("conns") or 0),
+            "tx_bytes": tx, "rx_bytes": rx,
+            "tx_kbs": round(tx / 1024 / secs, 2) if isinstance(tx, (int, float)) else None,
+            "rx_kbs": round(rx / 1024 / secs, 2) if isinstance(rx, (int, float)) else None,
+            # Several servers behind one NAT share a public IP: then it is "one of", not one server.
+            "server": ({"table_name": hits[0]["table_name"], "name": hits[0]["name"]} if len(hits) == 1 else None),
+            "servers": [h["name"] for h in hits] if len(hits) > 1 else [],
+        })
+    return {"collected_at": flows.get("collected_at"), "interval_s": flows.get("interval_s"), "metered": bool(flows.get("metered")),
+            "connections": flows.get("connections"), "peers": peers}
+
+
+@router.get("/topology/traffic", dependencies=[Depends(require_page("network"))])
+def traffic(server: str | None = None, db: Session = Depends(get_db), user: User = Depends(servers_user)):
+    allowed = allowed_tables(db, user)
+    pg = db.bind.dialect.name == "postgresql"
+    cur = raw_cursor(db) if pg else None
+    servers, ip_index = [], {}
+    for r in db.execute(text("SELECT table_name, system_name, location, public_ip, hostname, last_seen FROM machine_registry "
+                             "ORDER BY system_name")).mappings():
+        t = r["table_name"]
+        if (allowed is not None and t not in allowed) or not m.TABLE_RE.match(t or ""):
+            continue
+        facts = _server_facts(cur, t) if cur is not None else {"nets": [], "metrics": {}}
+        me = {"table_name": t, "name": r["system_name"], "site": (r["location"] or "").strip() or "Unassigned",
+              "status": "up" if m.effective_status(r["last_seen"]) == "online" else "down",
+              "public_ip": r["public_ip"] if r["public_ip"] not in (None, "", "unknown") else None,
+              "ips": [x["ip"] for x in facts["nets"]], "rx_kbs": facts["metrics"].get("rx_kbs"), "tx_kbs": facts["metrics"].get("tx_kbs")}
+        servers.append(me)
+        for k in {me["public_ip"], *me["ips"]}:
+            if k:
+                ip_index.setdefault(str(k).lower(), []).append(me)
+    if server:
+        t = server.removeprefix("srv:")
+        me = next((x for x in servers if x["table_name"] == t), None)
+        if me is None:
+            raise HTTPException(404, "Server not found")
+        flows = _latest_flows(cur, t) if cur is not None else None
+        return {"servers": servers, "server": me, "flows": peer_view(flows, ip_index, t) if flows else None}
+    # Fleet: one line per pair of servers that talk, plus each server's internet / other-network traffic.
+    links: dict[tuple, dict] = {}
+    outside = []
+    for me in servers:
+        flows = _latest_flows(cur, me["table_name"]) if cur is not None else None
+        if not flows:
+            continue
+        v = peer_view(flows, ip_index, me["table_name"])
+        ext = {"public": [0, 0, 0, 0], "private": [0, 0, 0, 0]}      # peers, conns, tx bytes, rx bytes
+        for p in v["peers"]:
+            if p["server"]:
+                a, b = sorted((me["table_name"], p["server"]["table_name"]))
+                L = links.setdefault((a, b), {"a": a, "b": b, "conns": 0, "bytes": 0, "services": set()})
+                L["conns"] += p["conns"]
+                L["bytes"] += (p["tx_bytes"] or 0) + (p["rx_bytes"] or 0)
+                L["services"].update(p["services"])
+            elif p["kind"] in ext:
+                e = ext[p["kind"]]
+                e[0] += 1; e[1] += p["conns"]; e[2] += p["tx_bytes"] or 0; e[3] += p["rx_bytes"] or 0
+        outside.append({"table_name": me["table_name"], "collected_at": v["collected_at"], "metered": v["metered"], "interval_s": v["interval_s"],
+                        **{f"{k}_{n}": e[i] for k, e in ext.items() for i, n in enumerate(("peers", "conns", "tx_bytes", "rx_bytes"))}})
+    return {"servers": servers, "links": [{**x, "services": sorted(x["services"])} for x in links.values()], "outside": outside}
 
 
 @router.get("/analytics", dependencies=[Depends(require_page("analytics"))])

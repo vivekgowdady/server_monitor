@@ -35,15 +35,20 @@ function useTheme(): string {
 }
 
 /** Any ECharts option. `build` runs again when the theme changes. */
-export default function EChart({ build, height = 200, deps }: {
+export default function EChart({ build, height = 200, deps, onClick }: {
   build: () => echarts.EChartsCoreOption; height?: number; deps: unknown[];
+  /** Click on a data item (bar, slice, graph node…). */
+  onClick?: (p: { dataType?: string; name?: string; data?: unknown }) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const click = useRef(onClick);
+  click.current = onClick;
   const chart = useRef<echarts.ECharts | null>(null);
   const theme = useTheme();
   useEffect(() => {
     if (!ref.current) return;
     chart.current = echarts.init(ref.current, undefined, { renderer: "svg" });
+    chart.current.on("click", (p) => click.current?.(p as { dataType?: string; name?: string; data?: unknown }));
     const ro = new ResizeObserver(() => chart.current?.resize());
     ro.observe(ref.current);
     const unfix = fixZoomedPointer(ref.current);

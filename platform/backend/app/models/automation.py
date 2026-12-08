@@ -18,7 +18,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base
 
 ACTIONS = {"pm2_restart": "Restart PM2 app", "service_restart": "Restart service", "docker_restart": "Restart container"}
-TARGET_KEY = {"pm2_restart": "name", "service_restart": "unit", "docker_restart": "container"}
+TARGET_KEY = {"pm2_restart": "name", "service_restart": "unit", "docker_restart": "container", "agent_update": "version"}
+# Created only by Agents → Update (signed manifest as the target), never requested, ruled or scheduled by hand.
+SYSTEM_ACTIONS = {"agent_update": "Update agent"}
+ACTION_LABELS = {**ACTIONS, **SYSTEM_ACTIONS}
 OPEN_STATUSES = ("pending", "approved", "sent")
 STATUSES = OPEN_STATUSES + ("succeeded", "failed", "rejected", "cancelled", "expired")
 

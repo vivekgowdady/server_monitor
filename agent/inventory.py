@@ -34,6 +34,14 @@ units, ld.so.preload, hosts) and sends {"fim_info": {...}} when anything
 changed, and at least every 6 h. Only SHA-256, size, mtime, mode and owner
 are sent: never file contents. INFRAPULSE_FIM_PATHS adds paths / globs
 (separated by ";"); INFRAPULSE_FIM=0 turns it off.
+
+Network connections (also here): every INFRAPULSE_FLOWS_INTERVAL seconds
+(default 60) the agent lists established TCP connections and sends
+{"net_flows": {...}}: per remote address, whether it is inbound (to a port
+this machine listens on) or outbound, the ports, the program, how many
+connections and, on Linux (from `ss -ti`), the bytes sent and received in
+the interval. Addresses and counters only, never contents.
+INFRAPULSE_FLOWS=0 turns it off.
 """
 import glob
 import hashlib
@@ -551,6 +559,156 @@ def fim_collect() -> dict:
     return {"fim_info": {"collected_at": datetime.now(timezone.utc).isoformat(), "files": files}}
 
 
+# ── network connections ──────────────────────────────────────────────────────
+
+FLOWS_ON = os.getenv("INFRAPULSE_FLOWS", "1").strip().lower() not in ("0", "false", "no", "off")
+FLOWS_INTERVAL = max(15, int(os.getenv("INFRAPULSE_FLOWS_INTERVAL") or 60))
+FLOWS_MAX_PEERS = 150
+_flows = {"t": 0.0, "bytes": {}}
+
+
+def _norm_ip(ip: str) -> str:
+    ip = (ip or "").strip("[]")
+    if ip.startswith("::ffff:") and "." in ip:
+        ip = ip[7:]
+    return ip.split("%")[0]
+
+
+def _split_hostport(s: str) -> tuple[str, int] | None:
+    i = s.rfind(":")
+    if i < 0:
+        return None
+    try:
+        return _norm_ip(s[:i]), int(s[i + 1:])
+    except ValueError:
+        return None
+
+
+def parse_ss(text: str) -> dict:
+    """`ss -tinH state established` → {(lip, lport, rip, rport): (sent, received)}.
+    Each socket is one line with the addresses, then an indented line of tcp_info."""
+    out, key = {}, None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            parts = line.split()
+            # With "state established" the state column is left out: Recv-Q Send-Q Local Peer [Process]
+            addrs = [p for p in parts if ":" in p and not p.startswith("users:")]
+            key = None
+            if len(addrs) >= 2:
+                a, b = _split_hostport(addrs[0]), _split_hostport(addrs[1])
+                if a and b:
+                    key = (*a, *b)
+            continue
+        if key is None:
+            continue
+        m_s = re.search(r"\bbytes_sent:(\d+)", line) or re.search(r"\bbytes_acked:(\d+)", line)
+        m_r = re.search(r"\bbytes_received:(\d+)", line)
+        if m_s or m_r:
+            out[key] = (int(m_s.group(1)) if m_s else 0, int(m_r.group(1)) if m_r else 0)
+        key = None
+    return out
+
+
+def _socket_bytes() -> dict:
+    if IS_WIN or not shutil.which("ss"):
+        return {}
+    return parse_ss(_run(["ss", "-tinH", "state", "established"], timeout=10))
+
+
+def ip_kind(ip: str) -> str:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return "other"
+    if a.is_loopback:
+        return "loopback"
+    if a.is_link_local:
+        return "link_local"
+    if a.is_private or (a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10")):
+        return "private"
+    if a.is_multicast or a.is_unspecified or a.is_reserved:
+        return "other"
+    return "public"
+
+
+def build_flows(conns, listen: set, sock_bytes: dict, prev: dict, dt: float | None, procs: dict) -> tuple[list[dict], dict]:
+    """Group established connections by (direction, remote ip). Returns (peers, byte counters for next time)."""
+    peers: dict[tuple, dict] = {}
+    seen = {}
+    for c in conns:
+        if not c.raddr or not c.laddr:
+            continue
+        lip, lport = _norm_ip(c.laddr.ip), c.laddr.port
+        rip, rport = _norm_ip(c.raddr.ip), c.raddr.port
+        kind = ip_kind(rip)
+        if kind == "loopback":
+            continue
+        inbound = lport in listen
+        key = ("in" if inbound else "out", rip)
+        p = peers.get(key)
+        if p is None:
+            p = peers[key] = {"ip": rip, "dir": key[0], "kind": kind, "ports": set(), "procs": set(), "conns": 0,
+                              "tx": 0, "rx": 0, "metered": False}
+        p["conns"] += 1
+        p["ports"].add(lport if inbound else rport)
+        name = procs.get(c.pid) if c.pid else None
+        if name:
+            p["procs"].add(name)
+        sk = (lip, lport, rip, rport)
+        b = sock_bytes.get(sk)
+        if b is not None:
+            seen[sk] = b
+            p["metered"] = True
+            old = prev.get(sk)
+            if old and dt:
+                p["tx"] += max(0, b[0] - old[0])
+                p["rx"] += max(0, b[1] - old[1])
+            elif dt:
+                p["tx"] += b[0]                          # opened during the interval: everything counts
+                p["rx"] += b[1]
+    out = []
+    for p in peers.values():
+        out.append({"ip": p["ip"], "dir": p["dir"], "kind": p["kind"], "ports": sorted(p["ports"])[:12],
+                    "procs": sorted(p["procs"])[:6], "conns": p["conns"],
+                    "tx_bytes": p["tx"] if p["metered"] else None, "rx_bytes": p["rx"] if p["metered"] else None})
+    out.sort(key=lambda x: (-((x["tx_bytes"] or 0) + (x["rx_bytes"] or 0)), -x["conns"], x["ip"]))
+    return out[:FLOWS_MAX_PEERS], seen
+
+
+def flows_collect() -> dict:
+    """{"net_flows": {...}} every FLOWS_INTERVAL seconds, else {}."""
+    now = time.time()
+    if not FLOWS_ON or now - _flows["t"] < FLOWS_INTERVAL:
+        return {}
+    dt = now - _flows["t"] if _flows["t"] else None
+    _flows["t"] = now
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError) as e:
+        log.debug("flows: %s", e)
+        return {}
+    listen = {c.laddr.port for c in conns if c.status == psutil.CONN_LISTEN and c.laddr}
+    est = [c for c in conns if c.status == psutil.CONN_ESTABLISHED]
+    procs = {}
+    for pid in {c.pid for c in est if c.pid}:
+        try:
+            procs[pid] = psutil.Process(pid).name()
+        except (psutil.Error, OSError):
+            pass
+    try:
+        sock_bytes = _socket_bytes()
+    except Exception as e:
+        log.debug("flows ss: %s", e)
+        sock_bytes = {}
+    peers, seen = build_flows(est, listen, sock_bytes, _flows["bytes"], dt, procs)
+    _flows["bytes"] = seen
+    return {"net_flows": {"collected_at": datetime.now(timezone.utc).isoformat(), "interval_s": round(dt) if dt else None,
+                          "metered": bool(sock_bytes), "connections": len(est), "peers": peers}}
+
+
 def snapshot() -> dict:
     out = {"collected_at": datetime.now(timezone.utc).isoformat()}
     for key, fn in (("system", system), ("cpu", cpu), ("disks", disks), ("os", os_info), ("security", security),
@@ -598,6 +756,10 @@ def collect() -> dict:
     now = time.time()
     with _lock:
         fim = fim_collect()
+        try:
+            fim.update(flows_collect())
+        except Exception as e:          # never let connection listing break the report
+            log.debug("flows: %s", e)
         if _state["ready"] is not None:
             snap, _state["ready"] = _state["ready"], None
             return {"inventory_info": snap, **fim}

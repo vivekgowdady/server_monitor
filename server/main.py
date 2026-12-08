@@ -211,7 +211,7 @@ async def _ensure_known_table(table_name: str):
 # first time this process writes to them (or on register), so agents never
 # have to re-register for a new column.
 _ADDED_COLUMNS = (("pm2_processes", "JSONB"), ("system_info", "JSONB"), ("docker_info", "JSONB"), ("services_info", "JSONB"),
-                  ("inventory_info", "JSONB"), ("fim_info", "JSONB"))
+                  ("inventory_info", "JSONB"), ("fim_info", "JSONB"), ("net_flows", "JSONB"))
 _columns_ok: set = set()
 
 
@@ -385,6 +385,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
     services_info   = json.dumps(data.get("services_info"))   if isinstance(data.get("services_info"), dict) else None
     inventory_info  = json.dumps(data.get("inventory_info"))  if isinstance(data.get("inventory_info"), dict) else None
     fim_info        = json.dumps(data.get("fim_info"))        if isinstance(data.get("fim_info"), dict) else None
+    net_flows       = json.dumps(data.get("net_flows"))       if isinstance(data.get("net_flows"), dict) else None
 
     boot_time_str = data.get("boot_time")
     try:
@@ -420,10 +421,10 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
                 gpu_info, disk_partitions, disk_io,
                 net_bytes_sent, net_bytes_recv, net_packets_sent, net_packets_recv,
                 public_ip, top_processes, pm2_processes, uptime_seconds, boot_time, os_version, hostname, status,
-                system_info, docker_info, services_info, inventory_info, fim_info
+                system_info, docker_info, services_info, inventory_info, fim_info, net_flows
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
-                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30
+                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31
             )
         """,
         data.get("cpu_percent"), cpu_per_core, data.get("cpu_freq_mhz"), data.get("cpu_temp"),
@@ -434,7 +435,7 @@ async def metrics(request: Request, x_api_key: str = Header(...), x_access_key: 
         data.get("net_packets_sent"), data.get("net_packets_recv"),
         data.get("public_ip"), top_processes, pm2_processes, data.get("uptime_seconds"),
         boot_time, data.get("os_version"), data.get("hostname"), data.get("status"), system_info,
-        docker_info, services_info, inventory_info, fim_info)
+        docker_info, services_info, inventory_info, fim_info, net_flows)
 
     return {"status": "ok"}
 
@@ -505,7 +506,11 @@ async def logs(request: Request, x_api_key: str = Header(...), x_access_key: str
 # The platform stores admin-approved actions in automation_actions (migration
 # 0012). Agents that opted in poll here, run what was approved for their own
 # machine, and report the result. Nothing is ever pushed to an agent.
-ACTION_IDS = {"pm2_restart", "service_restart", "docker_restart"}
+ACTION_IDS = {"pm2_restart", "service_restart", "docker_restart", "agent_update"}
+# Files an agent may fetch for a pushed update (it checks each one against the signed manifest).
+AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
+AGENT_FILES = ("agent.py", "hwinfo.py", "appmon.py", "logmon.py", "inventory.py", "actions.py")
+_VERSION_RE = re.compile(r"^[0-9a-f]{12}$")
 ACTION_TTL_MINUTES = 10
 ACTION_RESULT_MINUTES = 15
 
@@ -522,11 +527,18 @@ async def actions_poll(request: Request, x_api_key: str = Header(...), x_access_
     table_name = data.get("table_name") or ""
     await _ensure_known_table(table_name)
     allowed = sorted({a for a in (data.get("allowed") or []) if a in ACTION_IDS}) if isinstance(data.get("allowed"), list) else []
+    version = data.get("version") if isinstance(data.get("version"), str) and _VERSION_RE.match(data.get("version") or "") else None
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute("UPDATE machine_registry SET actions_allowed = $2, actions_seen_at = NOW() WHERE table_name = $1",
                                    table_name, ",".join(allowed))
+                if version:
+                    try:
+                        async with conn.transaction():          # savepoint: column added by platform migration 0034
+                            await conn.execute("UPDATE machine_registry SET agent_version = $2 WHERE table_name = $1", table_name, version)
+                    except asyncpg.UndefinedColumnError:
+                        pass
                 expired = await conn.fetch(
                     """UPDATE automation_actions SET status = 'expired', finished_at = NOW(),
                               output = 'Not picked up by the agent within ' || $2 || ' minutes of approval.'
@@ -560,6 +572,17 @@ async def actions_poll(request: Request, x_api_key: str = Header(...), x_access_
     return {"actions": [{"id": r["id"], "action": r["action"],
                          "target": json.loads(r["target"]) if isinstance(r["target"], str) else r["target"],
                          "approved_at": r["approved_at"].isoformat()} for r in rows]}
+
+
+@app.get("/agent/files/{name}")
+async def agent_file(name: str, x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    """One agent source file for a pushed update (LF endings, as the installer serves it). Only agents with the
+    keys can fetch it, and the agent accepts it only if its SHA-256 matches the manifest an admin's click signed."""
+    await _check_auth(x_api_key, x_access_key)
+    if name not in AGENT_FILES:
+        raise HTTPException(404, "Unknown file")
+    from fastapi.responses import Response  # noqa: PLC0415
+    return Response((AGENT_DIR / name).read_bytes().replace(bytes([13, 10]), bytes([10])), media_type="text/x-python")
 
 
 @app.post("/actions/result")

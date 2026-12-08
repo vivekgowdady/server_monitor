@@ -15,7 +15,7 @@ from psycopg2.extras import RealDictCursor
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.models.automation import (ACTIONS, OPEN_STATUSES, REPEATS, TARGET_KEY, AutomationAction, AutomationEvent,
+from app.models.automation import (ACTION_LABELS, ACTIONS, OPEN_STATUSES, REPEATS, TARGET_KEY, AutomationAction, AutomationEvent,
                                    AutomationRule, AutomationSchedule)
 from app.models.incident import SEVERITY_RANK, NotificationChannel, NotificationLog
 from app.services import app_settings as settings_store
@@ -53,7 +53,7 @@ def describe(act_or_rule) -> str:  # action, rule or schedule
     t = act_or_rule.target or {}
     what = t.get(TARGET_KEY.get(act_or_rule.action, ""), "?")
     user = f" (PM2 user {t['user']})" if act_or_rule.action == "pm2_restart" and t.get("user") else ""
-    return f"{ACTIONS.get(act_or_rule.action, act_or_rule.action)} '{what}'{user}"
+    return f"{ACTION_LABELS.get(act_or_rule.action, act_or_rule.action)} '{what}'{user}"
 
 
 # ── what a machine allows, and what is on it ─────────────────────────────────

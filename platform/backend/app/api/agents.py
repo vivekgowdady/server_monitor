@@ -20,7 +20,7 @@ Public (used by installers; no secrets in the files):
   GET  /api/agent/actions.py       its opt-in recovery actions module
   GET  /api/agent/windows          InfraPulseAgent.exe, when built
   GET  /api/agent/update-key       public key agents pin at install to check pushed updates
-  POST /api/agents/{table}/update  admin: push the current agent code to one server (opted-in Linux agents)
+  POST /api/agents/{table}/update  admin: push the current agent to one server (opted-in Linux and Windows agents)
   POST /api/agents/update-all      admin: push it to every opted-in, online server that runs older code
   GET  /api/agent/privacy          the agent privacy policy (Markdown; a browser is sent to the /privacy page)
   GET  /api/agent/connect-info     the server address, so an installer given the
@@ -129,15 +129,20 @@ class AgentSettingsIn(BaseModel):
 def agents_overview(request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     rows = _agent_rows(db)
     rel = agent_release.release()
+    win = agent_release.windows_release()
+    _publish_key(db)
+    latest = {"linux": rel["version"], "windows": win["version"] if win else None}
     if not WINDOWS_EXE.exists():
         windows_agent.kick()            # fetch it now if the startup pass never ran or failed
     return {
         "agents": [{**{k: v for k, v in r.items() if k != "actions_allowed"}, "status": effective_status(r["last_seen"]),
                     "registered_at": _iso(r["registered_at"]), "last_seen": _iso(r["last_seen"]),
                     "updates": "agent_update" in (r.get("actions_allowed") or "").split(","),
-                    "outdated": bool(r.get("agent_version")) and r.get("agent_version") != rel["version"],
+                    "platform": agent_release.platform_of(r.get("os_type")),
+                    "outdated": bool(r.get("agent_version")) and bool(latest[agent_release.platform_of(r.get("os_type"))])
+                                and r.get("agent_version") != latest[agent_release.platform_of(r.get("os_type"))],
                     "updating": r["table_name"] in _updating(db)} for r in rows],
-        "agent_version": rel["version"],
+        "agent_version": rel["version"], "windows_version": latest["windows"],
         "ingest_url": ingest_url(db, request),
         "ingest_url_saved": settings_store.get(db, INGEST_KEY, ""),
         "access_key": settings_store.agent_access_key(db),
@@ -149,6 +154,14 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
         "windows_size_mb": round(WINDOWS_EXE.stat().st_size / 1e6, 1) if WINDOWS_EXE.exists() else None,
         "windows_activity": windows_agent.state["activity"], "windows_error": windows_agent.state["error"],
     }
+
+
+def _publish_key(db: Session) -> None:
+    """Keep the public key in app_settings, where the ingest API reads it for Windows agents' setup."""
+    key = agent_release.public_key()
+    if settings_store.get(db, agent_release.PUBLIC_KEY_SETTING, "") != key:
+        settings_store.put(db, agent_release.PUBLIC_KEY_SETTING, key)
+        db.commit()
 
 
 def _iso(v):
@@ -182,7 +195,10 @@ def push_update(db: Session, row: dict, admin: User) -> AutomationAction:
         raise HTTPException(409, f"An update for {row['system_name']} is already on its way.")
     if not policy.flag(db, "automation_enabled", True):
         raise HTTPException(423, "Automation is stopped (Settings → Security → emergency stop): nothing is sent to agents.")
-    signed = agent_release.signed_manifest(t)
+    try:
+        signed = agent_release.signed_manifest(t, platform=agent_release.platform_of(row.get("os_type")))
+    except LookupError as e:
+        raise HTTPException(409, str(e))
     now = auto.utcnow()
     act = AutomationAction(table_name=t, action="agent_update", target={"version": signed["manifest"]["version"], **signed},
                            reason=f"Agent update to {signed['manifest']['version']}", source="manual", status="approved",
@@ -206,13 +222,15 @@ def update_agent(table_name: str, db: Session = Depends(get_db), admin: User = D
 
 @router.post("/agents/update-all")
 def update_all_agents(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
-    version = agent_release.release()["version"]
+    win = agent_release.windows_release()
+    latest = {"linux": agent_release.release()["version"], "windows": win["version"] if win else None}
     busy = _updating(db)
     sent, skipped = [], []
     for r in _agent_rows(db):
         if "agent_update" not in (r.get("actions_allowed") or "").split(","):
             continue
-        if r.get("agent_version") == version or r["table_name"] in busy:
+        version = latest[agent_release.platform_of(r.get("os_type"))]
+        if not version or r.get("agent_version") == version or r["table_name"] in busy:
             continue
         if effective_status(r["last_seen"]) != "online":
             skipped.append(f"{r['system_name']} is offline")
@@ -220,7 +238,7 @@ def update_all_agents(db: Session = Depends(get_db), admin: User = Depends(requi
         push_update(db, r, admin)
         sent.append(r["system_name"])
     db.commit()
-    return {"version": version, "sent": sent, "skipped": skipped}
+    return {"version": latest["linux"], "windows_version": latest["windows"], "sent": sent, "skipped": skipped}
 
 
 @router.put("/agents/settings")
@@ -270,8 +288,9 @@ def actions_source():
 
 
 @router.get("/agent/update-key", response_class=PlainTextResponse)
-def update_key():
+def update_key(db: Session = Depends(get_db)):
     # Public half only: agents pin it at install and accept only updates signed with the matching private key.
+    _publish_key(db)
     return PlainTextResponse(agent_release.public_key())
 
 

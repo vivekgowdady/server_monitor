@@ -202,3 +202,36 @@ def test_push_agent_update_signed_and_opt_in(client, db_session, tmp_path, monke
     assert client.post("/api/agents/update-all", headers=HDR).json()["sent"] == []          # the one server is already updating
     login(client, "viewer", "Viewer@123")
     assert client.post("/api/agents/update-all", headers=HDR).status_code == 403
+
+
+def test_push_update_to_windows_agent(client, db_session, tmp_path, monkeypatch):
+    import hashlib
+    from app.models.automation import AutomationAction
+    from app.services import agent_release
+    monkeypatch.setattr(agent_release, "KEY_FILE", tmp_path / "key")
+    monkeypatch.setattr(agent_release, "WIN_EXE", tmp_path / "InfraPulseAgent.exe")
+    monkeypatch.setattr(agent_release, "_win_cache", {})
+    login(client, "admin", "Admin@123")
+    with db_session() as s:
+        s.execute(text("UPDATE machine_registry SET os_type = 'windows', actions_allowed = 'agent_update', "
+                       "agent_version = 'bbbbbbbbbbbb', last_seen = :t WHERE table_name = 'machine_allowed_one'"),
+                  {"t": datetime.now(timezone.utc)})
+        s.commit()
+    d = client.get("/api/agents").json()
+    assert d["windows_version"] is None
+    row = next(a for a in d["agents"] if a["table_name"] == "machine_allowed_one")
+    assert row["platform"] == "windows" and row["outdated"] is False                 # nothing newer to offer yet
+    r = client.post("/api/agents/machine_allowed_one/update", headers=HDR)
+    assert r.status_code == 409 and "Windows agent build" in r.json()["detail"]
+    with db_session() as s:                                                          # the public key is shared with the ingest API
+        assert s.execute(text("SELECT value FROM app_settings WHERE key = 'agent_update_public_key'")).scalar() == agent_release.public_key()
+
+    (tmp_path / "InfraPulseAgent.exe").write_bytes(b"MZ new windows build")
+    sha = hashlib.sha256(b"MZ new windows build").hexdigest()
+    row = next(a for a in client.get("/api/agents").json()["agents"] if a["table_name"] == "machine_allowed_one")
+    assert row["outdated"] is True
+    assert client.post("/api/agents/update-all", headers=HDR).json()["sent"] == ["srv1"]
+    with db_session() as s:
+        t = s.query(AutomationAction).filter_by(action="agent_update").one().target
+    assert t["manifest"]["platform"] == "windows" and t["manifest"]["files"] == {"InfraPulseAgent.exe": sha}
+    assert t["version"] == sha[:12]

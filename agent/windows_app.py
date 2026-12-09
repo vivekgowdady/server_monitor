@@ -9,6 +9,11 @@ InfraPulse Agent for Windows: an app window + system tray around agent.py.
                                       silent setup for mass deployment (the secret can
                                       also come from the INFRAPULSE_SECRET_KEY variable)
   InfraPulseAgent.exe --uninstall     remove it from this computer
+  InfraPulseAgent.exe --self-test     load every part and exit 0 (used before a pushed update is swapped in)
+
+Pushed updates (opt-in, "Allow agent updates pushed from InfraPulse" / --allow-updates):
+the server's public key is saved in agent.json at setup and only an exe whose
+SHA-256 is in a manifest signed with it is installed (see actions.py).
 
 The agent connects with the Access key and Secret access key from
 InfraPulse → Settings → Agents.
@@ -48,6 +53,9 @@ TASK = "InfraPulseAgent"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 USER_INSTALL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "InfraPulse" / "InfraPulseAgent.exe"
 SYSTEM_INSTALL = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "InfraPulse" / "InfraPulseAgent.exe"
+# Server mode runs as SYSTEM but agent.json may be writable by the user who set it up, so the update key
+# SYSTEM trusts is copied (by the elevated --install-server-mode) to the admin-only Program Files folder.
+SYSTEM_UPDATE_KEY = SYSTEM_INSTALL.parent / "update_key.txt"
 FROZEN = getattr(sys, "frozen", False)
 # Bundled files (logo, icon): inside the exe, or the repo's static/ when run from source.
 RES = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parents[1] / "static"
@@ -180,8 +188,20 @@ ACTION_CHOICES = (("pm2_restart", "Restart a PM2 app"), ("service_restart", "Res
                   ("docker_restart", "Restart a Docker container"))
 
 
+def fetch_update_key(server: str, access_key: str, secret_key: str) -> str:
+    """The InfraPulse server's public key for signed updates ("" when the server is too old or unreachable)."""
+    try:
+        r = requests.get(f"{normalize_url(server)}/agent/update-key", timeout=15,
+                         headers={"X-API-Key": secret_key.strip(), "X-Access-Key": access_key.strip()})
+        key = r.text.strip() if r.status_code == 200 else ""
+    except requests.RequestException:
+        return ""
+    return key if re.fullmatch(r"[A-Za-z0-9+/]{43}=", key) else ""
+
+
 def configure(server: str, access_key: str, secret_key: str, name: str, location: str,
-              interval: int, dashboard: str = "", allow_actions: list[str] | None = None) -> dict:
+              interval: int, dashboard: str = "", allow_actions: list[str] | None = None,
+              allow_updates: bool = False) -> dict:
     name, location = name.strip(), (location.strip() or "default")
     for label, v in (("Computer name", name), ("Location", location)):
         if not NAME_RE.match(v):
@@ -193,6 +213,15 @@ def configure(server: str, access_key: str, secret_key: str, name: str, location
            "interval": int(interval), "privacy_accepted": datetime.now().isoformat(timespec="seconds"),
            # Recovery actions this computer allows (opt-in; empty = none). See actions.py.
            "allow_actions": [a for a in (allow_actions or []) if a in dict(ACTION_CHOICES)]}
+    if allow_updates and FROZEN:
+        old = load_config() or {}
+        # Keep the key pinned at first setup while the server stays the same; fetch it otherwise.
+        key = old.get("update_key") if old.get("api_url") == cfg["api_url"] and old.get("update_key") else \
+            fetch_update_key(server, access_key, secret_key)
+        if key:
+            cfg.update(allow_updates=True, update_key=key)
+        else:
+            log.warning("Pushed updates stay off: the server didn't give its update key.")
     save_config(cfg)
     _protect(CONFIG)
     log.info("Configured as %s @ %s, reporting every %ss to %s", name, location, cfg["interval"], cfg["api_url"])
@@ -225,6 +254,17 @@ class Sender(threading.Thread):
         try:
             import actions  # noqa: PLC0415
             actions.ALLOWED = set(self.cfg.get("allow_actions") or [])
+            if self.mode == "service":                  # SYSTEM: only the key an administrator put in Program Files
+                try:
+                    key = SYSTEM_UPDATE_KEY.read_text(encoding="ascii").strip()
+                except OSError:
+                    key = ""
+            else:
+                key = str(self.cfg.get("update_key") or "")
+            actions.UPDATES_ON = bool(self.cfg.get("allow_updates") and key)
+            actions.UPDATE_KEY = key
+            if actions.updates_supported():
+                actions.ALLOWED.add("agent_update")
         except ImportError:
             actions = None
         interval = int(self.cfg.get("interval") or 15)
@@ -252,6 +292,8 @@ class Sender(threading.Thread):
                 if r.status_code != 200:
                     raise RuntimeError(self._explain(r))
                 self.state.update(sent=self.state["sent"] + 1, last_ok=time.time(), last_error=None)
+                if self.state["sent"] == 1 and actions:
+                    actions.update_confirmed()           # first report after a pushed update: keep it
                 try:
                     if actions:
                         actions.poll(core.API_URL, self.state["table"], headers)   # only if this computer opted in
@@ -399,6 +441,15 @@ def install_server_mode() -> None:
         if Path(sys.executable).resolve() != SYSTEM_INSTALL.resolve():
             shutil.copy2(sys.executable, SYSTEM_INSTALL)
         target = f'"{SYSTEM_INSTALL}"'
+    cfg = load_config() or {}
+    try:
+        SYSTEM_UPDATE_KEY.parent.mkdir(parents=True, exist_ok=True)
+        if cfg.get("allow_updates") and cfg.get("update_key"):
+            SYSTEM_UPDATE_KEY.write_text(str(cfg["update_key"]), encoding="ascii")
+        elif SYSTEM_UPDATE_KEY.exists():
+            SYSTEM_UPDATE_KEY.unlink()
+    except OSError as e:
+        log.warning("Couldn't save the update key for server mode: %s", e)
     subprocess.run(["schtasks", "/Create", "/TN", TASK, "/TR", f"{target} --background", "/SC", "ONSTART",
                     "/RU", "SYSTEM", "/RL", "HIGHEST", "/F"], check=True, capture_output=True, creationflags=0x08000000)
     subprocess.run(["schtasks", "/End", "/TN", TASK], capture_output=True, creationflags=0x08000000)
@@ -614,7 +665,8 @@ class App:
     def _apply(self, v: dict) -> None:
         """Save settings and (re)start reporting with them."""
         self.cfg = configure(v["server"], v["access"], v["secret"], v["name"], v["location"] or "default",
-                             v["interval"], v.get("dashboard", ""), v.get("allow_actions", self.cfg.get("allow_actions") if self.cfg else []))
+                             v["interval"], v.get("dashboard", ""), v.get("allow_actions", self.cfg.get("allow_actions") if self.cfg else []),
+                             v.get("allow_updates", bool(self.cfg.get("allow_updates")) if self.cfg else False))
         self.stop_sending()
         if FROZEN:                                           # from source, never touch this user's start-up
             try:
@@ -633,7 +685,7 @@ class App:
     def show_wizard(self):
         self.wiz = {"accepted": False, "server": "", "access": "", "secret": "", "dashboard": "",
                     "name": socket.gethostname(), "location": "default", "interval": 10,
-                    "autostart": True, "server_mode": False, "tested": None, "allow_actions": []}
+                    "autostart": True, "server_mode": False, "tested": None, "allow_actions": [], "allow_updates": True}
         self._size(560, 440)
         self._wstep(0)
 
@@ -824,9 +876,14 @@ class App:
             act_vars[key] = tk.BooleanVar(value=key in self.wiz.get("allow_actions", []))
             ttk.Checkbutton(body, text=label, variable=act_vars[key]).pack(anchor="w", padx=(4, 0))
 
+        upd = tk.BooleanVar(value=self.wiz.get("allow_updates", True))
+        ttk.Checkbutton(body, text="Allow agent updates pushed from InfraPulse", variable=upd).pack(anchor="w", pady=(12, 0))
+        ttk.Label(body, text="Admins can update this agent without visiting the computer. Only a version signed by your "
+                             "InfraPulse server is installed, and it rolls back if it fails.", foreground=GREY, wraplength=440).pack(anchor="w", padx=(20, 0))
+
         def collect(quiet=False):
             self.wiz.update(autostart=auto.get(), server_mode=srv.get(), dashboard=dash.get().strip(),
-                            allow_actions=[k for k, v in act_vars.items() if v.get()])
+                            allow_actions=[k for k, v in act_vars.items() if v.get()], allow_updates=upd.get())
         self._collect = collect
 
     def _p_finish(self, body):
@@ -843,7 +900,8 @@ class App:
                              ("Start with Windows:", "Yes" if w["autostart"] else "No"),
                              ("Server mode:", "Yes" if w["server_mode"] else "No"),
                              ("Dashboard:", w["dashboard"] or "—"),
-                             ("Recovery actions:", ", ".join(dict(ACTION_CHOICES)[a] for a in w.get("allow_actions", [])) or "Off")):
+                             ("Recovery actions:", ", ".join(dict(ACTION_CHOICES)[a] for a in w.get("allow_actions", [])) or "Off"),
+                             ("Pushed updates:", "Allowed" if w.get("allow_updates") else "Off")):
             g.value(label, value)
 
     def _wfinish(self):
@@ -929,6 +987,9 @@ class App:
         ttk.Checkbutton(opts, text="Start with Windows when I sign in", variable=fields["autostart"]).pack(anchor="w")
         ttk.Checkbutton(opts, text="Server mode: run at startup, even when nobody is signed in (administrator)",
                         variable=fields["server_mode"]).pack(anchor="w", pady=(4, 0))
+        fields["allow_updates"] = tk.BooleanVar(value=bool(cfg.get("allow_updates")))
+        ttk.Checkbutton(opts, text="Allow agent updates pushed from InfraPulse (signed by the server)",
+                        variable=fields["allow_updates"]).pack(anchor="w", pady=(4, 0))
 
         row = ttk.Frame(t)
         row.pack(fill="x", pady=(PAD, 0))
@@ -1166,12 +1227,20 @@ def main():
     p.add_argument("--server-mode", action="store_true")
     p.add_argument("--allow-actions", default="", help="opt in to approved recovery actions: "
                    "comma list of pm2_restart, service_restart, docker_restart (default: none)")
+    p.add_argument("--allow-updates", default="no", choices=("yes", "no"),
+                   help="accept agent updates an admin pushes from InfraPulse (signed by the server)")
+    p.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--uninstall", action="store_true", help="remove the agent from this computer (silent)")
     p.add_argument("--install-server-mode", action="store_true")
     p.add_argument("--remove-server-mode", action="store_true")
     p.add_argument("--remove-server-files", action="store_true")
     a = p.parse_args()
 
+    if a.self_test:                                    # a pushed update runs this before it is swapped in
+        import actions, agent, appmon, hwinfo, inventory, logmon  # noqa: F401, PLC0415, E401
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: F401, PLC0415
+        print("ok")
+        return
     if a.install_server_mode:
         install_server_mode()
         return
@@ -1195,7 +1264,7 @@ def main():
             found = test_connection(a.server, a.access_key, secret)
             configure(found["server"], a.access_key, secret, a.name or socket.gethostname(), a.location or "default",
                       a.interval, a.dashboard or found["dashboard"],
-                      [x.strip() for x in a.allow_actions.split(",") if x.strip()])
+                      [x.strip() for x in a.allow_actions.split(",") if x.strip()], a.allow_updates == "yes")
         except (RuntimeError, ValueError) as e:
             sys.exit(str(e))
         if a.server_mode:

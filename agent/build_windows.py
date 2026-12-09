@@ -31,6 +31,7 @@ def main():
                "--name", "InfraPulseAgent", "--icon", str(ico),
                "--add-data", f"{logo};.", "--add-data", f"{ico};.", "--add-data", f"{ROOT / 'agent' / 'PRIVACY.md'};.",
                "--hidden-import", "agent", "--hidden-import", "hwinfo", "--hidden-import", "appmon", "--hidden-import", "logmon", "--hidden-import", "inventory", "--hidden-import", "actions", "--hidden-import", "pystray._win32",
+               "--hidden-import", "cryptography.hazmat.primitives.asymmetric.ed25519",
                "--paths", str(ROOT / "agent"),
                "--distpath", str(OUT), "--workpath", str(work / "build"), "--specpath", str(work),
                str(ROOT / "agent" / "windows_app.py")]

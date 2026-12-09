@@ -12,6 +12,7 @@ import re
 import json
 import logging
 import os
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -510,6 +511,8 @@ ACTION_IDS = {"pm2_restart", "service_restart", "docker_restart", "agent_update"
 # Files an agent may fetch for a pushed update (it checks each one against the signed manifest).
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 AGENT_FILES = ("agent.py", "hwinfo.py", "appmon.py", "logmon.py", "inventory.py", "actions.py")
+# The Windows agent the platform hands out (fetched / built by platform/backend/app/services/windows_agent.py).
+WIN_EXE = Path(__file__).resolve().parents[1] / "platform" / "backend" / "downloads" / "InfraPulseAgent.exe"
 _VERSION_RE = re.compile(r"^[0-9a-f]{12}$")
 ACTION_TTL_MINUTES = 10
 ACTION_RESULT_MINUTES = 15
@@ -579,10 +582,27 @@ async def agent_file(name: str, x_api_key: str = Header(...), x_access_key: str 
     """One agent source file for a pushed update (LF endings, as the installer serves it). Only agents with the
     keys can fetch it, and the agent accepts it only if its SHA-256 matches the manifest an admin's click signed."""
     await _check_auth(x_api_key, x_access_key)
+    if name == WIN_EXE.name:
+        from fastapi.responses import FileResponse  # noqa: PLC0415
+        if not WIN_EXE.exists():
+            raise HTTPException(404, "No Windows agent build on this server")
+        return FileResponse(WIN_EXE, media_type="application/vnd.microsoft.portable-executable")
     if name not in AGENT_FILES:
         raise HTTPException(404, "Unknown file")
     from fastapi.responses import Response  # noqa: PLC0415
     return Response((AGENT_DIR / name).read_bytes().replace(bytes([13, 10]), bytes([10])), media_type="text/x-python")
+
+
+@app.get("/agent/update-key")
+async def agent_update_key(x_api_key: str = Header(...), x_access_key: str | None = Header(None)):
+    """The platform's public key for signed agent updates (Windows agents pin it at setup)."""
+    await _check_auth(x_api_key, x_access_key)
+    async with pool.acquire() as conn:
+        key = await conn.fetchval("SELECT value FROM app_settings WHERE key = 'agent_update_public_key'")
+    if not key:
+        raise HTTPException(404, "Open Agents in InfraPulse once so the server creates its update key.")
+    from fastapi.responses import PlainTextResponse  # noqa: PLC0415
+    return PlainTextResponse(key)
 
 
 @app.post("/actions/result")

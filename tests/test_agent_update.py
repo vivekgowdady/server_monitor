@@ -74,6 +74,7 @@ def install(tmp_path, monkeypatch, key):
     monkeypatch.setitem(actions._ctx, "table_name", "machine_x")
     monkeypatch.setitem(actions._ctx, "api_url", "http://ingest")
     monkeypatch.setitem(actions._ctx, "restart", False)
+    monkeypatch.setitem(actions._ctx, "confirm_checked", False)
     return tmp_path
 
 
@@ -140,3 +141,82 @@ def test_refused_when_not_opted_in(install, monkeypatch, key):
     monkeypatch.setattr(actions, "UPDATES_ON", False)
     ok, out = actions.execute({"action": "agent_update", "approved_at": datetime.now(timezone.utc).isoformat(), "target": {}})
     assert not ok and "not enabled" in out
+
+
+# ── Windows (packaged exe) ──
+
+@pytest.fixture
+def win(tmp_path, monkeypatch, key):
+    exe = tmp_path / "Program Files" / "InfraPulse" / "InfraPulseAgent.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ old build")
+    monkeypatch.setattr(actions, "PLATFORM", "windows")
+    monkeypatch.setattr(actions.sys, "executable", str(exe))
+    monkeypatch.setattr(actions, "FROZEN", True)
+    monkeypatch.setattr(actions, "IS_WIN", True)
+    monkeypatch.setattr(actions, "_exe_version", {})
+    monkeypatch.setattr(actions, "UPDATES_ON", True)
+    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    monkeypatch.setattr(actions, "UPDATE_KEY", base64.b64encode(pub).decode())
+    monkeypatch.setitem(actions._ctx, "table_name", "machine_w")
+    monkeypatch.setitem(actions._ctx, "api_url", "http://ingest")
+    monkeypatch.setitem(actions._ctx, "restart", False)
+    monkeypatch.setitem(actions._ctx, "confirm_checked", False)
+    return exe
+
+
+def win_signed(key, blob: bytes, table="machine_w", platform="windows"):
+    sha = hashlib.sha256(blob).hexdigest()
+    m = {"version": sha[:12], "files": {"InfraPulseAgent.exe": sha}, "table_name": table, "platform": platform,
+         "issued_at": datetime.now(timezone.utc).isoformat()}
+    return {"version": sha[:12], "manifest": m,
+            "signature": base64.b64encode(key.sign(json.dumps(m, sort_keys=True, separators=(",", ":")).encode())).decode()}
+
+
+def serve_exe(monkeypatch, blob: bytes):
+    monkeypatch.setattr(actions._http, "get", lambda url, headers=None, timeout=None, stream=False: NS(
+        status_code=200, iter_content=lambda n: [blob[i:i + n] for i in range(0, len(blob), n)]))
+
+
+def test_windows_manifest_must_be_for_windows(win, key):
+    new = b"MZ new build"
+    assert actions.check_manifest(win_signed(key, new), "machine_w", time.time())["version"] == hashlib.sha256(new).hexdigest()[:12]
+    with pytest.raises(actions.Refused, match="for linux"):
+        actions.check_manifest(win_signed(key, new, platform="linux"), "machine_w", time.time())
+
+
+def test_windows_update_swaps_exe_and_confirms(win, monkeypatch, key):
+    new = b"MZ new build " * 1000
+    serve_exe(monkeypatch, new)
+    monkeypatch.setattr(actions, "_smoke_windows", lambda p: NS(returncode=0, stdout="ok", stderr=""))
+    before = actions.current_version()
+    out = actions.agent_update(win_signed(key, new))
+    assert "Updated" in out and actions._ctx["restart"]
+    assert win.read_bytes() == new and (win.parent / "InfraPulseAgent.old.exe").read_bytes() == b"MZ old build"
+    assert json.loads(pathlib.Path(str(win) + ".update.json").read_text())["from"] == before
+    script = actions.win_helper_script(1234, server_mode=True)
+    assert "Wait-Process -Id 1234" in script and "schtasks /Run /TN InfraPulseAgent" in script
+    assert f"'{win}'" in script and "InfraPulseAgent.old.exe" in script
+    assert "Start-Process" in actions.win_helper_script(1, server_mode=False)
+    actions.update_confirmed()
+    assert not pathlib.Path(str(win) + ".update.json").exists() and not (win.parent / "InfraPulseAgent.old.exe").exists()
+
+
+def test_windows_bad_download_or_smoke_changes_nothing(win, monkeypatch, key):
+    new = b"MZ new build"
+    serve_exe(monkeypatch, new + b" tampered")
+    with pytest.raises(actions.Refused, match="doesn't match"):
+        actions.agent_update(win_signed(key, new))
+    serve_exe(monkeypatch, new)
+    monkeypatch.setattr(actions, "_smoke_windows", lambda p: NS(returncode=1, stdout="", stderr="ImportError: boom"))
+    with pytest.raises(RuntimeError, match="boom"):
+        actions.agent_update(win_signed(key, new))
+    assert win.read_bytes() == b"MZ old build" and sorted(p.name for p in win.parent.iterdir()) == ["InfraPulseAgent.exe"]
+
+
+def test_old_process_cannot_confirm(win, monkeypatch, key):
+    monkeypatch.setitem(actions._ctx, "confirm_checked", True)       # this process reported long ago
+    state = pathlib.Path(str(win) + ".update.json")
+    state.write_text("{}")
+    actions.update_confirmed()
+    assert state.exists()

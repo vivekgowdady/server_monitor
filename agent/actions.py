@@ -206,7 +206,7 @@ def docker_restart(target: dict) -> str:
     return f"Restarted container '{want}' ({match['Id'][:12]})."
 
 
-# ── agent update (pushed from InfraPulse, Linux, opt-in) ─────────────────────
+# ── agent update (pushed from InfraPulse, opt-in) ────────────────────────────
 #
 # INFRAPULSE_UPDATES=1 and INFRAPULSE_UPDATE_KEY (the server's Ed25519 public key,
 # pinned by the installer) switch it on. The server sends a manifest
@@ -215,6 +215,12 @@ def docker_restart(target: dict) -> str:
 # downloads each file and checks its hash, test-imports the new code, keeps a
 # backup, swaps the files and restarts itself. If the new agent can't start
 # and report within a few tries, the backup is put back (boot_check).
+#
+# Windows (the packaged InfraPulseAgent.exe; opt-in and key in agent.json):
+# the manifest lists the exe's SHA-256. The new exe is downloaded next to the
+# running one, test-run (--self-test), then swapped in (a running exe can be
+# renamed), and a small helper script restarts it. If the new exe hasn't sent a
+# report within WIN_CONFIRM_MINUTES, the helper stops it and puts the old one back.
 
 AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILES = ("agent.py", "hwinfo.py", "appmon.py", "logmon.py", "inventory.py", "actions.py")
@@ -224,7 +230,12 @@ UPDATE_MAX_AGE_SECS = 30 * 60
 MAX_BOOTS = 3
 UPDATE_KEY = (os.getenv("INFRAPULSE_UPDATE_KEY") or "").strip()
 UPDATES_ON = (os.getenv("INFRAPULSE_UPDATES") or "").strip().lower() in ("1", "true", "yes", "on")
-_ctx = {"api_url": "", "headers": {}, "table_name": "", "restart": False}
+_ctx = {"api_url": "", "headers": {}, "table_name": "", "restart": False, "confirm_checked": False}
+FROZEN = getattr(sys, "frozen", False)
+PLATFORM = "windows" if IS_WIN and FROZEN else "linux"   # from source (also on Windows) = the Python files
+WIN_EXE_NAME = "InfraPulseAgent.exe"
+WIN_CONFIRM_MINUTES = 5
+_exe_version: dict = {}
 
 
 def _file_hash(path: str) -> str:
@@ -240,8 +251,21 @@ def version_of(hashes: dict) -> str:
 
 
 def current_version() -> str | None:
-    if getattr(sys, "frozen", False):
-        return None                                   # Windows exe: updated by reinstalling for now
+    if FROZEN:
+        if not IS_WIN:
+            return None
+        exe = os.path.abspath(sys.executable)
+        if exe not in _exe_version:                   # the exe doesn't change while it runs: hash it once
+            import hashlib  # noqa: PLC0415
+            h = hashlib.sha256()
+            try:
+                with open(exe, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+            except OSError:
+                return None
+            _exe_version[exe] = h.hexdigest()[:12]
+        return _exe_version[exe]
     try:
         return version_of({n: _file_hash(os.path.join(AGENT_DIR, n)) for n in AGENT_FILES})
     except OSError:
@@ -261,7 +285,8 @@ def _verifier():
 
 
 def updates_supported() -> bool:
-    return UPDATES_ON and not IS_WIN and not getattr(sys, "frozen", False) and _verifier() is not None
+    platform_ok = PLATFORM == "windows" or (not IS_WIN and not FROZEN)
+    return UPDATES_ON and platform_ok and _verifier() is not None
 
 
 def check_manifest(target: dict, table_name: str, now: float, key=None) -> dict:
@@ -286,25 +311,35 @@ def check_manifest(target: dict, table_name: str, now: float, key=None) -> dict:
         raise Refused("the update has no issue time.") from None
     if now - issued > UPDATE_MAX_AGE_SECS or issued - now > 300:
         raise Refused("the update is too old (or from the future); push it again.")
+    if manifest.get("platform", "linux") != PLATFORM:
+        raise Refused(f"the update is for {manifest.get('platform', 'linux')}, this agent is the {PLATFORM} one.")
     files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) != set(AGENT_FILES) or \
+    expected = {WIN_EXE_NAME} if PLATFORM == "windows" else set(AGENT_FILES)
+    if not isinstance(files, dict) or set(files) != expected or \
             not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in files.values()):
         raise Refused("the update's file list isn't what this agent expects.")
-    if version_of(files) != manifest.get("version"):
+    version = files[WIN_EXE_NAME][:12] if PLATFORM == "windows" else version_of(files)
+    if version != manifest.get("version"):
         raise Refused("the update's version doesn't match its files.")
     return manifest
 
 
+def _state_path() -> str:
+    # Windows: next to the exe (Program Files for server mode), never in the shared ProgramData folder.
+    return os.path.abspath(sys.executable) + ".update.json" if PLATFORM == "windows" else STATE_FILE
+
+
 def _write_state(state: dict | None) -> None:
+    path = _state_path()
     if state is None:
         try:
-            os.remove(STATE_FILE)
+            os.remove(path)
         except FileNotFoundError:
             pass
         return
-    with open(STATE_FILE + ".new", "w") as f:
+    with open(path + ".new", "w") as f:
         json.dump(state, f)
-    os.replace(STATE_FILE + ".new", STATE_FILE)
+    os.replace(path + ".new", path)
 
 
 def _restore_backup() -> None:
@@ -323,6 +358,8 @@ def agent_update(target: dict) -> str:
     manifest = check_manifest(target, _ctx["table_name"], time.time())
     if manifest["version"] == current_version():
         return f"Already on version {manifest['version']}."
+    if PLATFORM == "windows":
+        return _update_windows(manifest)
     stage = tempfile.mkdtemp(prefix="update-", dir=AGENT_DIR)
     try:
         for n, want in manifest["files"].items():
@@ -353,15 +390,123 @@ def agent_update(target: dict) -> str:
     return f"Updated from {old or 'unknown'} to {manifest['version']}; the agent is restarting."
 
 
+def _win_paths() -> dict:
+    exe = os.path.abspath(sys.executable)
+    d = os.path.dirname(exe)
+    return {"exe": exe, "new": os.path.join(d, "InfraPulseAgent.new.exe"), "old": os.path.join(d, "InfraPulseAgent.old.exe"),
+            "bad": os.path.join(d, "InfraPulseAgent.failed.exe"), "helper": os.path.join(d, "InfraPulseAgent.update.ps1")}
+
+
+def _smoke_windows(path: str) -> subprocess.CompletedProcess:
+    return subprocess.run([path, "--self-test"], capture_output=True, text=True, errors="replace", timeout=180,
+                          creationflags=_NO_WINDOW)
+
+
+def _update_windows(manifest: dict) -> str:
+    import hashlib  # noqa: PLC0415
+    p = _win_paths()
+    want = manifest["files"][WIN_EXE_NAME]
+    h = hashlib.sha256()
+    try:
+        r = _http.get(f"{_ctx['api_url']}/agent/files/{WIN_EXE_NAME}", headers=_ctx["headers"], timeout=120, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f"could not download {WIN_EXE_NAME} (HTTP {r.status_code})")
+        with open(p["new"], "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != want:
+            raise Refused(f"{WIN_EXE_NAME} doesn't match the signed manifest; nothing was changed.")
+        smoke = _smoke_windows(p["new"])
+        if smoke.returncode != 0:
+            raise RuntimeError("the new agent didn't start in a test run: " + (smoke.stderr or smoke.stdout or f"exit {smoke.returncode}")[-1500:])
+    except BaseException:
+        try:
+            os.remove(p["new"])
+        except OSError:
+            pass
+        raise
+    old_version = current_version()
+    for leftover in (p["old"], p["bad"]):
+        try:
+            os.remove(leftover)
+        except OSError:
+            pass
+    os.replace(p["exe"], p["old"])                     # Windows lets a running exe be renamed, not overwritten
+    try:
+        os.replace(p["new"], p["exe"])
+    except OSError:
+        os.replace(p["old"], p["exe"])
+        raise
+    _write_state({"version": manifest["version"], "from": old_version, "at": time.time()})
+    _ctx["restart"] = True
+    return (f"Updated from {old_version or 'unknown'} to {manifest['version']}; the agent is restarting "
+            f"(the old version comes back if the new one doesn't report within {WIN_CONFIRM_MINUTES} minutes).")
+
+
+def _ps(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def win_helper_script(pid: int, server_mode: bool) -> str:
+    """PowerShell that restarts the agent after this process exits, and rolls back if the update isn't confirmed."""
+    p = _win_paths()
+    state = _state_path()
+    start = "schtasks /Run /TN InfraPulseAgent | Out-Null" if server_mode else \
+        f"Start-Process -FilePath {_ps(p['exe'])} -ArgumentList '--minimized'"
+    lines = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        f"Wait-Process -Id {int(pid)} -Timeout 60",
+        "Start-Sleep -Seconds 3",
+        start,
+        f"$end = (Get-Date).AddMinutes({WIN_CONFIRM_MINUTES})",
+        "while ((Get-Date) -lt $end) {",
+        f"  if (-not (Test-Path -LiteralPath {_ps(state)})) {{ Remove-Item -LiteralPath $PSCommandPath -Force; exit }}",
+        "  Start-Sleep -Seconds 10",
+        "}",
+        "# Not confirmed: stop the new version and put the old one back.",
+        f"Get-Process | Where-Object {{ $_.Path -eq {_ps(p['exe'])} }} | Stop-Process -Force",
+        "Start-Sleep -Seconds 3",
+        f"Move-Item -LiteralPath {_ps(p['exe'])} -Destination {_ps(p['bad'])} -Force",
+        f"Move-Item -LiteralPath {_ps(p['old'])} -Destination {_ps(p['exe'])} -Force",
+        f"Remove-Item -LiteralPath {_ps(state)} -Force",
+        start,
+        "Remove-Item -LiteralPath $PSCommandPath -Force",
+    ]
+    crlf = chr(13) + chr(10)
+    return crlf.join(lines) + crlf
+
+
+def _restart_windows() -> None:
+    p = _win_paths()
+    with open(p["helper"], "w", encoding="utf-8") as f:
+        f.write(win_helper_script(os.getpid(), "--background" in sys.argv))
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", p["helper"]]
+    flags = 0x00000008 | 0x00000200 | _NO_WINDOW          # detached, own process group, no window
+    try:
+        subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)   # break away from the task's job if allowed
+    except OSError:
+        subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    log.info("🔄 Restarting with the updated agent…")
+    logging.shutdown()
+    os._exit(0)
+
+
 def restart_self() -> None:
     """Replace this process with the new agent (same PID: systemd, OpenRC and the cron fallback all keep it)."""
+    if PLATFORM == "windows":
+        _restart_windows()
+        return
     log.info("🔄 Restarting with the updated agent…")
     logging.shutdown()
     os.execv(sys.executable, [sys.executable, os.path.join(AGENT_DIR, "agent.py"), *sys.argv[1:]])
 
 
 def boot_check() -> None:
-    """At start-up after an update: count the start; after MAX_BOOTS without a successful report, roll back."""
+    """At start-up after an update: count the start; after MAX_BOOTS without a successful report, roll back.
+    (Windows: the helper script started by the update does this.)"""
+    if PLATFORM == "windows":
+        return
     try:
         with open(STATE_FILE) as f:
             st = json.load(f)
@@ -378,9 +523,18 @@ def boot_check() -> None:
 
 
 def update_confirmed() -> None:
-    """The updated agent sent a report: the update stays."""
-    if os.path.exists(STATE_FILE):
+    """The updated agent sent its first report: the update stays. Only once per process, so the old
+    process (which reported long ago) can never confirm an update it just installed."""
+    if _ctx["confirm_checked"]:
+        return
+    _ctx["confirm_checked"] = True
+    if os.path.exists(_state_path()):
         _write_state(None)
+        if PLATFORM == "windows":
+            try:
+                os.remove(_win_paths()["old"])
+            except OSError:
+                pass
         log.info("🔄 Agent update confirmed (version %s).", current_version())
 
 

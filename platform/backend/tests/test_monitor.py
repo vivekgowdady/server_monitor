@@ -179,7 +179,8 @@ def test_tick_does_nothing_until_switched_on(db_session):
 def test_tick_runs_everything_when_on(db_session):
     _on(db_session)
     pinged, purged, checked = [], [], []
-    with ThreadPoolExecutor(4) as pool:
+    # One worker: the tests share a single in-memory SQLite connection, which threads can't use at the same time.
+    with ThreadPoolExecutor(1) as pool:
         assert monitor.tick(db_session, pool, monitor.Schedule(),
                             ping=lambda ip, port: pinged.append(ip) or True,
                             connect=lambda w: checked.append(w["id"]) or (_ for _ in ()).throw(RuntimeError("x")),

@@ -7,6 +7,7 @@ import re
 import time
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -20,6 +21,12 @@ PARAMS = {"table": "machine_allowed_one", "table_name": "machine_allowed_one", "
 PG_ONLY = ("cursor_factory", "to_regclass")
 # Routes that only make sense for a browser redirect or stream forever.
 SKIP = re.compile(r"^/api/events$|/(stream|sse)(/|$)|/auth/google")
+
+
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch):
+    # Without a key, routes that store secrets answer 503 on purpose; don't depend on the machine's .env.
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 
 def _url(path: str) -> str:

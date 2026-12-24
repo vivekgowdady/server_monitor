@@ -7,8 +7,9 @@ tickets, tells the right person, and keeps the history for reports.
 ![InfraPulse home dashboard](platform/frontend/public/docs/home.jpg)
 
 <details>
-<summary>More screenshots: server details, incidents</summary>
+<summary>More screenshots: topology, server details, incidents</summary>
 
+![Topology map](platform/frontend/public/docs/topology.jpg)
 ![Server details](platform/frontend/public/docs/server-detail.jpg)
 ![Incidents](platform/frontend/public/docs/incidents.jpg)
 

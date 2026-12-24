@@ -80,3 +80,27 @@ def test_summary(client, db_session):
     assert s["by_server"][0]["errors"] == 1
     assert sum(p["errors"] + p["warnings"] for p in s["timeline"]) == 3
     assert {a["app"] for a in s["by_app"]} == {"nginx", "cam", "Disk"}
+
+
+def test_paging_keeps_entries_sent_late(client, db_session):
+    """A backfilled entry gets a newer id but an older time: paging on (ts, id) still returns it."""
+    now = datetime.now(timezone.utc)
+    with db_session() as s:
+        for i, mins in enumerate((1, 2, 3)):
+            s.add(LogEntry(ts=now - timedelta(minutes=mins), server_table="machine_allowed_one", source="journal",
+                           app="a", level="error", message=f"live {i}"))
+        s.commit()
+        s.add(LogEntry(ts=now - timedelta(minutes=10), server_table="machine_allowed_one", source="journal",
+                       app="a", level="error", message="backfilled"))   # inserted last, oldest time
+        s.commit()
+    login(client, "admin", "Admin@123")
+    first = client.get("/api/logs?limit=2").json()["entries"]
+    seen = [e["message"] for e in first]
+    last = first[-1]
+    while True:
+        page = client.get("/api/logs", params={"limit": 2, "before_id": last["id"], "before_ts": last["ts"]}).json()
+        seen += [e["message"] for e in page["entries"]]
+        if not page["has_more"]:
+            break
+        last = page["entries"][-1]
+    assert seen == ["live 0", "live 1", "live 2", "backfilled"]

@@ -18,6 +18,7 @@ from app.api.deps import current_user
 from app.api.dvr import allowed_hospitals
 from app.api.incidents import visible
 from app.api.servers import allowed_tables, raw_cursor
+from app.core.access import pages_of
 from app.core.db import get_db
 from app.models.incident import SEVERITIES, Incident
 from app.models.user import User
@@ -38,9 +39,9 @@ def _servers(db: Session, user: User, cur) -> dict | None:
     cur.execute("SELECT alert_type, threshold FROM alert_config")
     th = {r["alert_type"]: r["threshold"] for r in cur.fetchall()}
     limits = {"cpu": th.get("cpu") or 90, "ram": th.get("ram") or 90, "disk": th.get("disk") or 85}
-    cur.execute("""SELECT table_name, system_name, location, status, last_seen, os_type
+    cur.execute("""SELECT table_name, system_name, location, status, last_seen, os_type, report_interval
                    FROM machine_registry ORDER BY last_seen DESC NULLS LAST""")
-    rows = [{**r, "status": m.effective_status(r["last_seen"])} for r in cur.fetchall()
+    rows = [{**r, "status": m.status_of(r)} for r in cur.fetchall()
             if allowed is None or r["table_name"] in allowed]
 
     fleet, attention = [], []
@@ -128,7 +129,7 @@ def _incidents(db: Session, user: User) -> dict:
     trend = {s: [0] * TREND_DAYS for s in SEVERITIES}
     for opened, sev, _ in db.execute(q):
         opened = opened if opened.tzinfo else opened.replace(tzinfo=timezone.utc)
-        i = (opened.astimezone().date() - days[0]).days
+        i = (opened.astimezone(timezone.utc).date() - days[0]).days      # same (UTC) days as `since` and `days`
         if 0 <= i < TREND_DAYS and sev in trend:
             trend[sev][i] += 1
     active = [r[0] for r in db.execute(active_q)]
@@ -139,7 +140,8 @@ def _incidents(db: Session, user: User) -> dict:
 @router.get("")
 def home(db: Session = Depends(get_db), user: User = Depends(current_user)):
     cur = raw_cursor(db)
-    out = {"servers": _servers(db, user, cur), "incidents": _incidents(db, user)}
+    out = {"servers": _servers(db, user, cur),
+           "incidents": _incidents(db, user) if "incidents" in pages_of(user) else None}
     for key, fn in (("dvr", lambda: _dvr(db, user, cur)), ("dbmon", lambda: _dbmon(user, cur))):
         cur.execute("SAVEPOINT home_part")
         try:

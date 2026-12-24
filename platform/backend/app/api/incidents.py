@@ -48,16 +48,16 @@ from sqlalchemy import and_, case, false, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
-from app.core.access import require_actor
+from app.core.access import require_actor, require_page
 from app.core.db import get_db
-from app.models.incident import (LINK_KINDS, PRIORITIES, RULE_LABELS, SEVERITIES, SEVERITY_RANK, TICKET_TYPES, TYPE_LABELS,
+from app.models.incident import (LINK_KINDS, RULE_LABELS, SEVERITIES, SEVERITY_RANK, TICKET_TYPES, TYPE_LABELS,
                                  Incident, IncidentEvent, NotificationLog, TicketAttachment, TicketCategory, TicketLink,
                                  TicketTask, TicketTeam, TicketTemplate, TicketTimeLog, TicketWatcher)
 from app.models.user import User
 from app.services import ticket_rules as rules
 from app.services import tickets as tk
 
-router = APIRouter(prefix="/incidents", tags=["incidents"])
+router = APIRouter(prefix="/incidents", tags=["incidents"], dependencies=[Depends(require_page("incidents"))])
 
 SOURCES = ("server", "dvr", "dbmon", "check", "cloud", "backup", "security", "database", "network", "virtualization",
            "slo", "asset", "ticket")
@@ -222,7 +222,8 @@ def visible(db: Session, user: User):
         return None
     parts = [Incident.source == "ticket"]                # tickets people create: everyone with Incidents
     if user.can_view_servers:
-        tables = [r[0] for r in db.execute(text("SELECT table_name FROM user_server_access WHERE user_id = :u"), {"u": user.id})]
+        from app.api.servers import allowed_tables  # noqa: PLC0415  (servers given one by one, by organization or department)
+        tables = sorted(allowed_tables(db, user) or ())
         if tables:
             parts.append(and_(Incident.source.in_(("server", "security", "asset")), Incident.server_table.in_(tables)))
         # SLOs: a server's only with access to that server; endpoint / backup SLOs like their pages.

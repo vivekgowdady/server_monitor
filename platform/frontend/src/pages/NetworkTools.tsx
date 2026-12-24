@@ -134,7 +134,10 @@ function DeviceDetail({ id, admin, onEdit }: { id: number; admin: boolean; onEdi
   const [d, setD] = useState<Detail | null>(null);
   const [hours, setHours] = useState(24);
   const [pick, setPick] = useState<number | null>(null);
-  useEffect(() => { api<Detail>(`/network/snmp/${id}?hours=${hours}`).then(setD).catch(() => setD(null)); }, [id, hours]);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    api<Detail>(`/network/snmp/${id}?hours=${hours}`).then((x) => { setD(x); setErr(""); }).catch((e) => setErr(e instanceof Error ? e.message : "Could not load the device"));
+  }, [id, hours]);
   const shown = pick ?? d?.watched[0] ?? d?.ifaces.find((i) => i.oper === "up")?.index ?? null;
   const series = useMemo<Series[]>(() => {
     if (!d || shown == null) return [];
@@ -143,7 +146,7 @@ function DeviceDetail({ id, admin, onEdit }: { id: number; admin: boolean; onEdi
             { name: "Out", color: "--series-2", data: d.samples.map((s) => [Date.parse(s.ts), s.up ? s.ifaces[k]?.[1] ?? null : null]) }];
   }, [d, shown]);
   const cpu = useMemo<Series[]>(() => (d ? [{ name: "CPU", color: "--series-3", area: true, data: d.samples.map((s) => [Date.parse(s.ts), s.cpu_pct]) }] : []), [d]);
-  if (!d) return <div className="text-muted" style={{ padding: 12 }}>Loading…</div>;
+  if (!d) return <div className="text-muted" style={{ padding: 12, ...(err ? { color: "var(--red)" } : {}) }}>{err || "Loading…"}</div>;
   return (
     <div style={{ padding: "6px 4px 14px" }}>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>

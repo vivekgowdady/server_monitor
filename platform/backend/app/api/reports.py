@@ -21,7 +21,7 @@ from app.core.access import require_page
 from app.core.db import get_db
 from app.models.user import User
 from app.services import reports as r
-from app.services.metrics import effective_status
+from app.services.metrics import status_of
 
 router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(require_page("reports"))])
 
@@ -62,10 +62,10 @@ def options(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         cur.execute("SELECT table_name, system_name, location, status FROM machine_registry ORDER BY system_name, location")
         rows = cur.fetchall()
     servers = [dict(x) for x in rows if allowed is None or x["table_name"] in allowed]
-    cur.execute("SELECT table_name, last_seen FROM machine_registry")
-    seen = {r["table_name"]: r["last_seen"] for r in cur.fetchall()}
+    cur.execute("SELECT table_name, last_seen, report_interval FROM machine_registry")
+    seen = {r["table_name"]: r for r in cur.fetchall()}
     for s in servers:
-        s["status"] = effective_status(seen.get(s["table_name"]))
+        s["status"] = status_of(seen.get(s["table_name"]) or {})
     return {"servers": servers, "metrics": [{"id": k, "label": v} for k, v in r.METRICS],
             "sections": [{"id": k, "label": v} for k, v in r.DOC_SECTIONS],
             "intervals": [{"id": k, "label": v} for k, v, _ in r.INTERVAL_CHOICES],

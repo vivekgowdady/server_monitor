@@ -73,7 +73,7 @@ function SetupPanel({ onClose }: { onClose: () => void }) {
   const pre = { fontSize: 11, background: "var(--bg3)", padding: 10, borderRadius: 10, overflowX: "auto" as const, margin: "4px 0 0" };
 
   return (
-    <div className="panel">
+    <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head">
         <div><div className="panel-title">How to send traces</div>
           <div className="panel-sub">Any OpenTelemetry SDK or Collector, over OTLP/HTTP with JSON encoding</div></div>
@@ -170,7 +170,7 @@ function Waterfall({ id, back }: { id: string; back: () => void }) {
   const selected = t?.spans.find((s) => s.span_id === sel);
   const total = Math.max(t?.duration_ms ?? 1, 0.001);
   return (
-    <div className="panel">
+    <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
         <div><div className="panel-title">{t ? `${t.root.service} · ${t.root.name}` : "Trace"}</div>
           <div className="panel-sub mono">{id}</div></div>
@@ -238,7 +238,7 @@ function TraceList({ service, minutes, open }: { service: string; minutes: numbe
     api<{ traces: Span[] }>(`/traces?${p}`).then((r) => setRows(r.traces)).catch((e) => setErr(e.message));
   }, [service, minutes, mode, op]);
   return (
-    <div className="panel">
+    <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
         <div><div className="panel-title">Traces</div><div className="panel-sub">Click one to see its spans{op ? ` · ${op}` : ""}</div></div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -270,7 +270,7 @@ function ServiceDetail({ name, minutes, open, back }: { name: string; minutes: n
   ] : [], [d]);
   const s = d?.summary;
   return <>
-    <div className="panel">
+    <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head">
         <div><div className="panel-title">{name}</div><div className="panel-sub">Requests are server / consumer spans and trace roots</div></div>
         <button className="btn btn-ghost btn-sm" onClick={back}>All services</button>
@@ -356,7 +356,7 @@ export default function Traces() {
       {err && <div className="flash-messages"><div className="flash danger">{err}</div></div>}
       {showHelp && <SetupPanel onClose={() => setHelp(false)} />}
 
-      <div className="panel" style={{ paddingTop: 10, paddingBottom: 10 }}>
+      <div className="panel" style={{ paddingTop: 10, paddingBottom: 10, marginBottom: 14 }}>
         <div className="panel-head" style={{ marginBottom: 0, flexWrap: "wrap", gap: 10 }}>
           <div className="filter-chips">
             {RANGES.map(([m, l]) => <button key={m} type="button" className={`fchip${minutes === m ? " active" : ""}`} onClick={() => set({ minutes: String(m) })}>{l}</button>)}
@@ -379,7 +379,7 @@ export default function Traces() {
               <div className="kpi-value" style={{ fontSize: 18, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{totals.worst?.name ?? "—"}</div>
               <div className="kpi-sub">{totals.worst ? `p95 ${fmtMs(totals.worst.p95_ms)}` : "no requests"}</div></div>
           </div>
-          <div className="panel">
+          <div className="panel" style={{ marginBottom: 14 }}>
             <div className="panel-head"><div><div className="panel-title">Services</div><div className="panel-sub">Click a service for its operations and traces</div></div></div>
             {!data ? <div className="text-muted">Loading…</div> : !data.services.length
               ? <div className="empty-chart" style={{ minHeight: 120 }}>No traces in this range.<button className="btn btn-ghost btn-sm" onClick={() => setHelp(true)}>How to send traces</button></div>

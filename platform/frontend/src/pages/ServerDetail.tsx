@@ -1104,7 +1104,7 @@ export default function ServerDetail() {
         </div>
       )}
 
-      <SystemDetails sys={live?.system ?? null} cores={live?.cpu_per_core.length ?? 0} ramUsed={live?.ram_used_gb ?? null} />
+      <SystemDetails sys={live?.system ?? null} cores={live?.cpu_per_core?.length ?? 0} ramUsed={live?.ram_used_gb ?? null} />
       <DockerCard docker={live?.docker ?? null} at={live?.apps_at ?? null} />
       <ServicesCard svc={live?.services ?? null} at={live?.apps_at ?? null} />
       <RecentLogsCard table={table} />

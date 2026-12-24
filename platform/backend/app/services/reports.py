@@ -81,7 +81,7 @@ def _fmt_gpu(latest):
     parts = []
     for g in json_list((latest or {}).get("gpu_info")):
         bit = str(g.get("name", "GPU"))
-        load, temp = g.get("gpu_percent", g.get("load_percent")), g.get("temperature")
+        load, temp = g.get("gpu_percent", g.get("load_percent")), g.get("temperature", g.get("temp_c"))
         if load is not None:
             bit += f" {load}%"
         if temp is not None:

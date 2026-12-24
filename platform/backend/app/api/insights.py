@@ -224,7 +224,7 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         t = r["table_name"]
         if allowed is not None and t not in allowed:
             continue
-        st = m.effective_status(r["last_seen"])
+        st = m.status_of(r)
         status = "up" if st == "online" else "down"
         site(r["location"])["nodes"].append({"type": "server", "name": r["system_name"], "status": status,
                                              "detail": st, "link": f"/servers/{t}"})
@@ -233,6 +233,8 @@ def topology(db: Session = Depends(get_db), user: User = Depends(servers_user)):
         facts = _server_facts(cur, t) if cur is not None and m.TABLE_RE.match(t or "") else {"nets": [], "pm2": 0, "containers": 0, "ports": [], "os": None, "metrics": {}}
         nodes[sid]["metrics"] = facts["metrics"]
         public_ip = r.get("public_ip")
+        if str(public_ip or "").strip().lower() in ("", "unknown", "none"):
+            public_ip = None                            # the agent couldn't look it up: not a shared address
         for k in (r.get("hostname"), r.get("system_name"), public_ip, *[x["ip"] for x in facts["nets"]]):
             if k:
                 by_ip.setdefault(str(k).lower(), sid)
@@ -441,14 +443,14 @@ def traffic(server: str | None = None, db: Session = Depends(get_db), user: User
     pg = db.bind.dialect.name == "postgresql"
     cur = raw_cursor(db) if pg else None
     servers, ip_index = [], {}
-    for r in db.execute(text("SELECT table_name, system_name, location, public_ip, hostname, last_seen FROM machine_registry "
+    for r in db.execute(text("SELECT table_name, system_name, location, public_ip, hostname, last_seen, report_interval FROM machine_registry "
                              "ORDER BY system_name")).mappings():
         t = r["table_name"]
         if (allowed is not None and t not in allowed) or not m.TABLE_RE.match(t or ""):
             continue
         facts = _server_facts(cur, t) if cur is not None else {"nets": [], "metrics": {}}
         me = {"table_name": t, "name": r["system_name"], "site": (r["location"] or "").strip() or "Unassigned",
-              "status": "up" if m.effective_status(r["last_seen"]) == "online" else "down",
+              "status": "up" if m.status_of(r) == "online" else "down",
               "public_ip": r["public_ip"] if r["public_ip"] not in (None, "", "unknown") else None,
               "ips": [x["ip"] for x in facts["nets"]], "rx_kbs": facts["metrics"].get("rx_kbs"), "tx_kbs": facts["metrics"].get("tx_kbs")}
         servers.append(me)

@@ -31,7 +31,7 @@ def fleet(cur, allowed: set[str] | None) -> list[dict]:
     cur=None (not PostgreSQL, i.e. the test database) means no machine tables."""
     if cur is None:
         return []
-    cur.execute("SELECT system_name, location, table_name, os_type, last_seen FROM machine_registry ORDER BY system_name, location")
+    cur.execute("SELECT system_name, location, table_name, os_type, last_seen, report_interval FROM machine_registry ORDER BY system_name, location")
     out = []
     for r in cur.fetchall():
         t = r["table_name"] or ""
@@ -45,7 +45,7 @@ def fleet(cur, allowed: set[str] | None) -> list[dict]:
             cur.execute("ROLLBACK TO SAVEPOINT inv")
             inv, at = None, None
         out.append({"table_name": t, "system_name": r["system_name"], "location": r["location"], "os_type": r["os_type"],
-                    "status": m.effective_status(r["last_seen"]), "inventory": inv, "collected_at": at})
+                    "status": m.status_of(r), "inventory": inv, "collected_at": at})
     return out
 
 

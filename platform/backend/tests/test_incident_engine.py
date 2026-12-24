@@ -233,3 +233,51 @@ def test_deliver_retries_once_then_reports(monkeypatch):
     m = notify.Message(kind="test", incident_id=None, severity="info", title="t", detail="", status="test", opened_at="")
     assert "unreachable" in notify.deliver("slack", {"webhook_url": "https://s"}, m)
     assert len(calls) == 2
+
+
+def test_failed_first_notice_is_retried_and_escalation_still_happens(db, key_env):
+    add_channel(db, "ops")
+    s = eng.EngineSettings(escalate_minutes=15)
+    assert [o.kind for o in cycle(db, [cond()], T0, s)] == ["opened"]
+    # The send failed: notified_at stays empty. Too soon to retry…
+    assert cycle(db, [cond()], T0 + timedelta(minutes=2), s) == []
+    # …then retried every few minutes, and escalated by age even though nobody was told yet.
+    assert [o.kind for o in cycle(db, [cond()], T0 + timedelta(minutes=6), s)] == ["opened"]
+    assert cycle(db, [cond()], T0 + timedelta(minutes=8), s) == []
+    assert sorted(o.kind for o in cycle(db, [cond()], T0 + timedelta(minutes=16), s)) == ["escalation", "opened"]
+    # No retries a day later.
+    late = T0 + timedelta(hours=25)
+    assert cycle(db, [cond()], late, s) == []
+
+
+def test_no_retry_when_no_channel_would_take_it(db):
+    cycle(db, [cond()], T0)
+    assert cycle(db, [cond()], T0 + timedelta(minutes=10)) == []
+
+
+def test_reminders_stop_when_maintenance_starts_after_opening(db):
+    s = eng.EngineSettings(renotify_minutes=30, escalate_minutes=15)
+    cycle(db, [cond()], T0, s)
+    incidents(db)[0].notified_at = T0
+    db.commit()
+    w = MaintenanceWindow(title="Patch", starts_at=T0 + timedelta(minutes=5), ends_at=T0 + timedelta(hours=2),
+                          scope="server", server_table="machine_a", created_at=T0)
+    during = eng.EngineSettings(renotify_minutes=30, escalate_minutes=15, windows=[w])
+    for m in (16, 31, 61):
+        assert cycle(db, [cond()], T0 + timedelta(minutes=m), during) == []
+    off = eng.EngineSettings(master_enabled=False, renotify_minutes=30, escalate_minutes=15)
+    assert cycle(db, [cond()], T0 + timedelta(minutes=90), off) == []          # alerts switched off: quiet too
+    after = T0 + timedelta(hours=3)
+    assert sorted(o.kind for o in cycle(db, [cond()], after, s)) == ["escalation", "reminder"]
+
+
+def test_failed_log_collector_does_not_close_log_incidents(db):
+    k = "server:machine_a:logerrors"
+    c = eng.Condition(key=k, rule="log_errors", source="server", title="Errors", detail="d", active=True,
+                      server_table="machine_a")
+    cycle(db, [c], T0, ok=("server", "logs"))
+    assert incidents(db)[0].status == "open"
+    cycle(db, [], T0 + timedelta(minutes=1), ok=("server",))      # the log query failed this time
+    assert incidents(db)[0].status == "open"
+    cycle(db, [], T0 + timedelta(minutes=2), ok=("server", "logs"))
+    assert incidents(db)[0].status == "resolved"

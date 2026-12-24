@@ -150,3 +150,14 @@ def test_regenerate_agent_key(client):
     k = client.post("/api/settings/agent-key/regenerate", headers=HDR).json()["agent_api_key"]
     assert len(k) >= 40 and k != "old-key"
     assert client.get("/api/settings").json()["agent_api_key"] == k
+
+
+def test_profile_password_guessing_is_rate_limited(client):
+    from tests.test_auth import login
+    login(client, "viewer", "Viewer@123")
+    codes = [client.put("/api/profile", json={"current_password": f"wrong{i}", "email": "v2@example.com"},
+                        headers=HDR).status_code for i in range(12)]
+    assert codes[0] == 400 and codes[-1] == 429
+    # Even the right password waits until the window passes.
+    assert client.put("/api/profile", json={"current_password": "Viewer@123", "email": "v2@example.com"},
+                      headers=HDR).status_code == 429

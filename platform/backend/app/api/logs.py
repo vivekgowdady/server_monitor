@@ -84,11 +84,19 @@ def _server_names(db: Session) -> dict[str, dict]:
 def list_logs(
     server: str | None = None, level: str = "warning", source: str | None = None, q: str | None = None,
     hours: int = Query(24, ge=1), start: str | None = None, end: str | None = None,
-    before_id: int | None = Query(None, ge=1), limit: int = Query(100, ge=1, le=500),
+    before_id: int | None = Query(None, ge=1), before_ts: str | None = None, limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db), user: User = Depends(servers_user),
 ):
     where, _, _ = _filters(db, user, server, level, source, q, hours, start, end)
-    if before_id:
+    if before_id and before_ts:
+        # Keyset on the sort order (ts, id): entries sent late (backfill, resent queue) have newer ids
+        # but older times, so paging on id alone would skip them.
+        try:
+            t = datetime.fromisoformat(before_ts.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(422, "before_ts isn't a date/time")
+        where.append(or_(LogEntry.ts < t, and_(LogEntry.ts == t, LogEntry.id < before_id)))
+    elif before_id:
         where.append(LogEntry.id < before_id)
     rows = db.scalars(select(LogEntry).where(and_(*where)).order_by(LogEntry.ts.desc(), LogEntry.id.desc())
                       .limit(limit + 1)).all()

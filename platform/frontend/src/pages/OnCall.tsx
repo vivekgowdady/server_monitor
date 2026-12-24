@@ -184,11 +184,11 @@ export default function OnCall() {
         {edits && <button className="btn btn-primary" onClick={() => setEdit({ name: "", timezone: "Asia/Kolkata", rotation: "weekly", handoff_hour: 9, handoff_weekday: 0, start_date: today(), members: [] })}>+ New schedule</button>}
       </div>
       {flash && <div className="flash-messages"><div className={`flash ${flash.kind}`}>{flash.msg}</div></div>}
-      {d && d.schedules.length === 0 && <div className="panel"><div className="empty-chart" style={{ minHeight: 160 }}><b>No on-call schedules</b>
+      {d && d.schedules.length === 0 && <div className="panel" style={{ marginBottom: 14 }}><div className="empty-chart" style={{ minHeight: 160 }}><b>No on-call schedules</b>
         {edits ? "Create one, then add an \"On-call person\" channel so incidents reach whoever is on call." : "An admin hasn't set up on-call yet."}</div></div>}
 
       {d?.schedules.map((s) => (
-        <div key={s.id} className="panel">
+        <div key={s.id} className="panel" style={{ marginBottom: 14 }}>
           <div className="panel-head">
             <div><div className="panel-title">{s.name}</div>
               <div className="panel-sub">{s.rotation === "weekly" ? `Weekly, ${DAYS[s.handoff_weekday]}` : "Daily"} at {pad(s.handoff_hour)}:00 · {s.timezone} · {s.members.length} {s.members.length === 1 ? "person" : "people"}</div></div>
@@ -229,7 +229,7 @@ export default function OnCall() {
       ))}
 
       {d && inRota.size > 0 && (
-        <div className="panel">
+        <div className="panel" style={{ marginBottom: 14 }}>
           <div className="panel-head"><div><div className="panel-title">How to reach them</div>
             <div className="panel-sub">SMS and WhatsApp go to the phone on each person's profile.</div></div></div>
           <div className="table-wrap"><table>

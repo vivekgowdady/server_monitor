@@ -121,8 +121,15 @@ export default function IncidentDetail() {
   const [cfEdit, setCfEdit] = useState<CustomValues | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(() => api<Detail>(`/incidents/${id}`).then((x) => { setD(x); setError(""); })
-    .catch((e) => setFatal({ status: e instanceof ApiError ? e.status : 0, msg: e.message })), [id]);
+  // A failed poll once the ticket is showing (backend restart, network blip) is a passing error, not a dead page.
+  const loaded = useRef(false);
+  useEffect(() => { loaded.current = false; setD(null); setFatal(null); }, [id]);
+  const load = useCallback(() => api<Detail>(`/incidents/${id}`).then((x) => { loaded.current = true; setD(x); setError(""); setFatal(null); })
+    .catch((e) => {
+      const status = e instanceof ApiError ? e.status : 0;
+      if (loaded.current && status !== 403 && status !== 404) setError(e.message);
+      else setFatal({ status, msg: e.message });
+    }), [id]);
   usePoll(load, 15000);
   useLive("incidents", load);
   useEffect(() => {

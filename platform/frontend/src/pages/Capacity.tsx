@@ -55,7 +55,7 @@ export default function Capacity() {
           <div className="kpi-value">{rows ? n.learning : "—"}</div><div className="kpi-sub">under 6 hours of history</div></div>
       </div>
 
-      <div className="panel">
+      <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="filter-chips">
             {([["growing", `Growing (${n.growing})`], ["soon", `Full within 30 days (${n.month})`], ["all", `All (${all.length})`]] as const).map(([k, l]) => (

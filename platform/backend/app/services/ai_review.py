@@ -62,11 +62,11 @@ def _safe(cur, fn, default):
 
 
 def collect(cur, with_forecast: bool = True) -> dict:
-    cur.execute("SELECT system_name, location, table_name, last_seen FROM machine_registry ORDER BY system_name, location")
+    cur.execute("SELECT system_name, location, table_name, last_seen, report_interval FROM machine_registry ORDER BY system_name, location")
     machines = []
     for r in cur.fetchall():
         t = r["table_name"] or ""
-        item = {"name": r["system_name"], "location": r["location"], "status": m.effective_status(r["last_seen"]),
+        item = {"name": r["system_name"], "location": r["location"], "status": m.status_of(r),
                 "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None}
         if m.TABLE_RE.match(t):
             def latest(t=t):

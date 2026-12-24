@@ -283,7 +283,7 @@ def acknowledge(inc: Incident, user_id: int, now: datetime) -> None:
 
 
 def mark_resolved(db: Session, inc: Incident, now: datetime, note: str, user_id: int | None) -> None:
-    resume(inc, now)
+    resume(inc, now, calendar_for(db, inc.severity))     # business-hours SLA: paused time counts in working hours
     inc.stage = None
     inc.status, inc.resolved_at, inc.resolved_by, inc.resolution = "resolved", now, user_id, note
     if inc.requester_email and not inc.csat_token:

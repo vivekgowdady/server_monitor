@@ -23,7 +23,7 @@ from werkzeug.security import generate_password_hash
 from app.api.auth import UserOut, session_cookie
 from app.api.deps import current_user
 from app.core.db import get_db
-from app.core.security import check_totp, verify_password
+from app.core.security import check_totp, login_limiter, two_factor_limiter, verify_password
 from app.core.validators import Email
 from app.models.user import User
 from app.services import audit, sessions
@@ -48,8 +48,14 @@ class DisableIn(BaseModel):
 @router.put("/profile", response_model=UserOut)
 def update_profile(body: ProfileIn, request: Request, response: Response, db: Session = Depends(get_db),
                    user: User = Depends(current_user)):
+    # A stolen session must not be able to guess the password here without limit (keyed per account).
+    key = f"profile|{user.id}"
+    if login_limiter.blocked(key):
+        raise HTTPException(429, "Too many wrong passwords. Try again in a few minutes.")
     if not verify_password(user.password_hash, body.current_password):
+        login_limiter.hit(key)
         raise HTTPException(400, "Your current password is not correct.")
+    login_limiter.reset(key)
     changed = False
     if body.email and body.email.lower() != (user.email or "").lower():
         clash = db.scalar(select(User.id).where(func.lower(User.email) == body.email.lower(), User.id != user.id))
@@ -81,10 +87,16 @@ def disable_2fa(body: DisableIn, request: Request, db: Session = Depends(get_db)
         raise HTTPException(400, "Your administrator requires 2FA on this account.")
     if not user.totp_enabled:
         raise HTTPException(400, "2FA is not turned on.")
+    key = f"2fa-off|{user.id}"
+    if two_factor_limiter.blocked(key):
+        raise HTTPException(429, "Too many wrong attempts. Try again in a few minutes.")
     if not verify_password(user.password_hash, body.password):
+        two_factor_limiter.hit(key)
         raise HTTPException(400, "Incorrect password.")
     if not check_totp(user.totp_secret, user.id, body.code):
+        two_factor_limiter.hit(key)
         raise HTTPException(400, "Enter a current code from your authenticator app.")
+    two_factor_limiter.reset(key)
     user.totp_secret, user.totp_enabled, user.totp_recovery = None, False, None
     db.add(user)
     audit.log(db, request, "user.2fa_disabled", target=f"user:{user.id}")

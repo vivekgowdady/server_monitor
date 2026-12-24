@@ -38,6 +38,20 @@ export default defineConfig({
     host: env.PLATFORM_HOST || true,
     allowedHosts: allowedHosts(),
     // Same origin for the browser → session cookie works without CORS.
-    proxy: { "/api": { target: backend, changeOrigin: false } },
+    // The backend (uvicorn) trusts X-Forwarded-For from this proxy, so the proxy must set it to the real
+    // peer: passing on what the browser sent would let anyone pick their IP (and dodge the IP allowlist
+    // and sign-in rate limits). Behind a trusted reverse proxy (nginx…), set PLATFORM_TRUST_PROXY=1 to
+    // keep that proxy's X-Forwarded-For instead.
+    proxy: {
+      "/api": {
+        target: backend, changeOrigin: false,
+        configure: (proxy) => proxy.on("proxyReq", (proxyReq, req) => {
+          if (env.PLATFORM_TRUST_PROXY === "1" && req.headers["x-forwarded-for"]) return;
+          const peer = (req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+          if (peer) proxyReq.setHeader("X-Forwarded-For", peer);
+          else proxyReq.removeHeader("X-Forwarded-For");
+        }),
+      },
+    },
   },
 });

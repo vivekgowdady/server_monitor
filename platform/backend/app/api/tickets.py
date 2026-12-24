@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user, require_admin
 from app.api.incidents import _scoped, _teams
 from app.core.access import ROLES
-from app.core.access import require_actor
+from app.core.access import require_actor, require_page
 from app.core.db import get_db
 from app.models.incident import (ASSIGN_MODES, ESCALATION_TRIGGERS, FIELD_KINDS, LINK_KINDS, NOTIFY_EVENTS, PRIORITIES,
                                  SEVERITIES, TEMPLATE_REPEATS, TICKET_TYPES, TYPE_LABELS, Incident, IncidentEvent,
@@ -47,7 +47,9 @@ from app.services import app_settings as settings_store
 from app.services import ticket_rules as rules
 from app.services import tickets as tk
 
-router = APIRouter(prefix="/tickets", tags=["tickets"])
+router = APIRouter(prefix="/tickets", tags=["tickets"], dependencies=[Depends(require_page("incidents"))])
+# The requester's rating link (no sign-in; the token is the key).
+public_router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 
 class SlaRow(BaseModel):
@@ -853,13 +855,13 @@ def _by_token(db: Session, token: str) -> Incident:
     return inc
 
 
-@router.get("/csat/{token}")
+@public_router.get("/csat/{token}")
 def csat_get(token: str, db: Session = Depends(get_db)):
     inc = _by_token(db, token)
     return {"id": inc.id, "title": inc.title, "score": inc.csat_score, "comment": inc.csat_comment or ""}
 
 
-@router.post("/csat/{token}")
+@public_router.post("/csat/{token}")
 def csat_post(token: str, body: CsatIn, db: Session = Depends(get_db)):
     inc = _by_token(db, token)
     first = inc.csat_score is None

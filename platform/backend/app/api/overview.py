@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user
 from app.core.db import get_db
 from app.models.user import User
-from app.services.metrics import effective_status
+from app.services.metrics import status_of
 
 router = APIRouter(prefix="/overview", tags=["overview"])
 
@@ -22,15 +22,11 @@ class OverviewOut(BaseModel):
 def overview(db: Session = Depends(get_db), user: User = Depends(current_user)):
     if not db.scalar(text("SELECT to_regclass('machine_registry') IS NOT NULL")):
         return OverviewOut(servers_total=0, servers_online=0, servers_offline=0)
-    sql = "SELECT last_seen FROM machine_registry"
-    params = {}
-    if not user.is_admin:
-        # Same rule as the legacy app (User.allowed_servers): a non-admin sees
-        # only the servers listed for them in user_server_access.
-        if not user.can_view_servers:
-            return OverviewOut(servers_total=0, servers_online=0, servers_offline=0)
-        sql += " WHERE table_name IN (SELECT table_name FROM user_server_access WHERE user_id = :uid)"
-        params["uid"] = user.id
-    seen = [r[0] for r in db.execute(text(sql), params)]
-    online = sum(effective_status(s) == "online" for s in seen)
+    if not user.is_admin and not user.can_view_servers:
+        return OverviewOut(servers_total=0, servers_online=0, servers_offline=0)
+    from app.api.servers import allowed_tables  # noqa: PLC0415
+    allowed = allowed_tables(db, user)           # servers given one by one, by organization or department
+    seen = [r for r in db.execute(text("SELECT table_name, last_seen, report_interval FROM machine_registry")).mappings()
+            if allowed is None or r["table_name"] in allowed]
+    online = sum(status_of(r) == "online" for r in seen)
     return OverviewOut(servers_total=len(seen), servers_online=online, servers_offline=len(seen) - online)

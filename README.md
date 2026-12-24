@@ -1,165 +1,136 @@
 # InfraPulse
 
-Infrastructure monitoring for servers, CCTV / DVRs, databases, networks, cloud and backups.
+InfraPulse monitors an organisation's IT estate from one place: servers, databases, CCTV / DVRs,
+network devices, applications, cloud accounts and backups. It turns problems into incidents and
+tickets, tells the right person, and keeps the history for reports.
 
-The repo holds **two apps** that share one PostgreSQL / TimescaleDB database:
+## What it does
 
-| | New platform (`platform/`) | Legacy app (repo root) |
-|---|---|---|
-| Stack | React + TypeScript (Vite) · FastAPI · Alembic | Flask + Jinja · asyncpg checker |
-| Port | `PLATFORM_HTTP_PORT` (default 8080) | 5000 |
-| Status | Where new work goes | Kept running until the platform takes over |
+| Area | Pages |
+|---|---|
+| **General** | Home dashboard, Incidents (with ticketing), Servers, DB Monitor, Reports, Alerts |
+| **Operations** | On-call rotations, Automation (admin-approved restarts) |
+| **Infrastructure** | Database health (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server, Oracle), CCTV / DVR, virtual machines, cloud resources (AWS, Azure, GCP), hardware inventory |
+| **Network** | Endpoint checks (HTTP, TCP, SSL, RTSP), network devices, VPN tunnels, SNMP & discovery, Topology map with traffic |
+| **Applications** | PM2, Docker, services (systemd / Windows), processes, traces (OpenTelemetry) |
+| **Insights** | Disk forecast, logs, AI review, SQL terminal, security, audit log, backups, scheduled reports, analytics, SLOs |
+| **Admin** | Users, roles and permissions, settings, two-step sign-in |
 
-Agents (`agent/`, Python) send metrics to the ingest API (`server/main.py`, port 8000), which both apps read.
+The app also works on phones as an installable web app (PWA) with push notifications.
+How each page works is in the in-app **Documentation** page.
+
+## How it fits together
+
+```
+ Agents (Linux / Windows) ──► Ingest API  :8000  (server/main.py)
+                                   │
+                                   ▼
+                         PostgreSQL / TimescaleDB
+                                   ▲
+ Browser ──► Web app (React) ──► Backend API :8100 (FastAPI, platform/backend)
+```
+
+| Folder | What's in it |
+|---|---|
+| `platform/frontend` | Web app: React + TypeScript, Vite, ECharts |
+| `platform/backend` | Backend API: FastAPI, SQLAlchemy, Alembic migrations, background checks |
+| `server` | Ingest API that agents send metrics to |
+| `agent` | Python agent for Linux, and the Windows agent build — see [agent/README.md](agent/README.md) |
+| `.github/workflows` | CI, manual deploy, Windows agent build |
 
 ## Run it locally
 
+Needs Python 3.12, Node 20 and a PostgreSQL database.
+
 ```bash
-cp .env.example .env            # fill in database + secrets
+cp .env.example .env            # fill in the database and secrets
 pip install -r requirements-dev.txt -r platform/backend/requirements-dev.txt
-python platform/run_dev.py      # migrations, backend :8100, frontend :5173, ingest :8000
+cd platform/frontend && npm install && cd ../..
+python platform/run_dev.py      # migrations, then backend :8100, web app :5173, ingest :8000
 ```
 
-Open http://localhost:5173. The legacy app still runs with `python run_all.py`.
+Open http://localhost:5173.
+
+### First sign-in
+
+On first start an admin user `admin` is created with the password from `ADMIN_INITIAL_PASSWORD`
+in `.env`, or a random one printed in the log if that is empty. Change it after signing in.
+
+Lost the password? `python platform/reset_admin.py` sets a new one (`--list` shows all users).
+
+## Configuration
+
+Everything is in `.env` (see `.env.example` for the full list). The main settings:
+
+| Setting | Purpose |
+|---|---|
+| `POSTGRES_*` | Database connection |
+| `API_SECRET` | Shared secret agents use to send data |
+| `PLATFORM_SECRET` | Signs sign-in sessions (64 hex characters) |
+| `PLATFORM_PUBLIC_URL` | Address people and agents use to reach InfraPulse |
+| `PLATFORM_AGENT_URL` | Where agents send data, if different from the public URL |
+| `PLATFORM_HTTP_PORT` / `PLATFORM_BACKEND_PORT` / `API_PORT` | Web, backend and ingest ports (8080 / 8100 / 8000) |
+| `SESSION_COOKIE_SECURE` | Keep `1` behind HTTPS; `0` only for plain-http local testing |
+| `SETTINGS_ENCRYPTION_KEY` | Encrypts stored credentials (SMTP, cloud keys) |
+| `GMAIL_USER` / `GMAIL_APP_PASS` | Email sending |
+| `GEMINI_API_KEY` | AI review (optional) |
+| `PLATFORM_NETFLOW` | Turn on the NetFlow collector for the traffic map (optional) |
+
+Notification channels, alert rules, ticket teams and most other options are set inside the app.
 
 ## Tests
 
 ```bash
-python -m pytest -q tests                          # legacy app, ingest API, agent
-cd platform/backend && python -m pytest -q         # platform backend (SQLite, no database needed)
+cd platform/backend && python -m pytest -q          # backend (SQLite, no database needed)
 cd platform/frontend && npm test && npm run typecheck
+python -m pytest -q tests                           # ingest API and agent
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these, plus both Docker image builds, on every push and pull request.
+CI (`.github/workflows/ci.yml`) runs all of these, plus the Docker image builds, on every push and pull request.
 
 ## Deploy
 
-`docker compose up -d --build` starts everything:
-
-| Service | What it does |
-|---|---|
-| `api` | Agent ingest API (:8000) |
-| `webapp` | Legacy Flask app (:5000) |
-| `checker` | Legacy background checks and emails |
-| `platform-api` | New backend; runs `alembic upgrade head` on start, listens on 127.0.0.1:8100 |
-| `platform-web` | nginx serving the React build on `PLATFORM_HTTP_PORT` and proxying `/api` |
-
-Set `PLATFORM_SECRET` and `PLATFORM_PUBLIC_URL` in `.env` (see `.env.example`). Put HTTPS in front
-of `platform-web` (a reverse proxy or load balancer). Keep `SESSION_COOKIE_SECURE=1` there.
-
-The **Deploy — InfraPulse** GitHub Action (manual) pulls, rebuilds, runs the legacy migrations
-and waits for the platform's `/api/health`.
-
-The Windows agent installer (`platform/backend/downloads/InfraPulseAgent.exe`) and the documentation
-screenshots (`platform/frontend/public/docs/*.png`) are **not in git**. Copy them to the server; both
-folders are mounted into the containers.
-
-## Moving checks off the legacy checker
-
-The legacy `checker` container still does server online / offline, DVR pings, DB Monitor and
-data clean-up by default. To move them to the new platform:
-
-1. In the new app, set up notification channels (Alerts → Channels).
-2. Alerts → Delivery → turn on **Run checks in this app**. The legacy checker sees the setting
-   within one cycle and stands by (its emails stop too).
-3. Watch Alerts → Delivery → Readiness for "Checks: run here". Turn the switch off to hand back.
-
-Once you're happy, the `webapp` and `checker` services can be removed from `docker-compose.yml`.
-
----
-
-# Legacy app (Flask)
-
-Replaces Grafana with a fully custom Flask web app integrated directly into the existing PostgreSQL + FastAPI stack.
-
-## Architecture
-
-```
-                  ┌──────────────────────────────────────┐
-                  │         Docker Compose Stack         │
-                  │                                      │
-  Agents ──────►  │  :8000  FastAPI (main.py)            │
-  (metrics push)  │         ↕ PostgreSQL                 │
-                  │                                      │
-  Browser ──────► │  :5000  Flask Webapp (app.py)        │
-                  │         • Login / session auth       │
-                  │         • Home overview              │
-                  │         • Server list + details      │
-                  │         • User management (admin)    │
-                  │         • Alert config + log         │
-                  │                                      │
-                  │  Checker (offline_checker.py)        │
-                  │         • Reads alert config from DB │
-                  │         • Sends emails               │
-                  └──────────────────────────────────────┘
-```
-
-## Directory layout
-
-```
-webapp/
-├── app.py                  ← Flask factory + entry point
-├── db.py                   ← psycopg2 helpers + DB init
-├── models.py               ← User model (Flask-Login)
-├── alert_sender.py         ← Shared email helper
-├── offline_checker.py      ← Daemon (reads alert config from DB)
-├── requirements.txt
-├── Dockerfile
-├── docker-compose.yml      ← Full stack (replaces server/docker-compose.yml)
-├── .env.example
-├── blueprints/
-│   ├── auth.py             ← /login, /logout
-│   ├── home.py             ← / (overview)
-│   ├── servers.py          ← /servers/, /servers/<name>
-│   ├── users.py            ← /users/ (admin only)
-│   ├── alerts.py           ← /alerts/
-│   └── api.py              ← /api/* (AJAX)
-└── templates/
-    ├── base.html           ← Sidebar + navbar layout
-    ├── login.html
-    ├── home.html
-    ├── servers.html
-    ├── server_detail.html  ← Live charts + metrics
-    ├── users.html
-    ├── user_edit.html
-    └── alerts.html
-```
-
-## Quick Start
-
-1. Copy `server/main.py` stays where it is (agents still POST to :8000)
-2. Place the `webapp/` folder alongside `server/`
-3. Copy `.env.example` → `.env` and fill in values
-4. Run:
+### With Docker
 
 ```bash
-cp webapp/.env.example .env
-# edit .env
-docker compose -f webapp/docker-compose.yml --env-file .env up -d
+docker compose -f docker-compose.infrapulse.yml up -d --build
 ```
 
-5. Open `http://YOUR_IP:5000`
-6. Login: **admin / admin123** → change password immediately
+This starts the ingest API, `platform-api` (runs `alembic upgrade head`, then listens on
+127.0.0.1:8100) and `platform-web` (nginx serving the web app on `PLATFORM_HTTP_PORT` and proxying
+`/api`). It has its own containers and volume and uses the database named in `.env`, so it can run
+beside other apps on the same server.
 
-## Roles
+### Without Docker
 
-| Role  | Permissions |
-|-------|-------------|
-| Admin | Everything: all servers, users, alert config |
-| User  | View-only on selected servers + alerts log |
+Run `python platform/run_dev.py` under a process manager such as pm2. Use this **or** Docker, not
+both: they use the same ports.
 
-Admins create users and assign which servers each user can see via the Users page.
+### Production checklist
 
-## Alert Configuration
+- Set `PLATFORM_SECRET` and `PLATFORM_PUBLIC_URL`.
+- Put HTTPS in front of the web app (reverse proxy or load balancer) and keep `SESSION_COOKIE_SECURE=1`.
+- Open the ingest port (`API_PORT`) on the firewall for the agents.
+- Copy the files that are **not in git** to the server: the Windows agent installer
+  (`platform/backend/downloads/InfraPulseAgent.exe`) and the documentation screenshots
+  (`platform/frontend/public/docs/*.png`).
+- Back up `platform/backend/.agent_update_key`: it signs agent updates, and agents reject updates signed with any other key.
 
-All alert thresholds (CPU %, RAM %, disk %, temp °C) and recipient emails are managed
-from the **Alerts** page in the webapp — no need to edit `.env` or restart containers.
+The **Deploy — InfraPulse** GitHub Action (run manually) pulls, rebuilds and waits for `/api/health`.
 
-Changes take effect within one check cycle (default: 15 seconds).
+## Agents
 
-## Keeping the existing checker
+Install an agent on each machine to send metrics, logs, services, inventory and security data.
+The **Agents** page gives the install command for each platform.
 
-The `offline_checker.py` in this webapp replaces the original one. Key differences:
-- Reads all thresholds + recipients from the `alert_config` DB table (set via webapp)
-- Logs every alert to `alert_log` table (visible in webapp)
-- Falls back to `ALERT_TO` env var if no emails configured in DB
+- **Linux:** Python agent installed under `/opt/infrapulse-agent`.
+- **Windows:** `InfraPulseAgent.exe`, built by the **Windows agent — build** GitHub Action.
+
+Agents can be updated from the app with signed updates; each update self-tests and rolls back on
+failure. Details in [agent/README.md](agent/README.md).
+
+## Checks handover
+
+Server online / offline, DVR pings, DB Monitor and data clean-up run in InfraPulse once
+**Alerts → Delivery → Run checks in this app** is on. Set up notification channels first
+(Alerts → Channels), then watch **Alerts → Delivery → Readiness** for "Checks: run here".

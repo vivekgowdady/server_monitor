@@ -37,7 +37,7 @@ from app.models.incident import (
 from app.services import app_settings as settings_store
 from app.services import forecast as fc
 from app.services import notify, oncall, tickets
-from app.services.metrics import as_json, effective_status, json_list, num as _num
+from app.services.metrics import as_json, json_list, num as _num, status_of
 
 log = logging.getLogger("incident_engine")
 
@@ -206,7 +206,7 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
 
     # Open incidents whose subject is gone (server deleted, rule off, monitoring paused).
     for key, inc in open_by_key.items():
-        if key not in conditions and inc.source in ok_sources and inc.status != "resolved":
+        if key not in conditions and RULE_COLLECTOR.get(inc.rule, inc.source) in ok_sources and inc.status != "resolved":
             resolve(db, inc, now, "Closed: no longer monitored (removed, paused or rule turned off).")
             if inc.notified_at:
                 out.append(Outbox(inc.id, "resolved"))
@@ -225,13 +225,25 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
                 _event(db, inc, "unsuppressed", now, "Suppression ended while the incident is still open.")
                 out.append(Outbox(inc.id, "opened"))
             continue
-        if inc.status != "open" or not inc.notified_at:
-            continue                              # acknowledged, or first notice still pending
+        if inc.status != "open" or inc.source == "ticket":
+            continue                              # acknowledged; tickets people raise notify through ticket rules
+        if suppression(inc, c.muted if c else False, s):
+            continue                              # maintenance started / muted / alerts off since it opened: stay quiet
         age = now - _aware(inc.opened_at)
+        if not inc.notified_at:
+            # The first notice failed (SMTP or webhook down): try again every few minutes for a day,
+            # but only while some channel would take it. last_reminder_at marks the last try.
+            tried = _aware(inc.last_reminder_at or inc.opened_at)
+            if age <= NOTIFY_RETRY_FOR and now - tried >= NOTIFY_RETRY_EVERY and channels_for(db, inc, "opened"):
+                inc.last_reminder_at = now
+                out.append(Outbox(inc.id, "opened"))
+        # Escalation goes by age alone: it must still happen when the first notice never got through.
         if s.escalate_minutes and inc.escalated_at is None and age >= timedelta(minutes=s.escalate_minutes):
             inc.escalated_at = now
             _event(db, inc, "escalated", now, f"Not acknowledged within {s.escalate_minutes} min.")
             out.append(Outbox(inc.id, "escalation"))
+        if not inc.notified_at:
+            continue                              # reminders follow a notice that got through
         last = _aware(inc.last_reminder_at or inc.notified_at)
         if (s.renotify_minutes and SEVERITY_RANK.get(inc.severity, 9) <= SEVERITY_RANK["high"]
                 and now - last >= timedelta(minutes=s.renotify_minutes)):
@@ -240,7 +252,12 @@ def run_cycle(db: Session, conditions: dict[str, Condition], ok_sources: set[str
     return out
 
 
+# Rules whose conditions carry another source than the collector that makes them: an incident is only closed as
+# "no longer monitored" when its own collector ran (a failed log query must not close log incidents).
+RULE_COLLECTOR = {"log_errors": "logs"}
 CORRELATE_WINDOW = timedelta(minutes=10)
+NOTIFY_RETRY_EVERY = timedelta(minutes=5)      # a first notice that failed is sent again this often…
+NOTIFY_RETRY_FOR = timedelta(hours=24)         # …for this long after the incident opened
 
 
 def _site_tables(db: Session, table: str) -> list[str]:
@@ -464,9 +481,9 @@ def _anomaly_conditions(cur, rules, open_keys, machines):
 def _collect_servers(cur, rules, open_keys):
     cur.execute("SELECT table_name, alert_type FROM machine_alert_overrides WHERE NOT enabled")
     disabled = {(r["table_name"], r["alert_type"]) for r in cur.fetchall()}
-    cur.execute("SELECT table_name, system_name, location, status, alerts_enabled, last_seen FROM machine_registry")
+    cur.execute("SELECT table_name, system_name, location, status, alerts_enabled, last_seen, report_interval FROM machine_registry")
     now = utcnow()
-    machines = [{**r, "status": effective_status(r["last_seen"], now)} for r in cur.fetchall()]
+    machines = [{**r, "status": status_of(r, now)} for r in cur.fetchall()]
     # Anomalies run in their own savepoint: a failure there must neither break the
     # server checks nor auto-resolve open anomaly incidents (they're left as they are).
     cur.execute("SAVEPOINT anomaly")

@@ -105,6 +105,8 @@ async def lifespan(app: FastAPI):
             ALTER TABLE machine_registry
             ADD COLUMN IF NOT EXISTS alerts_enabled BOOLEAN NOT NULL DEFAULT TRUE
         """)
+        # Seconds between the agent's reports (the platform's offline threshold follows it; migration 0035).
+        await conn.execute("ALTER TABLE machine_registry ADD COLUMN IF NOT EXISTS report_interval INTEGER")
         await _load_registered_tables(conn)
     log.info(f"✅ Connected to {DB_HOST} as {DB_USER} — {len(registered_tables)} machines loaded")
     yield
@@ -300,6 +302,9 @@ async def register(request: Request, x_api_key: str = Header(...), x_access_key:
             SET last_seen=NOW(), os_type=$4, hostname=$5, public_ip=$6
         """, system_name, location, table_name,
             data.get("os_type"), data.get("hostname"), data.get("public_ip"))
+        interval = data.get("interval")
+        if isinstance(interval, int) and not isinstance(interval, bool) and 1 <= interval <= 3600:
+            await conn.execute("UPDATE machine_registry SET report_interval = $2 WHERE table_name = $1", table_name, interval)
 
         await conn.execute(f"""
             CREATE TABLE IF NOT EXISTS {table_name} (

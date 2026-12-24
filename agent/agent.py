@@ -870,7 +870,8 @@ def register():
                     "location": LOCATION,
                     "os_type": platform.system().lower() or "linux",
                     "hostname": socket.gethostname(),
-                    "public_ip": get_public_ip()
+                    "public_ip": get_public_ip(),
+                    "interval": INTERVAL,          # so the server knows when a missing report means offline
                 },
                 headers=auth_headers(),
                 timeout=5

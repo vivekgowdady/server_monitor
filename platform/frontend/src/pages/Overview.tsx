@@ -18,7 +18,7 @@ type Home = {
     avg: { cpu: number | null; ram: number | null; disk: number | null }; attention: Srv[]; busiest: Srv[]; recent: Srv[] } | null;
   dvr: { total: number; online: number; offline: number; hospitals: number } | null;
   dbmon: { total: number; live: number; stopped: number; paused: number; rows_per_min: number } | null;
-  incidents: { days: string[]; trend: Record<string, number[]>; active: number; by_severity: Record<string, number> };
+  incidents: null | { days: string[]; trend: Record<string, number[]>; active: number; by_severity: Record<string, number> };
 };
 
 const SEV_COLOR: Record<string, string> = { critical: "--red", high: "--orange", medium: "--yellow", low: "--accent", info: "--text-muted" };
@@ -55,7 +55,7 @@ export default function OverviewPage() {
 
   useEffect(() => {
     let alive = true;
-    const load = () => Promise.all([api<Home>("/home"), api<{ items: Incident[] }>("/incidents?status=active&limit=6")])
+    const load = () => Promise.all([api<Home>("/home"), api<{ items: Incident[] }>("/incidents?status=active&limit=6").catch(() => ({ items: [] as Incident[] }))])
       .then(([h, l]) => { if (alive) { setD(h); setActive(l.items); setError(""); } })
       .catch((e) => { if (alive) setError(e.message); });
     load();

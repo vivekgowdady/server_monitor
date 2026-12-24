@@ -43,7 +43,7 @@ from app.services import metrics as m
 router = APIRouter(prefix="/servers", tags=["servers"])
 
 _REGISTRY_COLS = ("system_name, location, table_name, os_type, hostname, public_ip, "
-                  "registered_at, last_seen, status, alerts_enabled, organization, department")
+                  "registered_at, last_seen, status, alerts_enabled, organization, department, report_interval")
 
 
 def servers_user(user: User = Depends(current_user)) -> User:
@@ -93,7 +93,7 @@ def _registry_row(cur, table_name: str) -> dict:
     row = cur.fetchone()
     if not row:
         raise HTTPException(404, "Server not found")
-    return {**{k: _iso(v) for k, v in row.items()}, "status": m.effective_status(row["last_seen"])}
+    return {**{k: _iso(v) for k, v in row.items()}, "status": m.status_of(row)}
 
 
 @router.get("")
@@ -111,7 +111,7 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
     else:
         cur.execute(f"SELECT {_REGISTRY_COLS} FROM machine_registry WHERE table_name = ANY(%s) "
                     "ORDER BY system_name, location", (list(allowed),))
-    servers = [{**{k: _iso(v) for k, v in r.items()}, "status": m.effective_status(r["last_seen"])}
+    servers = [{**{k: _iso(v) for k, v in r.items()}, "status": m.status_of(r)}
                for r in cur.fetchall()]
 
     for s in servers:
@@ -145,7 +145,7 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(servers_use
 def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(servers_user)):
     allowed = allowed_tables(db, user)
     cur = raw_cursor(db)
-    cur.execute("SELECT system_name, location, table_name, last_seen FROM machine_registry "
+    cur.execute("SELECT system_name, location, table_name, last_seen, report_interval FROM machine_registry "
                 "ORDER BY system_name, location")
     rows = [r for r in cur.fetchall() if m.TABLE_RE.match(r["table_name"] or "")
             and (allowed is None or r["table_name"] in allowed)]
@@ -158,7 +158,7 @@ def fleet_disk_forecast(db: Session = Depends(get_db), user: User = Depends(serv
         except Exception:                    # missing / broken machine table
             cur.execute("ROLLBACK TO SAVEPOINT fc")
             continue
-        status = m.effective_status(r["last_seen"])
+        status = m.status_of(r)
         for p in parts:
             out.append({**p, "table_name": r["table_name"], "system_name": r["system_name"],
                         "location": r["location"], "server_status": status})
@@ -173,7 +173,7 @@ def fleet_apps(db: Session = Depends(get_db), user: User = Depends(servers_user)
     """Latest PM2 processes, top processes, Docker containers and services of every server you can see."""
     allowed = allowed_tables(db, user)
     cur = raw_cursor(db)
-    cur.execute("SELECT system_name, location, table_name, last_seen FROM machine_registry "
+    cur.execute("SELECT system_name, location, table_name, last_seen, report_interval FROM machine_registry "
                 "ORDER BY system_name, location")
     out = []
     for r in cur.fetchall():
@@ -181,7 +181,7 @@ def fleet_apps(db: Session = Depends(get_db), user: User = Depends(servers_user)
         if not m.TABLE_RE.match(t) or (allowed is not None and t not in allowed):
             continue
         item = {"table_name": t, "system_name": r["system_name"], "location": r["location"],
-                "status": m.effective_status(r["last_seen"]), "last_seen": _iso(r["last_seen"]),
+                "status": m.status_of(r), "last_seen": _iso(r["last_seen"]),
                 "pm2": [], "pm2_at": None, "processes": [], "docker": None, "services": None, "apps_at": None}
         cur.execute("SAVEPOINT apps")
         try:

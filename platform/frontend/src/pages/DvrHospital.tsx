@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { usePoll } from "../lib/poll";
@@ -73,10 +73,15 @@ export default function DvrHospital() {
   const [modal, setModal] = useState<{ kind: "loc" } | { kind: "dvr"; loc: Location } | null>(null);
   const [f, setF] = useState({ name: "", ip: "", port: 80 });
 
-  const load = useCallback(() => api<Detail>(`/dvr/hospitals/${hid}`).then((x) => { setD(x); setError(""); })
-    .catch((e) => (d ? setError(e.message) : setFatal({ status: e instanceof ApiError ? e.status : 0, msg: e.message }))),
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [hid]);
+  // `d` inside a memoised callback is always the first render's; a ref knows whether the page has data.
+  const loaded = useRef(false);
+  useEffect(() => { loaded.current = false; setD(null); setFatal(null); }, [hid]);
+  const load = useCallback(() => api<Detail>(`/dvr/hospitals/${hid}`).then((x) => { loaded.current = true; setD(x); setError(""); setFatal(null); })
+    .catch((e) => {
+      const status = e instanceof ApiError ? e.status : 0;
+      if (loaded.current && status !== 403 && status !== 404) setError(e.message);
+      else setFatal({ status, msg: e.message });
+    }), [hid]);
   usePoll(load, 10000);
 
   async function submit(e: FormEvent) {

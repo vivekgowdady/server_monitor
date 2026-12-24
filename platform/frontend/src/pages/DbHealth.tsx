@@ -419,7 +419,7 @@ export default function DbHealth() {
       </div>
 
       {cur && (
-        <div className="panel db-monitor" ref={monitorRef}>
+        <div className="panel db-monitor" ref={monitorRef} style={{ marginBottom: 14 }}>
           <div className="panel-head">
             <div><div className="panel-title">Monitoring · {cur.name}</div>
               <div className="panel-sub">{ENGINES[cur.engine]?.label ?? cur.engine} {cur.version ?? ""}{cur.host ? ` · ${cur.host}${cur.port ? `:${cur.port}` : ""}` : ""} · checked {fmtAgo(cur.last_check_at)} <Untested engine={cur.engine} /></div></div>

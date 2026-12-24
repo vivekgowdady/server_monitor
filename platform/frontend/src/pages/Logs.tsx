@@ -86,7 +86,8 @@ export default function Logs() {
     if (!rows?.length) return;
     setBusy(true);
     try {
-      const l = await api<ListOut>(`/logs?${qs}&limit=100&before_id=${Math.min(...rows.map((r) => r.id))}`);
+      const last = rows[rows.length - 1];         // rows are newest first (time, then id): continue after the last one
+      const l = await api<ListOut>(`/logs?${qs}&limit=100&before_id=${last.id}&before_ts=${encodeURIComponent(last.ts)}`);
       setRows([...rows, ...l.entries]); setMore(l.has_more);
     } catch (e) { setErr(e instanceof Error ? e.message : "Could not load"); }
     finally { setBusy(false); }
@@ -123,7 +124,7 @@ export default function Logs() {
           <div className="kpi-value" style={{ fontSize: 18 }}>{latest ? fmtAgo(latest.ts) : "—"}</div><div className="kpi-sub">{latest?.server ?? "nothing yet"}</div></div>
       </div>
 
-      <div className="panel">
+      <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="filter-chips">
             {RANGES.map(([h, l]) => <button key={h} type="button" className={`fchip${hours === h ? " active" : ""}`} onClick={() => set("hours", String(h))}>{l}</button>)}
@@ -168,7 +169,7 @@ export default function Logs() {
         </div>
       )}
 
-      <div className="panel">
+      <div className="panel" style={{ marginBottom: 14 }}>
         {!rows ? <div className="text-muted">Loading…</div> : rows.length === 0 ? (
           <div className="empty-chart" style={{ minHeight: 160 }}><b>No log entries</b>
             {query || source || server ? "Nothing matches these filters in this range." : "Agents send warnings and errors here about every 30 seconds. Update older agents to start collecting logs."}</div>

@@ -278,7 +278,7 @@ class Sender(threading.Thread):
                 if not self.state["table"]:
                     r = requests.post(f"{core.API_URL}/register", headers=headers, timeout=10, json={
                         "system_name": core.SYSTEM_NAME, "location": core.LOCATION, "os_type": "windows",
-                        "hostname": socket.gethostname(), "public_ip": core.get_public_ip()})
+                        "hostname": socket.gethostname(), "public_ip": core.get_public_ip(), "interval": interval})
                     if r.status_code != 200:
                         raise RuntimeError(self._explain(r))
                     self.state["table"] = r.json()["table_name"]

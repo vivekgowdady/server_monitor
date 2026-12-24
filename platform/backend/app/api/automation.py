@@ -51,7 +51,7 @@ def _names(db: Session) -> dict[int, str]:
 
 
 def _servers(db: Session) -> dict[str, dict]:
-    cols = "table_name, system_name, location, last_seen"
+    cols = "table_name, system_name, location, last_seen, report_interval"
     try:
         with db.begin_nested():
             rows = db.execute(text(f"SELECT {cols}, actions_allowed, actions_seen_at FROM machine_registry")).mappings().all()
@@ -59,7 +59,7 @@ def _servers(db: Session) -> dict[str, dict]:
         rows = [{**r, "actions_allowed": None, "actions_seen_at": None}
                 for r in db.execute(text(f"SELECT {cols} FROM machine_registry")).mappings().all()]
     return {r["table_name"]: {"table_name": r["table_name"], "system_name": r["system_name"], "location": r["location"],
-                              "status": m.effective_status(r["last_seen"]),
+                              "status": m.status_of(r),
                               "allowed": [a for a in (r["actions_allowed"] or "").split(",") if a in ACTIONS],
                               "reported_at": _iso(r["actions_seen_at"])} for r in rows}
 

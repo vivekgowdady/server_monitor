@@ -30,7 +30,9 @@ _BLOCKED = re.compile(
     r"\b(DELETE|UPDATE|INSERT|DROP|CREATE|ALTER|TRUNCATE|GRANT|REVOKE|COPY|VACUUM|EXECUTE|CALL|DO|SET|RESET|"
     r"LOCK|LISTEN|NOTIFY|PREPARE|DEALLOCATE|DISCARD|REFRESH|CLUSTER|REINDEX|COMMENT|SECURITY|INTO|"
     r"pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_import|lo_export|dblink\w*|pg_sleep\w*|"
-    r"set_config|pg_terminate_backend|pg_cancel_backend|pg_reload_conf)\b",
+    r"set_config|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|"
+    # Functions that run SQL given as text: the text is a string literal, which the checks below can't see into.
+    r"query_to_xml\w*|cursor_to_xml\w*|query_to_xmlschema)\b",
     re.IGNORECASE,
 )
 
@@ -57,6 +59,11 @@ def check(query: str) -> str:
     bare = _strip_comments(q)
     # Quoted text can't hide a statement separator or keyword from us: drop it before checking.
     unquoted = re.sub(r"'(?:[^']|'')*'", "''", bare)
+    # U&"..." / U&'...' spell names with escapes (U&"\0073et_config" is set_config): never needed here.
+    if re.search(r"\bU&[\"']", unquoted, re.IGNORECASE):
+        raise TerminalError('Unicode-escaped names (U&"...") are not allowed in the terminal.', 403)
+    # A quoted name is still that name: "set_config" must be caught like set_config.
+    unquoted = unquoted.replace('"', " ")
     if ";" in unquoted:
         raise TerminalError("Run one statement at a time.")
     if not re.match(r"^\s*(SELECT|WITH)\b", unquoted, re.IGNORECASE):

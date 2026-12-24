@@ -32,9 +32,9 @@ class QueryIn(BaseModel):
 @router.get("/tables")
 def tables(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     cur = raw_cursor(db)
-    cur.execute("SELECT table_name, system_name, location, last_seen FROM machine_registry ORDER BY system_name, location")
+    cur.execute("SELECT table_name, system_name, location, last_seen, report_interval FROM machine_registry ORDER BY system_name, location")
     return [{"table_name": r["table_name"], "system_name": r["system_name"], "location": r["location"],
-             "status": m.effective_status(r["last_seen"])} for r in cur.fetchall() if m.TABLE_RE.match(r["table_name"] or "")]
+             "status": m.status_of(r)} for r in cur.fetchall() if m.TABLE_RE.match(r["table_name"] or "")]
 
 
 @router.get("/schema/{table}")

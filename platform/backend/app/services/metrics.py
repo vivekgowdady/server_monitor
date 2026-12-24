@@ -49,8 +49,23 @@ RATE_METRICS = {
 _PSEUDO_MOUNTS = ("/snap/", "/proc", "/sys", "/dev", "/run")
 
 
-def effective_status(last_seen, now: datetime | None = None) -> str:
-    """Online only if the agent reported within OFFLINE_AFTER_SECS.
+def offline_after(interval=None) -> int:
+    """Seconds without a report before a server counts as offline: OFFLINE_AFTER_SECS, or more for an agent
+    that reports less often (it sleeps a full interval after each report, so reports land a bit further apart)."""
+    try:
+        iv = int(interval or 0)
+    except (TypeError, ValueError):
+        iv = 0
+    return max(OFFLINE_AFTER_SECS, 2 * iv + 15) if 0 < iv <= 3600 else OFFLINE_AFTER_SECS
+
+
+def status_of(row, now: datetime | None = None) -> str:
+    """effective_status for a machine_registry row (uses its report_interval when there is one)."""
+    return effective_status(row.get("last_seen"), now, row.get("report_interval"))
+
+
+def effective_status(last_seen, now: datetime | None = None, interval=None) -> str:
+    """Online only if the agent reported within offline_after(interval).
 
     machine_registry.status is only updated by the legacy checker; when that
     isn't running a disconnected agent stayed "online" forever. Deciding from
@@ -65,7 +80,7 @@ def effective_status(last_seen, now: datetime | None = None) -> str:
     if last_seen.tzinfo is None:
         last_seen = last_seen.replace(tzinfo=timezone.utc)
     now = now or datetime.now(timezone.utc)
-    return "online" if (now - last_seen).total_seconds() <= OFFLINE_AFTER_SECS else "offline"
+    return "online" if (now - last_seen).total_seconds() <= offline_after(interval) else "offline"
 
 
 def num(v):
@@ -216,6 +231,10 @@ def live_snapshot(rows: list[dict]) -> dict:
 def uptime_timeline(cur, table_name: str, hours: int) -> dict:
     """Online/offline segments from gaps between metric rows (legacy _uptime_timeline)."""
     t = sql.Identifier(table_name)
+    # to_jsonb: still works on a database whose registry has no report_interval column yet.
+    cur.execute("SELECT to_jsonb(r)->>'report_interval' AS iv FROM machine_registry r WHERE table_name = %s", (table_name,))
+    row = cur.fetchone()
+    threshold = offline_after(row["iv"] if row else None)
     cur.execute("SELECT EXTRACT(EPOCH FROM NOW()) AS now")
     now = float(cur.fetchone()["now"])
     start = now - hours * 3600
@@ -234,16 +253,17 @@ def uptime_timeline(cur, table_name: str, hours: int) -> dict:
         FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev_ts FROM {t} WHERE ts > to_timestamp(%s)) x
         WHERE ts - prev_ts > make_interval(secs => %s)
         ORDER BY ts LIMIT %s
-    """).format(t=t), (start, OFFLINE_AFTER_SECS, UPTIME_MAX_OUTAGES))
+    """).format(t=t), (start, threshold, UPTIME_MAX_OUTAGES))
     gaps = [(float(r["s"]), float(r["e"])) for r in cur.fetchall()]
 
     first = float(bounds["first"]) if bounds and bounds["first"] is not None else None
     last = float(bounds["last"]) if bounds and bounds["last"] is not None else None
     prev = float(before["ts"]) if before else None
-    return build_timeline(start, now, first, last, prev, gaps, len(gaps) >= UPTIME_MAX_OUTAGES)
+    return build_timeline(start, now, first, last, prev, gaps, len(gaps) >= UPTIME_MAX_OUTAGES, threshold)
 
 
-def build_timeline(start, now, first, last, prev, gaps, truncated=False) -> dict:
+def build_timeline(start, now, first, last, prev, gaps, truncated=False, threshold=None) -> dict:
+    threshold = threshold or OFFLINE_AFTER_SECS
     segments: list[dict] = []
 
     def add(state, s, e):
@@ -260,7 +280,7 @@ def build_timeline(start, now, first, last, prev, gaps, truncated=False) -> dict
     else:
         if prev is None:
             add("nodata", start, first)
-        elif first - prev > OFFLINE_AFTER_SECS:
+        elif first - prev > threshold:
             add("offline", start, first)
         else:
             add("online", start, first)
@@ -270,7 +290,7 @@ def build_timeline(start, now, first, last, prev, gaps, truncated=False) -> dict
             add("offline", s, e)
             cursor = e
         add("online", cursor, last)
-        add("offline" if now - last > OFFLINE_AFTER_SECS else "online", last, now)
+        add("offline" if now - last > threshold else "online", last, now)
 
     totals = {"online": 0.0, "offline": 0.0, "nodata": 0.0}
     for seg in segments:
@@ -278,7 +298,7 @@ def build_timeline(start, now, first, last, prev, gaps, truncated=False) -> dict
     offline = [s for s in segments if s["state"] == "offline"]
     observed = totals["online"] + totals["offline"]
     return {
-        "window_start": start, "window_end": now, "threshold_secs": OFFLINE_AFTER_SECS,
+        "window_start": start, "window_end": now, "threshold_secs": threshold,
         "segments": segments,
         "online_secs": round(totals["online"]), "offline_secs": round(totals["offline"]),
         "nodata_secs": round(totals["nodata"]),

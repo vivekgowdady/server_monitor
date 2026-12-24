@@ -40,7 +40,7 @@ SWITCH_KEY = "platform_runs_checks"
 HEARTBEAT_KEY = "platform_checks_last_run"
 RUNNER_LOCK_ID = 74210501
 
-OFFLINE_AFTER_SECS = int(os.getenv("OFFLINE_AFTER_SECS", "60"))
+from app.services.metrics import offline_after  # noqa: E402  (per server: follows its report interval)
 CYCLE_SECS = int(os.getenv("CHECK_INTERVAL_SECS", "15"))
 DBMON_EVERY = int(os.getenv("DBMON_CHECK_INTERVAL_SECS", "60"))
 PURGE_EVERY = float(os.getenv("PURGE_INTERVAL_HOURS", "6")) * 3600
@@ -90,7 +90,7 @@ def update_machine_statuses(db: Session, now: datetime | None = None) -> int:
     reported keep their status, as before. Returns how many changed."""
     now = now or _now()
     changed = 0
-    rows = db.execute(text("SELECT table_name, status, last_seen FROM machine_registry")).mappings().all()
+    rows = db.execute(text("SELECT table_name, status, last_seen, report_interval FROM machine_registry")).mappings().all()
     for r in rows:
         seen = r["last_seen"]
         if isinstance(seen, str):
@@ -102,7 +102,7 @@ def update_machine_statuses(db: Session, now: datetime | None = None) -> int:
             continue
         if seen.tzinfo is None:          # as the legacy checker: naive = UTC
             seen = seen.replace(tzinfo=timezone.utc)
-        new = "offline" if (now - seen).total_seconds() > OFFLINE_AFTER_SECS else "online"
+        new = "offline" if (now - seen).total_seconds() > offline_after(r.get("report_interval")) else "online"
         if r["status"] != new:
             db.execute(text("UPDATE machine_registry SET status = :s WHERE table_name = :t"),
                        {"s": new, "t": r["table_name"]})

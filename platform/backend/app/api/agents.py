@@ -49,7 +49,7 @@ from app.services import app_settings as settings_store
 from app.services import automation as auto
 from app.services import policy
 from app.services import windows_agent
-from app.services.metrics import effective_status
+from app.services.metrics import status_of
 
 router = APIRouter(tags=["agents"])
 
@@ -135,7 +135,7 @@ def agents_overview(request: Request, db: Session = Depends(get_db), _: User = D
     if not WINDOWS_EXE.exists():
         windows_agent.kick()            # fetch it now if the startup pass never ran or failed
     return {
-        "agents": [{**{k: v for k, v in r.items() if k != "actions_allowed"}, "status": effective_status(r["last_seen"]),
+        "agents": [{**{k: v for k, v in r.items() if k != "actions_allowed"}, "status": status_of(r),
                     "registered_at": _iso(r["registered_at"]), "last_seen": _iso(r["last_seen"]),
                     "updates": "agent_update" in (r.get("actions_allowed") or "").split(","),
                     "platform": agent_release.platform_of(r.get("os_type")),
@@ -169,7 +169,7 @@ def _iso(v):
 
 
 def _agent_rows(db: Session) -> list[dict]:
-    base = "table_name, system_name, location, os_type, hostname, public_ip, registered_at, last_seen, status"
+    base = "table_name, system_name, location, os_type, hostname, public_ip, registered_at, last_seen, status, report_interval"
     try:
         with db.begin_nested():
             return [dict(r) for r in db.execute(text(f"SELECT {base}, actions_allowed, agent_version FROM machine_registry "
@@ -232,7 +232,7 @@ def update_all_agents(db: Session = Depends(get_db), admin: User = Depends(requi
         version = latest[agent_release.platform_of(r.get("os_type"))]
         if not version or r.get("agent_version") == version or r["table_name"] in busy:
             continue
-        if effective_status(r["last_seen"]) != "online":
+        if status_of(r) != "online":
             skipped.append(f"{r['system_name']} is offline")
             continue
         push_update(db, r, admin)

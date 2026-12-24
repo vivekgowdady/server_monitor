@@ -348,7 +348,7 @@ export default function Cloud() {
         </div>
       )}
 
-      <div className="panel">
+      <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="filter-chips">
             {([["all", `All (${all.length})`], ["ec2", `EC2 (${s?.ec2_total ?? 0})`], ["rds", `RDS (${s?.rds_total ?? 0})`], ["s3", `S3 (${s?.s3_total ?? 0})`],

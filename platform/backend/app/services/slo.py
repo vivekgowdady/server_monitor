@@ -56,10 +56,10 @@ def server_uptime_pg(db: Session, table: str, hours: int) -> float | None:
     if db.get_bind().dialect.name != "postgresql":
         return None
     try:
-        cur = db.connection().connection.cursor(cursor_factory=RealDictCursor)
-        return m.uptime_timeline(cur, table, hours).get("uptime_pct")
+        with db.begin_nested():       # a savepoint: a failure here must not undo the caller's work (e.g. a new SLO)
+            cur = db.connection().connection.cursor(cursor_factory=RealDictCursor)
+            return m.uptime_timeline(cur, table, hours).get("uptime_pct")
     except Exception:                 # e.g. the server's metric table is gone
-        db.rollback()
         return None
 
 

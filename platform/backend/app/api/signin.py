@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -119,7 +119,7 @@ def _check_code(db: Session, request: Request, body: CodeIn) -> User:
 
 
 @router.post("/forgot")
-def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)):
+def forgot(body: ForgotIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     key = f"{client_ip(request)}|reset"
     if forgot_limiter.blocked(key):
         raise HTTPException(429, "Too many requests. Try again later.")
@@ -128,20 +128,26 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(503, "Password reset by email isn't set up yet. Ask an administrator to reset your password.")
     generic = {"ok": True, "message": "If that email belongs to an account, a 6-digit code is on its way. It expires in 15 minutes."}
     user = _user_by_email(db, body.email)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    code_hash = generate_password_hash(code)       # also for unknown emails: the answer takes as long either way
     if not user or not user.is_active:
         return generic
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    user.reset_otp_hash = generate_password_hash(code)
+    user.reset_otp_hash = code_hash
     user.reset_otp_expires = _now() + timedelta(minutes=OTP_MINUTES)
     user.reset_otp_attempts = 0
     db.commit()
     app = store.get(db, "app_name", "InfraPulse") or "InfraPulse"
-    err = notify.send_plain_email(notify.smtp_settings(db), [user.email], f"{app} password reset code: {code}",
-                                  f"Hello {user.username},\n\nYour {app} password reset code is: {code}\n\n"
-                                  f"It expires in {OTP_MINUTES} minutes. If you didn't ask to reset your password, "
-                                  "ignore this email: your password stays the same.\n")
-    if err:
-        log.warning("password reset email to user %s failed: %s", user.id, err)
+    smtp, uid, to, name = notify.smtp_settings(db), user.id, user.email, user.username
+
+    def send():
+        err = notify.send_plain_email(smtp, [to], f"{app} password reset code: {code}",
+                                      f"Hello {name},\n\nYour {app} password reset code is: {code}\n\n"
+                                      f"It expires in {OTP_MINUTES} minutes. If you didn't ask to reset your password, "
+                                      "ignore this email: your password stays the same.\n")
+        if err:
+            log.warning("password reset email to user %s failed: %s", uid, err)
+    # After the response: a slow SMTP round trip would otherwise show which emails have accounts.
+    background.add_task(send)
     return generic
 
 

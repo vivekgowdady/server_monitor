@@ -24,7 +24,7 @@ from email.utils import formatdate, make_msgid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.db import lock_connection
+from app.core.db import DB_TIMEZONE, lock_connection
 from app.models.incident import Incident
 from app.models.oncall import ReportSchedule
 from app.services import notify, oncall
@@ -64,7 +64,7 @@ def next_run(s: ReportSchedule, after: datetime) -> datetime:
 
 
 def period(s: ReportSchedule, run_at: datetime) -> tuple[datetime, datetime]:
-    """(start, end) as naive local times of the schedule's zone; metrics are stored naive."""
+    """(start, end) as naive local times of the schedule's zone (build() converts them for the metrics query)."""
     end = _aware(run_at).astimezone(oncall.zone(s.timezone)).replace(tzinfo=None, second=0, microsecond=0)
     if s.frequency == "daily":
         return end - timedelta(days=1), end
@@ -113,7 +113,10 @@ def build(db: Session, s: ReportSchedule, run_at: datetime, doc_fn=None) -> dict
     start, end = period(s, run_at)
     tz = oncall.zone(s.timezone)
     sections = [x for x in (s.sections or SECTION_IDS) if x in SECTION_IDS] or SECTION_IDS
-    doc = doc_fn(db, list(s.table_names or []), start, end) if {"summary", "servers", "alerts"} & set(sections) or s.attach_csv else None
+    # The metrics query compares naive times with TIMESTAMPTZ in the session's zone: convert to it.
+    db_zone = oncall.zone(DB_TIMEZONE)
+    q_start, q_end = (x.replace(tzinfo=tz).astimezone(db_zone).replace(tzinfo=None) for x in (start, end))
+    doc = doc_fn(db, list(s.table_names or []), q_start, q_end) if {"summary", "servers", "alerts"} & set(sections) or s.attach_csv else None
     inc = incident_stats(db, list(s.table_names or []), start.replace(tzinfo=tz).astimezone(timezone.utc),
                          end.replace(tzinfo=tz).astimezone(timezone.utc)) if {"summary", "incidents"} & set(sections) else None
     return {"name": s.name, "frequency": s.frequency, "start": start, "end": end, "sections": sections, "doc": doc, "incidents": inc}

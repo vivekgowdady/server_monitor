@@ -90,7 +90,7 @@ def save_rule(rule: str, body: RuleIn, db: Session = Depends(get_db), _: User = 
 
 class ChannelIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    type: Literal["email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "oncall"]
+    type: Literal["email", "telegram", "slack", "teams", "webhook", "sms", "whatsapp", "voice", "push", "oncall"]
     enabled: bool = True
     purpose: Literal["primary", "escalation"] = "primary"
     min_severity: Severity = "high"

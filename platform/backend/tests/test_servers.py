@@ -118,6 +118,17 @@ def test_status_comes_from_last_seen_not_the_stored_flag():
     assert m.effective_status(datetime(2026, 12, 1, 11, 59, 50), now) == "online"   # naive = UTC
 
 
+def test_offline_threshold_follows_the_report_interval():
+    """An agent reporting every 2 minutes isn't offline 70 s after its last report; it is after 5 minutes."""
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    row = {"last_seen": now - timedelta(seconds=130), "report_interval": 120}
+    assert m.status_of(row, now) == "online"
+    assert m.status_of({**row, "last_seen": now - timedelta(minutes=5)}, now) == "offline"
+    assert m.status_of({**row, "report_interval": None}, now) == "offline"          # unknown: the default 60 s
+    assert m.offline_after(10) == m.OFFLINE_AFTER_SECS                              # fast agents keep the default
+    assert m.offline_after("junk") == m.offline_after(99999) == m.OFFLINE_AFTER_SECS
+
+
 def test_edit_and_delete_are_admin_only(client):
     login(client, "viewer", "Viewer@123")
     r = client.put("/api/servers/machine_allowed_one", json={"system_name": "x", "location": "y"}, headers=HDR)

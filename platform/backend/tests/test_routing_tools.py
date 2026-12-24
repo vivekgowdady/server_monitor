@@ -97,6 +97,10 @@ def test_terminal_accepts(q):
     ("SELECT set_config('role', 'admin', true)", "set_config"),
     ("SELECT pg_sleep(100)", "pg_sleep"),
     ("SELECT dblink_exec('x', 'y')", "dblink_exec"),
+    # Ways around the role: switching it back by an escaped or quoted name, or running SQL hidden in a string.
+    ("""SELECT U&"\0073et_config"('role','none',true)""", "Unicode-escaped"),
+    ("""SELECT pg_catalog."set_config"('role','none',true)""", "set_config"),
+    ("SELECT query_to_xml('select * from webapp_users', true, false, '')", "query_to_xml"),
 ])
 def test_terminal_rejects(q, msg):
     with pytest.raises(sql_terminal.TerminalError) as e:

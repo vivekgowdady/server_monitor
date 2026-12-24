@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
-.idea/workspace.xml
+.idea/
 node_modules/
 dist/
 *.tsbuildinfo

@@ -4,6 +4,16 @@ InfraPulse monitors an organisation's IT estate from one place: servers, databas
 network devices, applications, cloud accounts and backups. It turns problems into incidents and
 tickets, tells the right person, and keeps the history for reports.
 
+![InfraPulse home dashboard](platform/frontend/public/docs/home.jpg)
+
+<details>
+<summary>More screenshots: server details, incidents</summary>
+
+![Server details](platform/frontend/public/docs/server-detail.jpg)
+![Incidents](platform/frontend/public/docs/incidents.jpg)
+
+</details>
+
 ## What it does
 
 | Area | Pages |
@@ -111,9 +121,8 @@ both: they use the same ports.
 - Set `PLATFORM_SECRET` and `PLATFORM_PUBLIC_URL`.
 - Put HTTPS in front of the web app (reverse proxy or load balancer) and keep `SESSION_COOKIE_SECURE=1`.
 - Open the ingest port (`API_PORT`) on the firewall for the agents.
-- Copy the files that are **not in git** to the server: the Windows agent installer
-  (`platform/backend/downloads/InfraPulseAgent.exe`) and the documentation screenshots
-  (`platform/frontend/public/docs/*.png`).
+- The Windows agent installer is **not in git**: Linux servers download it from this repo's
+  `windows-agent` release at startup (`AGENT_WINDOWS_RELEASE` in `.env`).
 - Back up `platform/backend/.agent_update_key`: it signs agent updates, and agents reject updates signed with any other key.
 
 The **Deploy — InfraPulse** GitHub Action (run manually) pulls, rebuilds and waits for `/api/health`.
@@ -134,3 +143,12 @@ failure. Details in [agent/README.md](agent/README.md).
 Server online / offline, DVR pings, DB Monitor and data clean-up run in InfraPulse once
 **Alerts → Delivery → Run checks in this app** is on. Set up notification channels first
 (Alerts → Channels), then watch **Alerts → Delivery → Readiness** for "Checks: run here".
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

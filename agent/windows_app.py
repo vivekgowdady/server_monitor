@@ -1237,8 +1237,9 @@ def main():
     a = p.parse_args()
 
     if a.self_test:                                    # a pushed update runs this before it is swapped in
-        import actions, agent, appmon, hwinfo, inventory, logmon  # noqa: F401, PLC0415, E401
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: F401, PLC0415
+        import actions, agent, appmon, hwinfo, inventory, logmon  # noqa: PLC0415, E401
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: PLC0415
+        _ = (actions, agent, appmon, hwinfo, inventory, logmon, Ed25519PublicKey)   # loading them is the test
         print("ok")
         return
     if a.install_server_mode:

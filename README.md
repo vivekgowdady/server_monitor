@@ -151,4 +151,4 @@ Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Copyright © 2026 Vivek Dummi ([@vivekgowdady](https://github.com/vivekgowdady)), the sole owner of this project.

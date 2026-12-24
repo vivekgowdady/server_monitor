@@ -1,4 +1,6 @@
+import pytest
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 
 from app.models.user import User
 from tests.conftest import HDR
@@ -161,3 +163,15 @@ def test_profile_password_guessing_is_rate_limited(client):
     # Even the right password waits until the window passes.
     assert client.put("/api/profile", json={"current_password": "Viewer@123", "email": "v2@example.com"},
                       headers=HDR).status_code == 429
+
+
+@pytest.mark.parametrize("forwarded", [None, "127.0.0.1", "192.168.1.50"])
+def test_sign_in_through_a_local_proxy(client, forwarded):
+    """The web app's proxy passes the visitor's address on; opened on the same computer that is 127.0.0.1."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    from app.main import app
+    c = TestClient(ProxyHeadersMiddleware(app, trusted_hosts=["testclient", "127.0.0.1"]))      # "testclient": the proxy
+    headers = {**HDR, **({"X-Forwarded-For": forwarded} if forwarded else {})}
+    r = c.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}, headers=headers)
+    assert r.status_code == 200, r.text

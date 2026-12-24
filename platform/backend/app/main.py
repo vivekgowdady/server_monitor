@@ -20,6 +20,21 @@ from app.core.config import get_settings
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
+class LocalClientAddress:
+    """uvicorn sets the client address to None when every address in X-Forwarded-For is the trusted
+    proxy's own, i.e. someone opened the app on this computer (http://127.0.0.1). Say so instead:
+    sign-in, sessions and the audit log all need an address."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get("client")
+        if client and client[0] is None:
+            scope = {**scope, "client": ("127.0.0.1", client[1])}
+        await self.app(scope, receive, send)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Start the incident engine and the endpoint-check runner (one each per
@@ -168,7 +183,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     get_settings().secret  # fail at startup, not on first login, if the secret is weak
 
-    app = FastAPI(title="InfraPulse", version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title="InfraPulse", version="0.1.1", lifespan=lifespan,
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 
     @app.middleware("http")
@@ -216,6 +231,8 @@ def create_app() -> FastAPI:
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers.setdefault("Cache-Control", "no-store")
         return resp
+
+    app.add_middleware(LocalClientAddress)      # after the ones above, so it runs before them
 
     @app.get("/api/health", tags=["meta"])
     def health():

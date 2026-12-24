@@ -22,7 +22,7 @@ export type Appearance = {
 };
 
 export const DEFAULTS: Appearance = {
-  theme: "system", accent: "sky", density: "comfortable", text: "medium", nav: "top", sideCollapsed: false,
+  theme: "system", accent: "sky", density: "comfortable", text: "medium", nav: "side", sideCollapsed: false,
   width: "full", motion: "full", corners: "rounded", scale: "80", topTabs: null,
 };
 

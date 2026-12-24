@@ -22,7 +22,7 @@ tickets, tells the right person, and keeps the history for reports.
 | **General** | Home dashboard, Incidents (with ticketing), Servers, DB Monitor, Reports, Alerts |
 | **Operations** | On-call rotations, Automation (admin-approved restarts) |
 | **Infrastructure** | Database health (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQL Server, Oracle), CCTV / DVR, virtual machines, cloud resources (AWS, Azure, GCP), hardware inventory |
-| **Network** | Endpoint checks (HTTP, TCP, SSL, RTSP), network devices, VPN tunnels, SNMP & discovery, Topology map with traffic |
+| **Network** | Endpoint checks (HTTP, TCP, SSL, RTSP), network devices, VPN tunnels, SNMP & discovery, Topology map with traffic, Network diagram editor |
 | **Applications** | PM2, Docker, services (systemd / Windows), processes, traces (OpenTelemetry) |
 | **Insights** | Disk forecast, logs, AI review, SQL terminal, security, audit log, backups, scheduled reports, analytics, SLOs |
 | **Admin** | Users, roles and permissions, settings, two-step sign-in |
@@ -61,6 +61,9 @@ python platform/run_dev.py      # migrations, then backend :8100, web app :5173,
 ```
 
 Open http://localhost:5173.
+
+The first start also downloads the editor behind **Network → Network diagram** (14 MB; `PLATFORM_DIAGRAM_EDITOR=0` skips it):
+[homelab-diagram](https://github.com/Goblinmine/homelab-diagram) by Goblinmine, MIT. The Docker image includes it.
 
 ### First sign-in
 

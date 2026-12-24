@@ -7,4 +7,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 platform/backend/downloads/
+platform/frontend/public/diagram-editor/
 platform/backend/.agent_update_key

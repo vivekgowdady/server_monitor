@@ -309,6 +309,7 @@ function MapWorkspace({ nodes, edges, sel, onSelect, onRefresh, updated, failed,
             <span className="pulse" />{state === "offline" ? "Offline" : state === "stale" ? "Stale" : "Live"}{updated ? ` · ${updated.toLocaleTimeString()}` : ""}</span>
           <button type="button" className="btn btn-sm btn-ghost" onClick={onRefresh}>Refresh</button>
           <button type="button" className="btn btn-sm btn-ghost" title={`Download the map as a picture (${nodes.length >= LARGE_GRAPH ? "PNG" : "SVG"})`} onClick={exportImage}>Export</button>
+          <Link to="/network/diagram" className="btn btn-sm btn-ghost" title="Document this network in the diagram editor">Diagram</Link>
           <button type="button" className="btn btn-sm btn-ghost" onClick={toggleFull}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
         </div>
       </div>

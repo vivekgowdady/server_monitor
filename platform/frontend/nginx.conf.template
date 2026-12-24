@@ -8,6 +8,12 @@ map $uri $ip_cache_control {
     default      "no-cache";                              # index.html, sw.js, manifest
 }
 
+# Only the diagram editor may be shown in a frame, and only by this site (Network → Network diagram).
+map $uri $ip_frame_options {
+    ~^/diagram-editor/   SAMEORIGIN;
+    default              DENY;
+}
+
 server {
     listen ${PLATFORM_HTTP_PORT};
     server_tokens off;
@@ -16,7 +22,7 @@ server {
 
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
-    add_header X-Frame-Options DENY always;
+    add_header X-Frame-Options $ip_frame_options always;
     add_header Cache-Control $ip_cache_control;
 
     gzip on;
@@ -41,6 +47,14 @@ server {
     }
 
     location /assets/ {
+        try_files $uri =404;
+    }
+
+    # The homelab-diagram editor (get_diagram_editor.py): files of its own, never the app's index.html.
+    location = /diagram-editor/ {
+        try_files /diagram-editor/index.html =404;
+    }
+    location /diagram-editor/ {
         try_files $uri =404;
     }
 

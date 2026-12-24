@@ -24,7 +24,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")
+      || url.pathname.startsWith("/diagram-editor/")) return;   // a page of its own: never the offline copy of the app
 
   if (req.mode === "navigate") {
     // Network first; the cached shell only when offline. The SPA routes everything through "/".

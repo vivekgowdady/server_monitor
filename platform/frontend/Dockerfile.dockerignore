@@ -5,3 +5,5 @@ platform/frontend/dist/**
 platform/frontend/*.tsbuildinfo
 # Screenshots are taken per deployment and never baked into the image.
 platform/frontend/public/docs/**
+# The image downloads its own copy.
+platform/frontend/public/diagram-editor/**

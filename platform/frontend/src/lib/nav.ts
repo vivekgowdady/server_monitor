@@ -64,6 +64,7 @@ export const NAV: NavGroup[] = [
       { label: "VPN", path: "/network/vpn", milestone: "live", page: "network", icon: "key", hint: "Site-to-site tunnels" },
       { label: "SNMP & discovery", path: "/network/snmp", milestone: "live", page: "network", icon: "radar", hint: "Interfaces and traffic over SNMP, subnet scan, traceroute" },
       { label: "Topology", path: "/network/topology", milestone: "live", page: "network", icon: "topology", hint: "Map of servers, networks, databases and devices" },
+      { label: "Network diagram", path: "/network/diagram", milestone: "live", page: "network", icon: "layers", hint: "Draw and document how the network is wired" },
     ],
   },
   {

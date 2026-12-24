@@ -36,6 +36,7 @@ const Backups = lazy(() => import("./pages/Backups"));
 const Slo = lazy(() => import("./pages/Slo"));
 const Traces = lazy(() => import("./pages/Traces"));
 const Topology = lazy(() => import("./pages/Topology"));
+const NetworkDiagram = lazy(() => import("./pages/NetworkDiagram"));
 const Analytics = lazy(() => import("./pages/Analytics"));
 const Automation = lazy(() => import("./pages/Automation"));
 const Docs = lazy(() => import("./pages/Docs"));
@@ -129,7 +130,7 @@ export default function App() {
         {(["pm2", "docker", "systemd", "processes"] as const).map((k) => (
           <Route key={k} path={`/apps/${k}`} element={<Gate allow={can("apps")}><Apps kind={k} /></Gate>} />))}
         {([["/inventory", <Inventory />, "inventory"], ["/vms", <Vms />, "inventory"], ["/security", <Security />, "security"],
-           ["/backups", <Backups />, "backups"], ["/network/topology", <Topology />, "network"], ["/analytics", <Analytics />, "analytics"], ["/slo", <Slo />, "analytics"], ["/apps/traces", <Traces />, "apps"],
+           ["/backups", <Backups />, "backups"], ["/network/topology", <Topology />, "network"], ["/network/diagram", <NetworkDiagram />, "network"], ["/analytics", <Analytics />, "analytics"], ["/slo", <Slo />, "analytics"], ["/apps/traces", <Traces />, "apps"],
            ["/automation", <Automation />, "automation"], ["/network/devices", <Endpoints mode="device" />, "network"],
            ["/network/vpn", <Endpoints mode="vpn" />, "network"]] as [string, JSX.Element, string][]).map(([p, el, page]) => (
           <Route key={p} path={p} element={<Gate allow={can(page)}>{el}</Gate>} />))}

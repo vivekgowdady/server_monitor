@@ -20,6 +20,7 @@ Ports, host and domain come from the repo .env (variables already set win):
   PLATFORM_HOST=                web app listen address (empty = all interfaces, 127.0.0.1 = local only)
   PLATFORM_ALLOWED_HOSTS=       extra domains allowed to open the web app (the domain in
                                 PLATFORM_PUBLIC_URL is always allowed)
+  PLATFORM_DIAGRAM_EDITOR=1     0 = don't download the Network diagram editor (14 MB, once) on start
   PLATFORM_AGENT_URL=           address agents send data to, e.g. https://ingest.example.com
 """
 import os
@@ -109,6 +110,19 @@ def _port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _diagram_editor() -> None:
+    """Install the Network diagram editor if it's missing or out of date. In the background: nothing waits for it,
+    and without internet only that page is affected."""
+    if (os.getenv("PLATFORM_DIAGRAM_EDITOR") or "1").strip() == "0":
+        return
+    r = subprocess.run([sys.executable, str(FRONTEND / "get_diagram_editor.py"), "--if-needed"], env=env,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if out:
+        with _lock:
+            print(f"[run_dev] Network diagram editor: {out[-1]}", flush=True)
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(errors="replace")
@@ -141,6 +155,7 @@ def main() -> int:
     _start("backend", [sys.executable, "-m", "uvicorn", "app.main:app", "--reload",
                        "--host", "127.0.0.1", "--port", BACKEND_PORT], BACKEND)
     _start("frontend", [npm, "run", "dev"], FRONTEND)
+    threading.Thread(target=_diagram_editor, daemon=True).start()
     if _port_in_use(INGEST_PORT):
         print(f"[run_dev] Port {INGEST_PORT} is in use; assuming the agent ingest API is already running there.")
     else:

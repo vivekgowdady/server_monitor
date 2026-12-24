@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { existsSync } from "node:fs";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const env = process.env;
@@ -28,8 +29,19 @@ function allowedHosts(): string[] {
   return [...new Set(hosts)];
 }
 
+/** Vite serves files from public/ but not a folder's index.html: open the diagram editor at /diagram-editor/. */
+const diagramEditor: Plugin = {
+  name: "diagram-editor",
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      if (req.url?.split("?")[0] === "/diagram-editor/" && existsSync("public/diagram-editor/index.html")) req.url = "/diagram-editor/index.html";
+      next();
+    });
+  },
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), diagramEditor],
   server: {
     port: webPort(),
     strictPort: true,
